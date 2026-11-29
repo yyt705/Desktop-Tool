@@ -1139,11 +1139,12 @@ namespace DeskFences
                 f.Forms.Add(statCfg.Id, stationary);
                 stationary.Show();
 
-                Rectangle statUntuckedBounds = stationary.Bounds;
+                Rectangle movingStartBounds = moving.Bounds;
+                Rectangle statStartBounds = stationary.Bounds;
                 Point statIcon2Start = f.View.Items[2].Position;
                 Point statIcon3Start = f.View.Items[3].Position;
                 Point outsiderStart = f.View.Items[4].Position;
-                int seamX = grid.OriginX + 8 * Cell; // boundary between moving inner col 7 and stationary inner col 8
+                int seamX = grid.OriginX + 8 * Cell; // exact grid boundary between moving inner col 7 and stationary inner col 8
 
                 Action pressMoving = delegate
                 {
@@ -1153,6 +1154,7 @@ namespace DeskFences
                 };
 
                 // 1. Drag moving +4 cols -> OuterCol=5 (inner cols 6..7), 0 empty columns left of stationary (inner 8..10)!
+                //    NEITHER fence may squish or change width when docking side-by-side!
                 pressMoving();
                 moving.MovePointer(4 * Cell, 0);
                 Check(moving.Config.OuterCol == 5,
@@ -1167,14 +1169,14 @@ namespace DeskFences
                     "Returning to flush col 5 must clear overlap warning.");
                 moving.Release();
                 moving.SettleInteraction(true, true);
-                stationary.SettleInteraction(true, false);
 
                 Check(moving.Config.OuterCol == 5 && stationary.Config.OuterCol == 7,
                     "Dropping flush must keep moving at OuterCol=5 and stationary at OuterCol=7.");
-                Check(moving.Bounds.Right == seamX - 1 && stationary.Bounds.Left == seamX + 1 &&
-                      !moving.Bounds.IntersectsWith(stationary.Bounds),
-                    string.Format("Flush fences must tuck cleanly to seamX-1 ({0}) and seamX+1 ({1}) with 2px gap. Got M={2} S={3}",
-                        seamX - 1, seamX + 1, moving.Bounds, stationary.Bounds));
+                Check(moving.Bounds.Right == seamX && stationary.Bounds.Left == seamX &&
+                      !moving.Bounds.IntersectsWith(stationary.Bounds) &&
+                      moving.Bounds.Width == movingStartBounds.Width && stationary.Bounds == statStartBounds,
+                    string.Format("Flush fences must meet cleanly at exact seamX ({0}) with ZERO squishing or width change. Got M={1} S={2}",
+                        seamX, moving.Bounds, stationary.Bounds));
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Dropping flush beside stationary must NOT expel or move ANY of stationary's member icons!");
                 Check(f.View.Items[4].Position == outsiderStart,
@@ -1185,22 +1187,21 @@ namespace DeskFences
                     "Moving fence members must land cleanly in flush inner cols 6 and 7.");
 
                 // 2. Drag moving away (-2 cols to OuterCol=3):
-                //    stationary MUST stay tucked while moving's OldSlotMaskForm covers col 7, then untuck on drop!
+                //    stationary's bounds stay 100% invariant both mid-drag and after drop (never morphs/overlaps OldSlotMaskForm)!
                 pressMoving();
                 moving.MovePointer(-2 * Cell, 0);
-                Check(moving.HasActiveOldSlotMask,
-                    "Dragging away from flush seam with members must keep OldSlotMaskForm active over old slots.");
-                stationary.SettleInteraction(true, false);
-                Check(stationary.Bounds.Left == seamX + 1,
-                    "Stationary fence must stay tucked while formerly flush neighbor's OldSlotMaskForm is still active! Got " + stationary.Bounds);
+                Check(moving.OldSlotMask != null && moving.OldSlotMask.IsMaskVisible &&
+                      !moving.OldSlotMask.MaskBounds.IntersectsWith(stationary.Bounds),
+                    "Dragging away from flush seam must keep OldSlotMaskForm strictly disjoint from stationary fence.");
+                Check(stationary.Bounds == statStartBounds,
+                    "Stationary fence bounds must stay 100% invariant during neighbor drag! Got " + stationary.Bounds);
                 moving.Release();
                 moving.SettleInteraction(true, true);
-                stationary.SettleInteraction(true, false);
-                Check(moving.Config.OuterCol == 3 && stationary.Bounds == statUntuckedBounds,
-                    "After flush neighbor drops away, stationary must cleanly untuck back to original bounds. Got " +
-                    stationary.Bounds + ", expected " + statUntuckedBounds);
+                Check(moving.Config.OuterCol == 3 && moving.Bounds.Width == movingStartBounds.Width && stationary.Bounds == statStartBounds,
+                    "After flush neighbor drops away, both fences must keep exact consistent widths. Got M=" +
+                    moving.Bounds + " S=" + stationary.Bounds);
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
-                    "Untucking after neighbor departs must never move stationary's member icons.");
+                    "Neighbor departure must never move stationary's member icons.");
 
                 // 3. Dock moving back flush (OuterCol=5), then manually drag icons[1] (at col 7 in moving)
                 //    across the flush seam onto stationary's visual body at (8,1) where Explorer bounces it
@@ -1209,9 +1210,8 @@ namespace DeskFences
                 moving.MovePointer(2 * Cell, 0);
                 moving.Release();
                 moving.SettleInteraction(true, true);
-                stationary.SettleInteraction(true, false);
-                Check(moving.Config.OuterCol == 5 && stationary.Bounds.Left == seamX + 1,
-                    "Re-docking flush must restore tucked flush bounds.");
+                Check(moving.Config.OuterCol == 5 && moving.Bounds.Right == seamX && stationary.Bounds.Left == seamX,
+                    "Re-docking flush must meet cleanly at exact seamX.");
 
                 var preCross = f.Controller.GetAllIcons();
                 var draggedIcon = preCross.Single(i => i.Identity == icons[1].Identity);

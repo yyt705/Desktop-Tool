@@ -743,15 +743,6 @@ namespace DeskFences
                        _resizeEdge != ResizeEdge.None || _releasePending || _completingInteraction;
             }
         }
-        internal bool HasActiveOldSlotMask
-        {
-            get { return _oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible; }
-        }
-        internal void GetDragStartGridOrigin(out int col, out int row)
-        {
-            col = _dragStartOuterCol;
-            row = _dragStartOuterRow;
-        }
 
         public FenceChromeForm(FenceManager manager, FenceConfig config)
         {
@@ -917,24 +908,24 @@ namespace DeskFences
             int outerCol, int outerRow, int outerCols, int outerRows,
             DesktopGridMetrics m, float dpiScale, out int headerHeight)
         {
-            return ComputeGridBounds(outerCol, outerRow, outerCols, outerRows, m, dpiScale, null, out headerHeight, false, false);
+            return ComputeGridBounds(outerCol, outerRow, outerCols, outerRows, m, dpiScale, null, out headerHeight);
         }
 
         public static Rectangle ComputeGridBounds(
             int outerCol, int outerRow, int outerCols, int outerRows,
-            DesktopGridMetrics m, float dpiScale, Rectangle? workAreaBounds, out int headerHeight,
-            bool tuckLeftSeam = false, bool tuckRightSeam = false)
+            DesktopGridMetrics m, float dpiScale, Rectangle? workAreaBounds, out int headerHeight)
         {
             int innerLeft = m.OriginX + (outerCol + 1) * m.CellWidth;
             int innerTop = m.OriginY + (outerRow + 1) * m.CellHeight;
             int innerRight = m.OriginX + (outerCol + outerCols - 1) * m.CellWidth;
             int innerBottom = m.OriginY + (outerRow + outerRows - 1) * m.CellHeight;
 
-            // Balanced Apple Liquid Glass framing around InnerRect:
-            // generous left/right/bottom margins + raised title bar with clean breathing space above icons
-            // and a neat ~14-18px gap between vertically stacked zones.
-            int sidePad = Math.Max(14, (int)Math.Round(m.CellWidth * 0.32));
-            int bottomPad = Math.Max(12, (int)Math.Round(m.CellHeight * 0.26));
+            // Uniform, grid-exact Apple Liquid Glass framing around InnerRect:
+            // Left and right edges ALWAYS align directly to [innerLeft, innerRight] (zero horizontal bleed,
+            // never squishing only when squeezed by a neighbor or monitor edge!). Horizontally flush fences
+            // meet cleanly at seamX with zero window overlap and a crisp 2px rim hairline between them.
+            // Bottom padding stays compact and uniform (~12% cellH) so even bottom-row fences never squish.
+            int bottomPad = Math.Max(8, (int)Math.Round(m.CellHeight * 0.12));
             headerHeight = Math.Min(Math.Max(34, m.CellHeight - 16), Math.Max(38, (int)Math.Round(42 * dpiScale)));
             int minInterZoneGap = Math.Max(12, (int)Math.Round(12 * dpiScale));
             int maxSafeTopGap = Math.Max(8, m.CellHeight - headerHeight - bottomPad - minInterZoneGap);
@@ -942,40 +933,21 @@ namespace DeskFences
             int titleBottomY = innerTop - topInnerGap;
             int titleTopY = titleBottomY - headerHeight;
 
-            // Left/Right/Bottom outer rims may tuck cleanly into the monitor's edge margins so col 0,
-            // the rightmost column, and the bottom-most row can all hold fence icons without wasting edge strips.
-            // Horizontally flush neighbors (0 empty cols) tuck their shared edge to seamX ± 1 (crisp 2px channel).
-            const int seamInset = 1;
-            int unclampedLeft = tuckLeftSeam
-                ? innerLeft + seamInset
-                : Math.Max(innerLeft - m.CellWidth, innerLeft - sidePad);
-            int rawLeft = unclampedLeft;
+            int rawLeft = innerLeft;
             int rawTop = Math.Max(innerTop - m.CellHeight, titleTopY);
-            int rawRight;
-            if (tuckRightSeam)
-            {
-                rawRight = innerRight - seamInset;
-            }
-            else
-            {
-                int defaultRight = innerRight + sidePad;
-                int minReadabilityRight = tuckLeftSeam ? defaultRight : Math.Max(unclampedLeft + 140, defaultRight);
-                rawRight = Math.Min(innerRight + m.CellWidth, minReadabilityRight);
-            }
+            int rawRight = innerRight;
             int rawBottom = Math.Min(innerBottom + m.CellHeight, Math.Max(rawTop + headerHeight + 60, innerBottom + bottomPad));
 
             if (workAreaBounds.HasValue && workAreaBounds.Value.Width > 0 && workAreaBounds.Value.Height > 0)
             {
                 Rectangle work = workAreaBounds.Value;
                 const int edgeInset = 2;
-                int minLeft = work.Left + edgeInset;
-                int maxRight = work.Right - edgeInset;
                 int maxBottom = work.Bottom - edgeInset;
 
-                if (!tuckLeftSeam && innerLeft >= work.Left - 4 && rawLeft < minLeft)
-                    rawLeft = Math.Max(work.Left, Math.Min(innerLeft, minLeft));
-                if (!tuckRightSeam && innerRight <= work.Right + 4 && rawRight > maxRight)
-                    rawRight = Math.Max(rawLeft + Math.Min(96, m.CellWidth), maxRight);
+                if (innerLeft >= work.Left - 4 && rawLeft < work.Left)
+                    rawLeft = work.Left;
+                if (innerRight <= work.Right + 4 && rawRight > work.Right)
+                    rawRight = Math.Max(rawLeft + 4, work.Right);
                 if (innerBottom <= work.Bottom + 4 && rawBottom > maxBottom)
                     rawBottom = Math.Max(rawTop + headerHeight + Math.Min(48, m.CellHeight), maxBottom);
             }
@@ -998,46 +970,12 @@ namespace DeskFences
                 if (work.Width > 0 && work.Height > 0)
                     workArea = work;
             }
-            bool tuckLeft = false, tuckRight = false;
-            if (_manager != null)
-            {
-                _manager.GetHorizontalFlushSeams(
-                    Config.Id, Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows,
-                    out tuckLeft, out tuckRight);
-            }
             int hh;
             Rectangle r = ComputeGridBounds(
                 Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows,
-                m, DpiScale, workArea, out hh, tuckLeft, tuckRight);
+                m, DpiScale, workArea, out hh);
             _headerHeight = hh;
             return r;
-        }
-
-        internal void SyncSeamBoundsAnimated(DesktopGridMetrics m)
-        {
-            if (IsDisposed || !IsHandleCreated || IsInteracting || m.CellWidth <= 0 || m.CellHeight <= 0)
-                return;
-            Rectangle target = ComputeGridBounds(m);
-            if (Bounds == target && (!_animTimer.Enabled || _animTargetBounds == target))
-                return;
-            ClearDragPreWarm();
-            AnimateToBounds(target);
-        }
-
-        internal void SyncSeamBoundsImmediate(DesktopGridMetrics m)
-        {
-            if (IsDisposed || !IsHandleCreated || IsInteracting || m.CellWidth <= 0 || m.CellHeight <= 0)
-                return;
-            Rectangle target = ComputeGridBounds(m);
-            if (_animTimer.Enabled) StopAnimTimer();
-            if (Bounds == target) return;
-            ClearDragPreWarm();
-            Bounds = target;
-            if (_desktopVisible)
-            {
-                RedrawLayeredSurface();
-                SyncBackdrop();
-            }
         }
 
         public void SyncBoundsFromGrid(DesktopGridMetrics m)
@@ -1198,9 +1136,9 @@ namespace DeskFences
             _velDragIconOffsetX = 0;
             StopAnimTimer();
             if (_dragReleasePending)
-                CompleteRigidDrag(true, true, true);
+                CompleteRigidDrag(true, true);
             else if (_releasePending)
-                CompleteResize(true, true, true);
+                CompleteResize(true, true);
             else
                 ApplyResizeFrame(1.0, true);
         }
@@ -1888,9 +1826,10 @@ namespace DeskFences
             }
 
             // 3. Whisper-thin liquid glass hairline separating header & body
+            int divInset = Math.Min((int)(12 * DpiScale), Math.Max(4, w / 6));
             using (Pen divPen = new Pen(theme.DividerColor, 1f))
             {
-                g.DrawLine(divPen, (int)(12 * DpiScale), hh - 1, w - (int)(12 * DpiScale), hh - 1);
+                g.DrawLine(divPen, divInset, hh - 1, w - divInset, hh - 1);
             }
 
             // 4. Signature Apple Liquid Glass Directional Specular Rim
@@ -1898,14 +1837,14 @@ namespace DeskFences
 
             // 5. Minimalist 2x2 rounded bento-grid zone icon (replaces yellow folder icon)
             int iconSz = (int)Math.Round(14 * DpiScale);
-            int iconX = w < (int)Math.Round(110 * DpiScale)
-                ? Math.Max(6, (int)Math.Round(9 * DpiScale))
+            int iconX = w < (int)Math.Round(120 * DpiScale)
+                ? Math.Max(5, (int)Math.Round(7 * DpiScale))
                 : (int)Math.Round(14 * DpiScale);
             int iconY = (hh - iconSz) / 2;
             DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), theme);
 
-            // 6. Title text (guard narrow 1-col double-tucked frames so text never overlaps menu dots)
-            int textX = iconX + iconSz + (int)Math.Round((w < (int)Math.Round(110 * DpiScale) ? 6 : 9) * DpiScale);
+            // 6. Title text (guard narrow 1-col frames so text never overlaps menu dots)
+            int textX = iconX + iconSz + (int)Math.Round((w < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
             Rectangle menuRect = GetMenuButtonRect();
             int availTitleW = menuRect.Left - textX - 4;
             if (availTitleW >= 8)
@@ -2060,8 +1999,10 @@ namespace DeskFences
 
         private Rectangle GetMenuButtonRect()
         {
-            int btnSz = (int)Math.Round(28 * DpiScale);
-            int padR = (int)Math.Round(8 * DpiScale);
+            int padR = Width < (int)Math.Round(120 * DpiScale)
+                ? Math.Max(4, (int)Math.Round(5 * DpiScale))
+                : (int)Math.Round(8 * DpiScale);
+            int btnSz = Math.Min((int)Math.Round(28 * DpiScale), Math.Max(18, Width / 3));
             return new Rectangle(Width - btnSz - padR, (HeaderHeight - btnSz) / 2, btnSz, btnSz);
         }
 
@@ -2392,7 +2333,6 @@ namespace DeskFences
 
                     PlanResizeMemberTargets();
                     AnimateToBounds(ComputeGridBounds(_resizeMetrics));
-                    _manager.SyncNeighborSeamBounds(Config.Id, _resizeMetrics, true);
                 }
                 return;
             }
@@ -2467,7 +2407,6 @@ namespace DeskFences
             int targetLeftPad = (_dragMetrics.OriginX + (Config.OuterCol + 1) * _dragMetrics.CellWidth) - targetBounds.X;
             _targetDragIconOffsetX = targetLeftPad - _dragStartLeftPad;
             AnimateToBounds(targetBounds);
-            _manager.SyncNeighborSeamBounds(Config.Id, _dragMetrics, true);
             if (!_perfLoggedFirstStep && (target.X != _dragStartOuterCol || target.Y != _dragStartOuterRow))
             {
                 _perfLoggedFirstStep = true;
@@ -2656,7 +2595,6 @@ namespace DeskFences
             int releaseLeftPad = (_dragMetrics.OriginX + (Config.OuterCol + 1) * _dragMetrics.CellWidth) - _animTargetBounds.X;
             _targetDragIconOffsetX = releaseLeftPad - _dragStartLeftPad;
             _dragRelocated = wasOverlapping || Bounds != _animTargetBounds;
-            _manager.SyncNeighborSeamBounds(Config.Id, _dragMetrics, true);
         }
 
         internal void SettleInteraction(bool applyIconPositions, bool enforce)
@@ -2681,35 +2619,18 @@ namespace DeskFences
                         _animTargetBounds = ComputeGridBounds(_dragMetrics);
                     }
                 }
-                CompleteRigidDrag(applyIconPositions, enforce, false);
+                CompleteRigidDrag(applyIconPositions, enforce);
                 return;
             }
             if (!_releasePending)
             {
-                if (_resizeEdge == ResizeEdge.None)
-                {
-                    // Settle any in-flight passive neighbor seam spring immediately
-                    if (_animTimer != null && _animTimer.Enabled && !_animTargetBounds.IsEmpty)
-                    {
-                        StopAnimTimer();
-                        if (!Disposing && !IsDisposed && Bounds != _animTargetBounds)
-                        {
-                            Bounds = _animTargetBounds;
-                            if (_desktopVisible)
-                            {
-                                RedrawLayeredSurface();
-                                SyncBackdrop();
-                            }
-                        }
-                    }
-                    return;
-                }
+                if (_resizeEdge == ResizeEdge.None) return;
                 PrepareResizeRelease();
             }
-            CompleteResize(applyIconPositions, enforce, false);
+            CompleteResize(applyIconPositions, enforce);
         }
 
-        private void CompleteRigidDrag(bool applyIconPositions, bool enforce, bool animateNeighbors = true)
+        private void CompleteRigidDrag(bool applyIconPositions, bool enforce)
         {
             if (_completingInteraction) return;
             _completingInteraction = true;
@@ -2810,7 +2731,6 @@ namespace DeskFences
                 //    and hide OldSlotMaskForm!
                 _isDragOverlapping = false;
                 ExitRigidDragSurface();
-                _manager.SyncNeighborSeamBounds(Config.Id, _dragMetrics, animateNeighbors && applyIconPositions);
                 if (_dragPerfWatch.IsRunning)
                 {
                     _dragPerfWatch.Stop();
@@ -2826,7 +2746,7 @@ namespace DeskFences
             }
         }
 
-        private void CompleteResize(bool applyIconPositions, bool enforce, bool animateNeighbors = true)
+        private void CompleteResize(bool applyIconPositions, bool enforce)
         {
             if (_completingInteraction) return;
             _completingInteraction = true;
@@ -2851,7 +2771,6 @@ namespace DeskFences
                     Config.OuterCols = _resizeStartCols;
                     Config.OuterRows = _resizeStartRows;
                 }
-                _manager.SyncNeighborSeamBounds(Config.Id, _resizeMetrics, animateNeighbors && applyIconPositions);
             }
             finally
             {
