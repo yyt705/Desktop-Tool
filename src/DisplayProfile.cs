@@ -521,6 +521,9 @@ namespace DeskFences
             double uX = 0.0, uY = 0.0;
             bool hasRelative = false;
 
+            bool anchoredLeftMargin = false;
+            bool anchoredRightMargin = false;
+            bool anchoredBottomMargin = false;
             if (sourceAreas != null && sourceAreas.Length > 0)
             {
                 Rectangle srcRef;
@@ -554,17 +557,18 @@ namespace DeskFences
                     dstArea = FindClosestAreaByOrigin(targetAreas, srcRef);
                 }
 
-                bool wasAnchoredAtBottomMargin = (srcRow + srcRows) > srcRef.Bottom;
-                Rectangle srcFb = wasAnchoredAtBottomMargin ? MonitorGrid.FenceOuterBounds(srcRef) : srcRef;
-                int srcSpanX = Math.Max(0, srcFb.Width - srcCols);
-                int srcSpanY = Math.Max(0, srcFb.Height - srcRows);
-                uX = srcSpanX > 0 ? Clamp01((srcCol - srcFb.Left) / (double)srcSpanX) : 0.5;
-                uY = wasAnchoredAtBottomMargin ? 1.0 : (srcSpanY > 0 ? Clamp01((srcRow - srcFb.Top) / (double)srcSpanY) : 0.5);
+                anchoredLeftMargin = srcCol < srcRef.Left;
+                anchoredRightMargin = (srcCol + srcCols) > srcRef.Right;
+                anchoredBottomMargin = (srcRow + srcRows) > srcRef.Bottom;
+                int srcSpanX = Math.Max(0, srcRef.Width - srcCols);
+                int srcSpanY = Math.Max(0, srcRef.Height - srcRows);
+                uX = anchoredLeftMargin ? 0.0 : (anchoredRightMargin ? 1.0 : (srcSpanX > 0 ? Clamp01((srcCol - srcRef.Left) / (double)srcSpanX) : 0.5));
+                uY = anchoredBottomMargin ? 1.0 : (srcSpanY > 0 ? Clamp01((srcRow - srcRef.Top) / (double)srcSpanY) : 0.5);
                 hasRelative = true;
             }
 
             // Keep original fence size whenever it fits comfortably on dstArea; only shrink/reshape if oversized
-            Rectangle dstFb = MonitorGrid.FenceOuterBounds(dstArea);
+            Rectangle dstFb = MonitorGrid.FenceOuterBounds(dstArea, targetAreas);
             int dstCols = Math.Min(srcCols, dstFb.Width);
             int dstRows = Math.Min(srcRows, dstFb.Height);
             dstCols = Math.Max(3, Math.Min(dstFb.Width, dstCols));
@@ -581,17 +585,22 @@ namespace DeskFences
             int desiredCol, desiredRow;
             if (hasRelative)
             {
-                bool useBottomMarginSpan = (uY >= 0.999) || (dstRows > dstArea.Height);
-                Rectangle mapDst = useBottomMarginSpan ? dstFb : dstArea;
-                int dstSpanX = Math.Max(0, mapDst.Width - dstCols);
-                int dstSpanY = Math.Max(0, mapDst.Height - dstRows);
-                desiredCol = mapDst.Left + (int)Math.Round(uX * dstSpanX);
-                desiredRow = mapDst.Top + (int)Math.Round(uY * dstSpanY);
+                bool useHorizontalEdge = anchoredLeftMargin || anchoredRightMargin || (dstCols > dstArea.Width);
+                bool useBottomEdge = anchoredBottomMargin || (dstRows > dstArea.Height);
+                int mapLeft = useHorizontalEdge ? dstFb.Left : dstArea.Left;
+                int mapWidth = useHorizontalEdge ? dstFb.Width : dstArea.Width;
+                int mapTop = dstArea.Top;
+                int mapHeight = useBottomEdge ? dstFb.Height : dstArea.Height;
+
+                int dstSpanX = Math.Max(0, mapWidth - dstCols);
+                int dstSpanY = Math.Max(0, mapHeight - dstRows);
+                desiredCol = mapLeft + (int)Math.Round(uX * dstSpanX);
+                desiredRow = mapTop + (int)Math.Round(uY * dstSpanY);
                 // Preserve intentional 1-cell outer margin (e.g. Windows left desktop icon column) when space allows
-                if (uX > 0.0 && desiredCol == mapDst.Left && dstSpanX >= 2)
-                    desiredCol = mapDst.Left + 1;
-                if (uY > 0.0 && desiredRow == mapDst.Top && dstSpanY >= 2)
-                    desiredRow = mapDst.Top + 1;
+                if (!anchoredLeftMargin && uX > 0.0 && desiredCol == dstArea.Left && dstSpanX >= 2)
+                    desiredCol = dstArea.Left + 1;
+                if (uY > 0.0 && desiredRow == mapTop && dstSpanY >= 2)
+                    desiredRow = mapTop + 1;
             }
             else
             {
@@ -601,18 +610,18 @@ namespace DeskFences
 
             // Try preferred target monitor first so proportional screen placement stays intuitive,
             // then fall back to all target monitors if preferred monitor is crowded.
-            Rectangle fitted = FindFittingOnAreas(alreadyPlaced, new[] { dstArea }, new Point(desiredCol, desiredRow),
+            Rectangle fitted = FindFittingOnAreas(alreadyPlaced, new[] { dstArea }, targetAreas, new Point(desiredCol, desiredRow),
                 new Size(dstCols, dstRows), metrics, dpi, memberCount);
             if (fitted.IsEmpty && targetAreas.Length > 1)
             {
-                fitted = FindFittingOnAreas(alreadyPlaced, targetAreas, new Point(desiredCol, desiredRow),
+                fitted = FindFittingOnAreas(alreadyPlaced, targetAreas, targetAreas, new Point(desiredCol, desiredRow),
                     new Size(dstCols, dstRows), metrics, dpi, memberCount);
             }
             if (fitted.IsEmpty)
             {
                 // Extreme small screen where total capacity cannot avoid overlap: clamp safely inside dstArea
                 // without deleting the fence or discarding any MemberIconIds!
-                Point clamped = MonitorGrid.ClampOrigin(dstArea, new Point(desiredCol, desiredRow), new Size(dstCols, dstRows));
+                Point clamped = MonitorGrid.ClampOrigin(dstArea, new Point(desiredCol, desiredRow), new Size(dstCols, dstRows), targetAreas);
                 fitted = new Rectangle(clamped.X, clamped.Y, dstCols, dstRows);
             }
             return fitted;
@@ -621,6 +630,7 @@ namespace DeskFences
         private static Rectangle FindFittingOnAreas(
             IEnumerable<FenceConfig> placed,
             Rectangle[] areas,
+            Rectangle[] seamAreas,
             Point desired,
             Size size,
             DesktopGridMetrics metrics,
@@ -631,14 +641,14 @@ namespace DeskFences
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(
                 placed, null, desired.X, desired.Y, size.Width, size.Height,
-                desired.X, desired.Y, areas, metrics, dpi, out found);
+                desired.X, desired.Y, areas, metrics, dpi, out found, seamAreas);
             if (found) return new Rectangle(origin, size);
 
             // Search for a non-overlapping resized rectangle that preserves capacity first (or max capacity possible)
             Rectangle best = Rectangle.Empty;
             int bestCap = -1;
-            int maxW = Math.Min(size.Width, areas.Max(a => MonitorGrid.FenceOuterBounds(a).Width));
-            int maxH = Math.Min(Math.Max(size.Height, 2 + (int)Math.Ceiling(memberCount / 1.0)), areas.Max(a => MonitorGrid.FenceOuterBounds(a).Height));
+            int maxW = Math.Min(size.Width, areas.Max(a => MonitorGrid.FenceOuterBounds(a, seamAreas).Width));
+            int maxH = Math.Min(Math.Max(size.Height, 2 + (int)Math.Ceiling(memberCount / 1.0)), areas.Max(a => MonitorGrid.FenceOuterBounds(a, seamAreas).Height));
 
             for (int w = maxW; w >= 3; w--)
             {
@@ -649,7 +659,7 @@ namespace DeskFences
                     int cap = (w - 2) * (h - 2);
                     if (cap <= bestCap) break;
                     origin = FenceManager.FindNearestNonOverlappingOrigin(
-                        placed, null, desired.X, desired.Y, w, h, desired.X, desired.Y, areas, metrics, dpi, out found);
+                        placed, null, desired.X, desired.Y, w, h, desired.X, desired.Y, areas, metrics, dpi, out found, seamAreas);
                     if (found)
                     {
                         best = new Rectangle(origin.X, origin.Y, w, h);

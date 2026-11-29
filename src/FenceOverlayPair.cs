@@ -687,6 +687,10 @@ namespace DeskFences
         private double _perfFirstStepAnimMs;
         private Point _dragStartMouse;
         private Rectangle _dragStartBounds;
+        private int _dragStartLeftPad;
+        private double _curDragIconOffsetX;
+        private double _velDragIconOffsetX;
+        private double _targetDragIconOffsetX;
         private Point? _lastDragCandidate;
         private bool _dragDpiChanged;
         private int _dragStartOuterCol;
@@ -704,6 +708,7 @@ namespace DeskFences
         private int _resizeStartCol, _resizeStartRow, _resizeStartCols, _resizeStartRows;
         private DesktopGridMetrics _resizeMetrics;
         private Rectangle _resizeWorkArea;
+        private Rectangle[] _resizeWorkAreas;
 
         private class ResizeMemberTrack
         {
@@ -908,7 +913,7 @@ namespace DeskFences
 
         public static Rectangle ComputeGridBounds(
             int outerCol, int outerRow, int outerCols, int outerRows,
-            DesktopGridMetrics m, float dpiScale, int? maxBottomPx, out int headerHeight)
+            DesktopGridMetrics m, float dpiScale, Rectangle? workAreaBounds, out int headerHeight)
         {
             int innerLeft = m.OriginX + (outerCol + 1) * m.CellWidth;
             int innerTop = m.OriginY + (outerRow + 1) * m.CellHeight;
@@ -927,32 +932,50 @@ namespace DeskFences
             int titleBottomY = innerTop - topInnerGap;
             int titleTopY = titleBottomY - headerHeight;
 
-            // The outer ring already belongs to one monitor's working area, except the bottom rim
-            // may tuck cleanly into the blank margin below the bottom-most desktop icon row.
-            int fx = Math.Max(innerLeft - m.CellWidth, innerLeft - sidePad);
-            int fy = Math.Max(innerTop - m.CellHeight, titleTopY);
-            int fw = Math.Min(innerRight + m.CellWidth - fx, Math.Max(140, innerRight + sidePad - fx));
-            int rawBottom = Math.Min(innerBottom + m.CellHeight, Math.Max(fy + headerHeight + 60, innerBottom + bottomPad));
-            if (maxBottomPx.HasValue && innerBottom <= maxBottomPx.Value + 4 && rawBottom > maxBottomPx.Value)
-                rawBottom = Math.Max(fy + headerHeight + 48, maxBottomPx.Value);
-            int fh = Math.Max(headerHeight + 48, rawBottom - fy);
+            // Left/Right/Bottom outer rims may tuck cleanly into the monitor's edge margins so col 0,
+            // the rightmost column, and the bottom-most row can all hold fence icons without wasting edge strips.
+            int unclampedLeft = Math.Max(innerLeft - m.CellWidth, innerLeft - sidePad);
+            int rawLeft = unclampedLeft;
+            int rawTop = Math.Max(innerTop - m.CellHeight, titleTopY);
+            int rawRight = Math.Min(innerRight + m.CellWidth, Math.Max(unclampedLeft + 140, innerRight + sidePad));
+            int rawBottom = Math.Min(innerBottom + m.CellHeight, Math.Max(rawTop + headerHeight + 60, innerBottom + bottomPad));
 
-            return new Rectangle(fx, fy, fw, fh);
+            if (workAreaBounds.HasValue && workAreaBounds.Value.Width > 0 && workAreaBounds.Value.Height > 0)
+            {
+                Rectangle work = workAreaBounds.Value;
+                const int edgeInset = 2;
+                int minLeft = work.Left + edgeInset;
+                int maxRight = work.Right - edgeInset;
+                int maxBottom = work.Bottom - edgeInset;
+
+                if (innerLeft >= work.Left - 4 && rawLeft < minLeft)
+                    rawLeft = Math.Max(work.Left, Math.Min(innerLeft, minLeft));
+                if (innerRight <= work.Right + 4 && rawRight > maxRight)
+                    rawRight = Math.Max(rawLeft + Math.Min(96, m.CellWidth), maxRight);
+                if (innerBottom <= work.Bottom + 4 && rawBottom > maxBottom)
+                    rawBottom = Math.Max(rawTop + headerHeight + Math.Min(48, m.CellHeight), maxBottom);
+            }
+
+            int fw = Math.Max(4, rawRight - rawLeft);
+            int fh = Math.Max(headerHeight + 4, rawBottom - rawTop);
+            return new Rectangle(rawLeft, rawTop, fw, fh);
         }
 
         public Rectangle ComputeGridBounds(DesktopGridMetrics m)
         {
-            int? maxBottomPx = null;
+            Rectangle? workArea = null;
             if (_manager != null && _manager.IsOutOfProcessDesktopHost() && m.CellWidth > 0 && m.CellHeight > 0)
             {
-                int cx = m.OriginX + (Config.OuterCol + Math.Max(1, Config.OuterCols / 2)) * m.CellWidth;
-                int cy = m.OriginY + (Config.OuterRow + Math.Max(1, Config.OuterRows / 2)) * m.CellHeight;
+                int innerCols = Math.Max(1, Config.OuterCols - 2);
+                int innerRows = Math.Max(1, Config.OuterRows - 2);
+                int cx = m.OriginX + (Config.OuterCol + 1) * m.CellWidth + (innerCols * m.CellWidth) / 2;
+                int cy = m.OriginY + (Config.OuterRow + 1) * m.CellHeight + (innerRows * m.CellHeight) / 2;
                 Rectangle work = Screen.FromPoint(new Point(cx, cy)).WorkingArea;
-                if (work.Height > 0)
-                    maxBottomPx = work.Bottom - 2;
+                if (work.Width > 0 && work.Height > 0)
+                    workArea = work;
             }
             int hh;
-            Rectangle r = ComputeGridBounds(Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows, m, DpiScale, maxBottomPx, out hh);
+            Rectangle r = ComputeGridBounds(Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows, m, DpiScale, workArea, out hh);
             _headerHeight = hh;
             return r;
         }
@@ -1047,26 +1070,33 @@ namespace DeskFences
             StepCriticallyDampedSpring(ref _curY, ref _velY, _animTargetBounds.Y, omega, dt);
             StepCriticallyDampedSpring(ref _curW, ref _velW, _animTargetBounds.Width, omega, dt);
             StepCriticallyDampedSpring(ref _curH, ref _velH, _animTargetBounds.Height, omega, dt);
+            int prevIconOffX = (int)Math.Round(_curDragIconOffsetX);
+            StepCriticallyDampedSpring(ref _curDragIconOffsetX, ref _velDragIconOffsetX, _targetDragIconOffsetX, omega, dt);
+            int nextIconOffX = (int)Math.Round(_curDragIconOffsetX);
 
             bool settled =
                 Math.Abs(_animTargetBounds.X - _curX) < 0.5 && Math.Abs(_velX) < 12.0 &&
                 Math.Abs(_animTargetBounds.Y - _curY) < 0.5 && Math.Abs(_velY) < 12.0 &&
                 Math.Abs(_animTargetBounds.Width - _curW) < 0.5 && Math.Abs(_velW) < 12.0 &&
-                Math.Abs(_animTargetBounds.Height - _curH) < 0.5 && Math.Abs(_velH) < 12.0;
+                Math.Abs(_animTargetBounds.Height - _curH) < 0.5 && Math.Abs(_velH) < 12.0 &&
+                Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5 && Math.Abs(_velDragIconOffsetX) < 12.0;
 
             int x = settled ? _animTargetBounds.X : (int)Math.Round(_curX);
             int y = settled ? _animTargetBounds.Y : (int)Math.Round(_curY);
             int w = settled ? _animTargetBounds.Width : (int)Math.Round(_curW);
             int h = settled ? _animTargetBounds.Height : (int)Math.Round(_curH);
+            if (settled) _curDragIconOffsetX = _targetDragIconOffsetX;
 
             bool sizeChanged = (Bounds.Width != w || Bounds.Height != h);
             bool posChanged = (Bounds.X != x || Bounds.Y != y);
+            bool iconOffsetChanged = _isDragSurfaceActive && (nextIconOffX != prevIconOffX);
 
-            if (posChanged || sizeChanged)
+            if (posChanged || sizeChanged || iconOffsetChanged)
             {
-                if (sizeChanged)
+                if (sizeChanged || iconOffsetChanged)
                 {
-                    Bounds = new Rectangle(x, y, w, h);
+                    if (posChanged || sizeChanged)
+                        Bounds = new Rectangle(x, y, w, h);
                     RedrawLayeredSurface();
                 }
                 else
@@ -1767,9 +1797,10 @@ namespace DeskFences
                         g.SetClip(bodyPath);
                         g.InterpolationMode = InterpolationMode.NearestNeighbor;
                         g.PixelOffsetMode = PixelOffsetMode.None;
+                        int iconDrawX = (int)Math.Round(_curDragIconOffsetX);
                         g.DrawImage(
                             _dragNativeIconsLayer,
-                            new Rectangle(0, hh, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
+                            new Rectangle(iconDrawX, hh, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
                             new Rectangle(0, 0, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
                             GraphicsUnit.Pixel);
                         g.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -2086,7 +2117,8 @@ namespace DeskFences
                 return false;
             }
             _resizeEdge = edge;
-            _resizeWorkArea = MonitorGrid.BestArea(MonitorGrid.GetAreas(_resizeMetrics),
+            _resizeWorkAreas = MonitorGrid.GetAreas(_resizeMetrics);
+            _resizeWorkArea = MonitorGrid.BestArea(_resizeWorkAreas,
                 new Point(_resizeStartCol, _resizeStartRow), new Size(_resizeStartCols, _resizeStartRows), _resizeMetrics);
             _resizeTracks = new List<ResizeMemberTrack>(members.Count);
             foreach (var ic in members)
@@ -2137,6 +2169,10 @@ namespace DeskFences
             }
 
             _isDragging = true;
+            _dragStartLeftPad = (_dragMetrics.OriginX + (_dragStartOuterCol + 1) * _dragMetrics.CellWidth) - _dragStartBounds.X;
+            _curDragIconOffsetX = 0.0;
+            _velDragIconOffsetX = 0.0;
+            _targetDragIconOffsetX = 0.0;
             if (_dragWorkAreas == null || _dragWorkAreas.Length == 0)
                 _dragWorkAreas = MonitorGrid.GetAreas(_dragMetrics);
             EnterRigidDragSurface();
@@ -2213,7 +2249,7 @@ namespace DeskFences
                 bool moveTop = _resizeEdge == ResizeEdge.Top || _resizeEdge == ResizeEdge.TopLeft || _resizeEdge == ResizeEdge.TopRight;
 
                 var start = new Rectangle(_resizeStartCol, _resizeStartRow, _resizeStartCols, _resizeStartRows);
-                Rectangle candidate = MonitorGrid.Resize(start, _resizeWorkArea, dCol, dRow, moveLeft, moveTop, moveRight, moveBottom);
+                Rectangle candidate = MonitorGrid.Resize(start, _resizeWorkArea, dCol, dRow, moveLeft, moveTop, moveRight, moveBottom, _resizeWorkAreas);
                 int candCol = candidate.X;
                 int candRow = candidate.Y;
                 int candCols = candidate.Width;
@@ -2337,9 +2373,9 @@ namespace DeskFences
             var desired = new Point(_dragStartOuterCol + _dragStepCol, _dragStartOuterRow + _dragStepRow);
             var size = new Size(Config.OuterCols, Config.OuterRows);
             Rectangle area = MonitorGrid.BestArea(_dragWorkAreas, desired, size, _dragMetrics);
-            Rectangle fenceArea = MonitorGrid.FenceOuterBounds(area);
+            Rectangle fenceArea = MonitorGrid.FenceOuterBounds(area, _dragWorkAreas);
             if (fenceArea.Width < size.Width || fenceArea.Height < size.Height) return;
-            Point target = MonitorGrid.ClampOrigin(area, desired, size);
+            Point target = MonitorGrid.ClampOrigin(area, desired, size, _dragWorkAreas);
             if (_lastDragCandidate == target)
             {
                 PumpAnimationIfDue();
@@ -2358,7 +2394,10 @@ namespace DeskFences
                 RedrawLayeredSurface();
             }
             double tAnim = _dragPerfWatch.Elapsed.TotalMilliseconds;
-            AnimateToBounds(ComputeGridBounds(_dragMetrics));
+            Rectangle targetBounds = ComputeGridBounds(_dragMetrics);
+            int targetLeftPad = (_dragMetrics.OriginX + (Config.OuterCol + 1) * _dragMetrics.CellWidth) - targetBounds.X;
+            _targetDragIconOffsetX = targetLeftPad - _dragStartLeftPad;
+            AnimateToBounds(targetBounds);
             if (!_perfLoggedFirstStep && (target.X != _dragStartOuterCol || target.Y != _dragStartOuterRow))
             {
                 _perfLoggedFirstStep = true;
@@ -2544,6 +2583,8 @@ namespace DeskFences
             Config.OuterCol = foundSpot ? resolved.X : _dragStartOuterCol;
             Config.OuterRow = foundSpot ? resolved.Y : _dragStartOuterRow;
             _animTargetBounds = ComputeGridBounds(_dragMetrics);
+            int releaseLeftPad = (_dragMetrics.OriginX + (Config.OuterCol + 1) * _dragMetrics.CellWidth) - _animTargetBounds.X;
+            _targetDragIconOffsetX = releaseLeftPad - _dragStartLeftPad;
             _dragRelocated = wasOverlapping || Bounds != _animTargetBounds;
         }
 

@@ -23,43 +23,71 @@ namespace DeskFences
             Check(right == new Rectangle(2, 1, 7, 7), "A taskbar inset must shift the first available row and column.");
             var areas = new[] { left, right };
             var start = new Rectangle(-6, -2, 4, 4);
-            Rectangle resized = MonitorGrid.Resize(start, left, -20, -20, true, true, false, false);
-            Check(resized == Rectangle.FromLTRB(left.Left, left.Top, start.Right, start.Bottom), "Dragging a negative top-left resize handle must preserve the opposite corner.");
-            resized = MonitorGrid.Resize(start, left, 20, 20, false, false, true, true);
-            Check(resized == Rectangle.FromLTRB(start.Left, start.Top, left.Right, left.Bottom + 1),
-                "A resize may extend its bottom line 1 row into the bottom margin below the last icon row so the bottom-most icon row is usable.");
-            resized = MonitorGrid.Resize(start, left, -20, -20, false, false, true, true);
+            Rectangle resized = MonitorGrid.Resize(start, left, -20, -20, true, true, false, false, areas);
+            Check(resized == Rectangle.FromLTRB(left.Left - 1, left.Top, start.Right, start.Bottom),
+                "Dragging a negative top-left resize handle must tuck left edge 1 col into left bezel while preserving top title row and opposite corner.");
+            resized = MonitorGrid.Resize(start, left, 20, 20, false, false, true, true, areas);
+            Check(resized == Rectangle.FromLTRB(start.Left, start.Top, left.Right + 1, left.Bottom + 1),
+                "A resize may extend right and bottom border lines 1 cell into the edge margins so the rightmost col and bottom-most row are usable.");
+            resized = MonitorGrid.Resize(start, left, -20, -20, false, false, true, true, areas);
             Check(resized.Size == new Size(3, 3), "Shrinking across the opposite edge must retain the 3x3 minimum.");
 
-            // Bottom-row drag clamp: inner icons reach row (right.Bottom - 1), virtual bottom rim sits at right.Bottom, never past!
-            Point bottomClamped = MonitorGrid.ClampOrigin(right, new Point(3, 100), new Size(4, 4));
-            Check(bottomClamped == new Point(3, right.Bottom + 1 - 4),
-                "Dragging downward must let a fence's inner rows reach the bottom-most desktop icon row. Got " + bottomClamped);
-            var bottomRowFence = new FenceConfig { OuterCol = 3, OuterRow = right.Bottom + 1 - 4, OuterCols = 4, OuterRows = 4 };
-            Check(bottomRowFence.IsInInnerRect(4, right.Bottom - 1) && !bottomRowFence.IsInInnerRect(4, right.Bottom),
-                "Bottom-row fence must include the last real desktop icon row in InnerRect and stop before off-screen rows.");
-            Check(!FenceManager.FitExistingFences(new[] { bottomRowFence }, new[] { right }, metrics, 1f),
-                "A valid bottom-row fence whose bottom line sits in the bottom margin must remain stable without being pushed upward.");
+            // Edge tucking clamp (left, right, bottom): inner icons reach col 0, last col, and last row while never exceeding them!
+            Point leftClamped = MonitorGrid.ClampOrigin(right, new Point(-50, 2), new Size(4, 4), areas);
+            Check(leftClamped == new Point(right.Left - 1, 2),
+                "Dragging left must let inner icons reach the leftmost column of the monitor. Got " + leftClamped);
+            Point rightBottomClamped = MonitorGrid.ClampOrigin(right, new Point(100, 100), new Size(4, 4), areas);
+            Check(rightBottomClamped == new Point(right.Right + 1 - 4, right.Bottom + 1 - 4),
+                "Dragging bottom-right must let inner icons reach both rightmost col and bottom-most row. Got " + rightBottomClamped);
+            var edgeFence = new FenceConfig { OuterCol = right.Left - 1, OuterRow = right.Bottom + 1 - 4, OuterCols = 4, OuterRows = 4 };
+            Check(edgeFence.IsInInnerRect(right.Left, right.Bottom - 1) && !edgeFence.IsInInnerRect(right.Left - 1, right.Bottom - 1) && !edgeFence.IsInInnerRect(right.Left, right.Bottom),
+                "Edge-tucked fence must include leftmost col & bottom-most row in InnerRect and stop before off-screen cells.");
+            Check(!FenceManager.FitExistingFences(new[] { edgeFence }, new[] { right }, metrics, 1f),
+                "A valid edge-tucked fence (left + bottom) must remain stable without being pushed inward.");
 
-            // ComputeGridBounds with taskbar maxBottomPx must leave mid-screen fences untouched and tuck bottom-row fences cleanly above taskbar!
-            var realMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 0, OriginY = 6 };
-            const int workBottom = 1392; // 2560x1440 monitor with 48px taskbar (14 rows: 0..13, innerBottom=1378)
-            int hhMid, hhBot, hhNoClamp;
-            Rectangle midBounds = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, workBottom - 2, out hhMid);
+            // Multi-monitor zero-gap seam protection vs gapped dual-monitor full tucking!
+            var abutA = new Rectangle(0, 0, 14, 8);
+            var abutB = new Rectangle(14, 0, 20, 8);
+            var abutBoth = new[] { abutA, abutB };
+            Check(MonitorGrid.FenceOuterBounds(abutA, abutBoth) == Rectangle.FromLTRB(-1, 0, 14, 9),
+                "Zero-gap abutting monitors must protect shared interior seam (abutA.Right stays 14) while tucking outer edges.");
+            Check(MonitorGrid.FenceOuterBounds(abutB, abutBoth) == Rectangle.FromLTRB(14, 0, 35, 9),
+                "Zero-gap abutting monitors must protect shared interior seam (abutB.Left stays 14) while tucking outer edges.");
+            var realGapA = new Rectangle(0, 0, 34, 14);
+            var realGapB = new Rectangle(35, 3, 24, 10);
+            var realGapBoth = new[] { realGapA, realGapB };
+            Check(MonitorGrid.FenceOuterBounds(realGapA, realGapBoth) == Rectangle.FromLTRB(-1, 0, 35, 15) &&
+                  MonitorGrid.FenceOuterBounds(realGapB, realGapBoth) == Rectangle.FromLTRB(34, 3, 60, 14),
+                "Monitors separated by a 1-col bezel gap must both get full left/right/bottom edge tucking.");
+
+            // ComputeGridBounds with workAreaBounds must leave mid-screen fences untouched and tuck left/right/bottom rims cleanly inside work!
+            var realMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 2, OriginY = 6 };
+            var realWork = new Rectangle(0, 0, 2560, 1392); // 2560x1440 monitor with 48px taskbar (34 cols: 0..33, 14 rows: 0..13)
+            int hhMid, hhBot, hhNoClamp, hhLeft, hhRight, hhCorner;
+            Rectangle midBounds = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, realWork, out hhMid);
             Rectangle midNoClamp = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, out hhNoClamp);
-            Check(midBounds == midNoClamp, "Mid-screen fence bounds must be unchanged by taskbar clamping.");
-            Rectangle botBounds = FenceChromeForm.ComputeGridBounds(14, 10, 7, 5, realMetrics, 1f, workBottom - 2, out hhBot);
-            Check(botBounds.Bottom == workBottom - 2 && botBounds.Bottom > realMetrics.OriginY + 14 * realMetrics.CellHeight,
+            Check(midBounds == midNoClamp, "Mid-screen fence bounds must be unchanged by work-area edge clamping.");
+            Rectangle leftBounds = FenceChromeForm.ComputeGridBounds(-1, 5, 7, 5, realMetrics, 1f, realWork, out hhLeft);
+            Check(leftBounds.Left == 2 && leftBounds.Right == realMetrics.OriginX + 5 * realMetrics.CellWidth + 24,
+                "Left-tucked fence must align cleanly at x=2 without shifting its right edge. Got " + leftBounds);
+            Rectangle rightBounds = FenceChromeForm.ComputeGridBounds(28, 5, 7, 5, realMetrics, 1f, realWork, out hhRight);
+            Check(rightBounds.Right == realWork.Right - 2 && rightBounds.Left == realMetrics.OriginX + 29 * realMetrics.CellWidth - 24,
+                "Right-tucked fence must align cleanly at work.Right-2 without shifting its left edge. Got " + rightBounds);
+            Rectangle botBounds = FenceChromeForm.ComputeGridBounds(14, 10, 7, 5, realMetrics, 1f, realWork, out hhBot);
+            Check(botBounds.Bottom == realWork.Bottom - 2 && botBounds.Bottom > realMetrics.OriginY + 14 * realMetrics.CellHeight,
                 "Bottom-row fence must tuck cleanly into the blank margin below row 13 and 2px above the taskbar. Got " + botBounds);
+            Rectangle cornerBounds = FenceChromeForm.ComputeGridBounds(-1, 10, 3, 3, realMetrics, 1f, realWork, out hhCorner);
+            Check(cornerBounds.Left == 2 && cornerBounds.Bottom <= realWork.Bottom - 2 && cornerBounds.Right < realMetrics.OriginX + 2 * realMetrics.CellWidth - 24,
+                "A 3x3 left-edge fence must stay tucked at left without colliding with an adjacent fence sharing col 1. Got " + cornerBounds);
 
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(null, null, -6, -2, 3, 3, 4, 2, areas, metrics, 1f, out found);
             Check(found && origin == new Point(-6, -2), "A negative grid position must survive placement.");
             origin = FenceManager.FindNearestNonOverlappingOrigin(null, null, 0, 0, 3, 3, -6, -2, areas, metrics, 1f, out found);
-            Check(found && origin == new Point(2, 1), "Dragging to a gap must clamp the whole fence to the nearest working area.");
-            var blocker = new FenceConfig { OuterCol = 2, OuterRow = 1, OuterCols = 7, OuterRows = 7 };
+            Check(found && origin == new Point(1, 1), "Dragging to a gap must clamp to the nearest working area (tucked at left edge col 1 -> inner col 2). Got " + origin);
+            var blocker = new FenceConfig { OuterCol = 1, OuterRow = 1, OuterCols = 9, OuterRows = 7 };
             origin = FenceManager.FindNearestNonOverlappingOrigin(new[] { blocker }, null, 2, 1, 3, 3, 2, 1, areas, metrics, 1f, out found);
-            Check(found && left.Contains(new Rectangle(origin, new Size(3, 3))), "Placement must continue on another monitor when a monitor is full.");
+            Check(found && MonitorGrid.ContainsFence(left, new Rectangle(origin, new Size(3, 3)), areas), "Placement must continue on another monitor when a monitor is full.");
 
             Point cell;
             var used = new HashSet<long>();

@@ -3434,13 +3434,14 @@ namespace DeskFences
         internal static Point FindNearestNonOverlappingOrigin(
             IEnumerable<FenceConfig> existingFences, string excludeFenceId, int desiredCol, int desiredRow,
             int cols, int rows, int fallbackCol, int fallbackRow, Rectangle[] areas,
-            DesktopGridMetrics metrics, float dpiScale, out bool foundValid)
+            DesktopGridMetrics metrics, float dpiScale, out bool foundValid, Rectangle[] seamAreas = null)
         {
+            Rectangle[] contextAreas = (seamAreas != null && seamAreas.Length > 0) ? seamAreas : areas;
             var size = new Size(cols, rows);
             var desired = new Point(desiredCol, desiredRow);
             var fallback = new Point(fallbackCol, fallbackRow);
             Rectangle nearest = MonitorGrid.BestArea(areas, desired, size, metrics);
-            Rectangle nearestFb = MonitorGrid.FenceOuterBounds(nearest);
+            Rectangle nearestFb = MonitorGrid.FenceOuterBounds(nearest, contextAreas);
             foundValid = false;
             if (nearestFb.Width < cols || nearestFb.Height < rows || nearest.IsEmpty) return fallback;
 
@@ -3465,7 +3466,7 @@ namespace DeskFences
                 return true;
             };
 
-            if (MonitorGrid.ContainsFence(nearest, new Rectangle(desired, size)) && isFree(desiredCol, desiredRow))
+            if (MonitorGrid.ContainsFence(nearest, new Rectangle(desired, size), contextAreas) && isFree(desiredCol, desiredRow))
             {
                 foundValid = true;
                 return desired;
@@ -3475,13 +3476,13 @@ namespace DeskFences
             double ch = metrics.CellHeight > 0 ? metrics.CellHeight : 100.0;
 
             bool found = false;
-            Point best = MonitorGrid.ClampOrigin(MonitorGrid.BestArea(areas, fallback, size, metrics), fallback, size);
+            Point best = MonitorGrid.ClampOrigin(MonitorGrid.BestArea(areas, fallback, size, metrics), fallback, size, contextAreas);
             double bestDistSq = double.MaxValue;
             double bestFallbackDistSq = double.MaxValue;
 
             foreach (Rectangle area in areas)
             {
-                Rectangle fb = MonitorGrid.FenceOuterBounds(area);
+                Rectangle fb = MonitorGrid.FenceOuterBounds(area, contextAreas);
                 for (int r = fb.Top; r <= fb.Bottom - rows; r++)
                 {
                     double dy = (r - (double)desiredRow) * ch;
@@ -3554,7 +3555,7 @@ namespace DeskFences
             foreach (var fc in fences)
             {
                 var bounds = new Rectangle(fc.OuterCol, fc.OuterRow, fc.OuterCols, fc.OuterRows);
-                if (areas.Any(a => MonitorGrid.ContainsFence(a, bounds)) && !placed.Any(p => ZonesOverlap(
+                if (areas.Any(a => MonitorGrid.ContainsFence(a, bounds, areas)) && !placed.Any(p => ZonesOverlap(
                     fc.OuterCol, fc.OuterRow, fc.OuterCols, fc.OuterRows, p.OuterCol, p.OuterRow, p.OuterCols, p.OuterRows, metrics, dpi)))
                     placed.Add(fc);
                 else
@@ -3569,12 +3570,12 @@ namespace DeskFences
                 int members = fc.MemberIconNames.Count + fc.MemberIconIds.Count;
                 Rectangle[] possible = areas.Where(a =>
                 {
-                    Rectangle fb = MonitorGrid.FenceOuterBounds(a);
+                    Rectangle fb = MonitorGrid.FenceOuterBounds(a, areas);
                     return fb.Width >= 3 && fb.Height >= 3 && (long)(fb.Width - 2) * (fb.Height - 2) >= members;
                 }).ToArray();
                 Rectangle area = MonitorGrid.BestArea(possible.Length > 0 ? possible : areas, origin, size, metrics);
                 if (area.IsEmpty) continue;
-                Rectangle areaFb = MonitorGrid.FenceOuterBounds(area);
+                Rectangle areaFb = MonitorGrid.FenceOuterBounds(area, areas);
                 size.Width = Math.Min(size.Width, areaFb.Width);
                 size.Height = Math.Min(size.Height, areaFb.Height);
                 if ((long)(size.Width - 2) * (size.Height - 2) < members && possible.Length > 0)
@@ -3585,7 +3586,7 @@ namespace DeskFences
                 }
                 Rectangle fitted = FindFittingFence(placed, areas, origin, size, metrics, dpi, members);
                 if (fitted.IsEmpty)
-                    fitted = new Rectangle(MonitorGrid.ClampOrigin(area, origin, size), size);
+                    fitted = new Rectangle(MonitorGrid.ClampOrigin(area, origin, size, areas), size);
                 if (fitted.X != fc.OuterCol || fitted.Y != fc.OuterRow || fitted.Width != fc.OuterCols || fitted.Height != fc.OuterRows)
                 {
                     fc.OuterCol = fitted.X;
@@ -3666,10 +3667,11 @@ namespace DeskFences
             List<FenceConfig> existingFences,
             HashSet<long> occupiedIconCells,
             DesktopGridMetrics metrics,
-            float dpi)
+            float dpi,
+            Rectangle[] allAreas = null)
         {
             if (cols < 3 || rows < 3) return false;
-            if (!MonitorGrid.ContainsFence(area, new Rectangle(col, row, cols, rows))) return false;
+            if (!MonitorGrid.ContainsFence(area, new Rectangle(col, row, cols, rows), allAreas)) return false;
             if (occupiedIconCells != null && occupiedIconCells.Count > 0)
             {
                 for (int r = row; r < row + rows; r++)
@@ -3730,12 +3732,12 @@ namespace DeskFences
 
             // Search preferred monitor first, then other connected monitors
             var orderedAreas = new List<Rectangle>();
-            Rectangle prefFb = MonitorGrid.FenceOuterBounds(preferredArea);
+            Rectangle prefFb = MonitorGrid.FenceOuterBounds(preferredArea, areas);
             if (prefFb.Width >= 3 && prefFb.Height >= 3)
                 orderedAreas.Add(preferredArea);
             foreach (var a in areas)
             {
-                Rectangle aFb = MonitorGrid.FenceOuterBounds(a);
+                Rectangle aFb = MonitorGrid.FenceOuterBounds(a, areas);
                 if (aFb.Width >= 3 && aFb.Height >= 3 && !orderedAreas.Contains(a))
                     orderedAreas.Add(a);
             }
@@ -3745,7 +3747,7 @@ namespace DeskFences
 
             foreach (var area in orderedAreas)
             {
-                Rectangle fb = MonitorGrid.FenceOuterBounds(area);
+                Rectangle fb = MonitorGrid.FenceOuterBounds(area, areas);
                 foreach (var sz in candidateSizes)
                 {
                     if (sz.Width > fb.Width || sz.Height > fb.Height) continue;
@@ -3765,7 +3767,7 @@ namespace DeskFences
                             double distSq = dx * dx + dySq;
                             if (distSq >= bestDistSq - 0.5) continue;
 
-                            if (IsRectIconAndFenceFree(c, r, sz.Width, sz.Height, area, others, occupiedIconCells, metrics, dpi))
+                            if (IsRectIconAndFenceFree(c, r, sz.Width, sz.Height, area, others, occupiedIconCells, metrics, dpi, areas))
                             {
                                 found = true;
                                 bestOrigin = new Point(c, r);
@@ -3793,10 +3795,11 @@ namespace DeskFences
             List<DesktopIconInfo> looseIcons,
             IEnumerable<FenceConfig> existingFences,
             DesktopGridMetrics metrics,
-            float dpi)
+            float dpi,
+            Rectangle[] allAreas = null)
         {
             var plan = new IconWrapPlan();
-            Rectangle fenceBounds = MonitorGrid.FenceOuterBounds(monitorArea);
+            Rectangle fenceBounds = MonitorGrid.FenceOuterBounds(monitorArea, allAreas);
             if (looseIcons == null || looseIcons.Count == 0 ||
                 metrics.CellWidth <= 0 || metrics.CellHeight <= 0 ||
                 fenceBounds.Width < 3 || fenceBounds.Height < 3)
@@ -4200,10 +4203,11 @@ namespace DeskFences
             if (r.Width < 8 && r.Height < 8) return;
 
             Rectangle area = MonitorGrid.FromWorkArea(work, m);
+            Rectangle[] allAreas = MonitorGrid.GetAreas(m);
             float localDpi = MonitorGrid.GetDpiScaleForCell(area.Left, area.Top, m);
 
             // Mode 1: Box touched >= 1 loose desktop icon -> create minimal wrapping fence without moving those icons!
-            var wrapPlan = ComputeMinimalWrappingFence(r, area, looseIcons, Config.Fences, m, localDpi);
+            var wrapPlan = ComputeMinimalWrappingFence(r, area, looseIcons, Config.Fences, m, localDpi, allAreas);
             if (wrapPlan.HasSelection)
             {
                 CreateFenceWrappingIcons(wrapPlan, icons, m, true);
@@ -4216,7 +4220,7 @@ namespace DeskFences
             int innerRow = (int)Math.Round((r.Top - (double)m.OriginY) / Math.Max(1, m.CellHeight));
             int innerCols = Math.Max(1, (int)Math.Round((double)r.Width / Math.Max(1, m.CellWidth)));
             int innerRows = Math.Max(1, (int)Math.Round((double)r.Height / Math.Max(1, m.CellHeight)));
-            CreateNewFence(m, new[] { area }, area, icons, innerCol - 1, innerRow - 1, innerCols + 2, innerRows + 2, true);
+            CreateNewFence(m, allAreas, area, icons, innerCol - 1, innerRow - 1, innerCols + 2, innerRows + 2, true);
         }
 
         public void DeleteFence(string fenceId)
@@ -4544,10 +4548,11 @@ namespace DeskFences
 
                 bool drewSnapped = false;
                 if ((clipped.Width >= 8 || clipped.Height >= 8) && _metrics.CellWidth > 0 && _metrics.CellHeight > 0 &&
-                    area.Width >= 3 && area.Height >= 3)
+                    area.Width >= 1 && area.Height >= 2)
                 {
+                    Rectangle[] allAreas = MonitorGrid.GetAreas(_metrics);
                     float localDpi = MonitorGrid.GetDpiScaleForCell(area.Left, area.Top, _metrics);
-                    var wrapPlan = FenceManager.ComputeMinimalWrappingFence(clipped, area, _looseIcons, _existingFences, _metrics, localDpi);
+                    var wrapPlan = FenceManager.ComputeMinimalWrappingFence(clipped, area, _looseIcons, _existingFences, _metrics, localDpi, allAreas);
 
                     if (wrapPlan.HasSelection)
                     {
@@ -4589,7 +4594,7 @@ namespace DeskFences
                         Rectangle outer = wrapPlan.OuterRect;
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work.Bottom - 2, out hh);
+                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work, out hh);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);
@@ -4636,7 +4641,7 @@ namespace DeskFences
                         int outerCols = innerCols + 2, outerRows = innerRows + 2;
 
                         Rectangle fitted = FenceManager.FindIconFreeFencePlacement(
-                            _existingFences, _occupiedIconCells, new[] { area }, area,
+                            _existingFences, _occupiedIconCells, allAreas, area,
                             new Point(outerCol, outerRow), new Size(outerCols, outerRows), _metrics, localDpi);
 
                         bool exactFit = !fitted.IsEmpty && fitted.X == outerCol && fitted.Y == outerRow &&
@@ -4648,7 +4653,7 @@ namespace DeskFences
 
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work.Bottom - 2, out hh);
+                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work, out hh);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);

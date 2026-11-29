@@ -25,34 +25,54 @@ namespace DeskFences
 
         /// <summary>
         /// Valid outer-grid bounds for a fence on monitor <paramref name="area"/>:
-        /// Left/Top/Right stay strictly within the monitor's icon grid so the title bar and side borders stay
-        /// inside the working area, while the virtual bottom border row may extend 1 row past <c>area.Bottom</c>
-        /// (occupying the blank margin below the bottom-most icon row rather than wasting that entire icon row).
+        /// - Left/Right may extend 1 virtual border column into the screen edge margin when no adjacent
+        ///   monitor directly abuts that grid seam with zero gap column, freeing col 0 and the last column.
+        /// - Bottom may extend 1 virtual border row into the blank margin below the last icon row when no
+        ///   monitor directly abuts below with zero gap row, freeing the bottom-most icon row.
+        /// - Top stays strictly at <c>area.Top</c> so the title bar always stays inside the working area.
         /// Every inner icon cell of a valid fence still remains strictly inside <paramref name="area"/>.
         /// </summary>
-        internal static Rectangle FenceOuterBounds(Rectangle area)
+        internal static Rectangle FenceOuterBounds(Rectangle area, Rectangle[] allAreas = null)
         {
             if (area.Width <= 0 || area.Height <= 0) return Rectangle.Empty;
-            return new Rectangle(area.Left, area.Top, area.Width, area.Height + 1);
+            bool flushLeftNeighbor = false;
+            bool flushRightNeighbor = false;
+            bool flushBottomNeighbor = false;
+            if (allAreas != null && allAreas.Length > 1)
+            {
+                foreach (Rectangle other in allAreas)
+                {
+                    if (other == area || other.Width <= 0 || other.Height <= 0) continue;
+                    bool shareY = other.Top < area.Bottom && area.Top < other.Bottom;
+                    bool shareX = other.Left < area.Right && area.Left < other.Right;
+                    if (shareY && other.Right == area.Left) flushLeftNeighbor = true;
+                    if (shareY && other.Left == area.Right) flushRightNeighbor = true;
+                    if (shareX && other.Top == area.Bottom) flushBottomNeighbor = true;
+                }
+            }
+            int left = flushLeftNeighbor ? area.Left : area.Left - 1;
+            int right = flushRightNeighbor ? area.Right : area.Right + 1;
+            int bottom = flushBottomNeighbor ? area.Bottom : area.Bottom + 1;
+            return Rectangle.FromLTRB(left, area.Top, right, bottom);
         }
 
-        internal static bool ContainsFence(Rectangle area, Rectangle fenceOuter)
+        internal static bool ContainsFence(Rectangle area, Rectangle fenceOuter, Rectangle[] allAreas = null)
         {
             if (fenceOuter.Width < 3 || fenceOuter.Height < 3) return false;
-            return FenceOuterBounds(area).Contains(fenceOuter);
+            return FenceOuterBounds(area, allAreas).Contains(fenceOuter);
         }
 
-        internal static Point ClampOrigin(Rectangle area, Point desired, Size size)
+        internal static Point ClampOrigin(Rectangle area, Point desired, Size size, Rectangle[] allAreas = null)
         {
-            Rectangle fb = FenceOuterBounds(area);
+            Rectangle fb = FenceOuterBounds(area, allAreas);
             return new Point(Math.Max(fb.Left, Math.Min(fb.Right - size.Width, desired.X)),
                              Math.Max(fb.Top, Math.Min(fb.Bottom - size.Height, desired.Y)));
         }
 
         internal static Rectangle Resize(Rectangle start, Rectangle area, int dx, int dy,
-            bool moveLeft, bool moveTop, bool moveRight, bool moveBottom)
+            bool moveLeft, bool moveTop, bool moveRight, bool moveBottom, Rectangle[] allAreas = null)
         {
-            Rectangle fb = FenceOuterBounds(area);
+            Rectangle fb = FenceOuterBounds(area, allAreas);
             int left = moveLeft ? Math.Max(fb.Left, Math.Min(start.Right - 3, start.Left + dx)) : start.Left;
             int top = moveTop ? Math.Max(fb.Top, Math.Min(start.Bottom - 3, start.Top + dy)) : start.Top;
             int right = moveRight ? Math.Min(fb.Right, Math.Max(start.Left + 3, start.Right + dx)) : start.Right;
@@ -76,11 +96,11 @@ namespace DeskFences
             double bestDistance = double.MaxValue;
             foreach (Rectangle area in areas)
             {
-                Rectangle fb = FenceOuterBounds(area);
+                Rectangle fb = FenceOuterBounds(area, areas);
                 if (fb.Width < 3 || fb.Height < 3) continue;
                 var fitted = new Size(Math.Min(fb.Width, size.Width), Math.Min(fb.Height, size.Height));
                 long cells = (long)fitted.Width * fitted.Height;
-                Point origin = ClampOrigin(area, desired, fitted);
+                Point origin = ClampOrigin(area, desired, fitted, areas);
                 double dx = (origin.X - (double)desired.X) * Math.Max(1, metrics.CellWidth);
                 double dy = (origin.Y - (double)desired.Y) * Math.Max(1, metrics.CellHeight);
                 double distance = dx * dx + dy * dy;

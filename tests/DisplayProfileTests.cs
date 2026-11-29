@@ -168,33 +168,46 @@ namespace DeskFences
             Check(matchedFuzzy != null && matchedFuzzy.Key == largeKey,
                 "A 1-cell origin/taskbar jitter must fuzzy-match the existing large-screen profile.");
 
-            // 5. Bottom-row anchored fence (OuterBottom == area.Bottom + 1, inner icons on row 12) must survive
-            //    large -> small -> large display switches while keeping every icon inside real monitor rows!
+            // 5. Left/Right/Bottom edge-tucked fences must survive large -> small -> large display switches
+            //    staying edge-anchored on small screens and restoring exact cells on return!
             var botCfg = new AppConfig();
-            var botFence = new FenceConfig
+            var leftBotFence = new FenceConfig
             {
-                Id = "bot-f", Title = "底部分区", OuterCol = 4, OuterRow = largeAreas[0].Bottom + 1 - 4, OuterCols = 5, OuterRows = 4,
+                Id = "lb-f", Title = "左下贴边", OuterCol = -1, OuterRow = largeAreas[0].Bottom + 1 - 4, OuterCols = 5, OuterRows = 4,
                 MemberIconIds = new List<string> { "b1", "b2" }
             };
-            botCfg.Fences.Add(botFence);
+            var rightBotFence = new FenceConfig
+            {
+                Id = "rb-f", Title = "右下贴边", OuterCol = largeAreas[0].Right + 1 - 5, OuterRow = largeAreas[0].Bottom + 1 - 4, OuterCols = 5, OuterRows = 4,
+                MemberIconIds = new List<string> { "r1" }
+            };
+            botCfg.Fences.Add(leftBotFence);
+            botCfg.Fences.Add(rightBotFence);
             var botIcons = new List<DesktopIconInfo>
             {
-                MakeIcon("b1", 5, largeAreas[0].Bottom - 2, m, 0),
-                MakeIcon("b2", 6, largeAreas[0].Bottom - 1, m, 1), // very bottom row (row 12)!
+                MakeIcon("b1", 0, largeAreas[0].Bottom - 2, m, 0), // leftmost col 0!
+                MakeIcon("b2", 1, largeAreas[0].Bottom - 1, m, 1), // bottom-most row 12!
+                MakeIcon("r1", largeAreas[0].Right - 1, largeAreas[0].Bottom - 1, m, 2), // bottom-right corner!
             };
             DisplayProfileManager.CaptureCurrentProfile(botCfg, largeAreas, botIcons, m, true);
             bool createdBotSmall;
             var botSmallProf = DisplayProfileManager.SwitchOrAdaptProfile(botCfg, smallAreas, m, 1f, out createdBotSmall);
-            Check(createdBotSmall && botFence.OuterRow + botFence.OuterRows == smallAreas[0].Bottom + 1,
-                "Bottom-row anchored fence must remain anchored at bottom margin on small screen. Got OuterRow=" + botFence.OuterRow + " OuterRows=" + botFence.OuterRows);
+            Check(createdBotSmall &&
+                  leftBotFence.OuterCol == -1 && leftBotFence.OuterRow + leftBotFence.OuterRows == smallAreas[0].Bottom + 1 &&
+                  rightBotFence.OuterCol + rightBotFence.OuterCols == smallAreas[0].Right + 1 && rightBotFence.OuterRow + rightBotFence.OuterRows == smallAreas[0].Bottom + 1,
+                "Edge-tucked fences must remain anchored at left/right/bottom margins on small screen.");
             Dictionary<string, Point> botSmallTargets;
             DisplayProfileManager.PlanIconRestoration(botCfg, botSmallProf, botIcons, smallAreas, m, out botSmallTargets);
-            Check(botSmallTargets.Values.All(p => smallAreas[0].Contains(p) && botFence.IsInInnerRect(p.X, p.Y)),
-                "Every bottom-row fence member must land strictly on a valid real icon cell on small screen.");
+            Check(botSmallTargets.Values.All(p => smallAreas[0].Contains(p)) &&
+                  leftBotFence.IsInInnerRect(botSmallTargets["b1"].X, botSmallTargets["b1"].Y) &&
+                  leftBotFence.IsInInnerRect(botSmallTargets["b2"].X, botSmallTargets["b2"].Y) &&
+                  rightBotFence.IsInInnerRect(botSmallTargets["r1"].X, botSmallTargets["r1"].Y),
+                "Every edge-tucked fence member must land strictly on a valid real icon cell on small screen.");
             bool createdBotLargeAgain;
             DisplayProfileManager.SwitchOrAdaptProfile(botCfg, largeAreas, m, 1f, out createdBotLargeAgain);
-            Check(!createdBotLargeAgain && botFence.OuterRow == largeAreas[0].Bottom + 1 - 4 && botFence.OuterRows == 4,
-                "Returning to large screen must preserve exact bottom-row fence position without pushing it upward.");
+            Check(!createdBotLargeAgain && leftBotFence.OuterCol == -1 && leftBotFence.OuterRow == largeAreas[0].Bottom + 1 - 4 &&
+                  rightBotFence.OuterCol == largeAreas[0].Right + 1 - 5,
+                "Returning to large screen must preserve exact edge-tucked fence positions without pushing them inward.");
         }
 
         private static void CheckDualToSingleConvergenceAndRestore()

@@ -47,7 +47,7 @@ namespace DeskFences
             var iconCells = new HashSet<long> { Key(1, 0), Key(2, 1), Key(3, 2), Key(0, 0), Key(0, 1) };
             Rectangle placed = FenceManager.FindIconFreeFencePlacement(
                 new FenceConfig[0], iconCells, new[] { primary }, primary, new Point(1, 0), new Size(5, 4), m, 1f);
-            Check(placed.Width == 5 && placed.Height == 4 && primary.Contains(placed),
+            Check(placed.Width == 5 && placed.Height == 4 && MonitorGrid.ContainsFence(primary, placed),
                 "Full 5x4 icon-free placement should succeed when open area exists. Got " + placed);
             for (int r = placed.Top; r < placed.Bottom; r++)
                 for (int c = placed.Left; c < placed.Right; c++)
@@ -82,7 +82,7 @@ namespace DeskFences
                     fullPrimary.Add(Key(c, r));
             Rectangle onSecondary = FenceManager.FindIconFreeFencePlacement(
                 new FenceConfig[0], fullPrimary, new[] { primary, secondary }, primary, new Point(1, 0), new Size(5, 4), m, 1f);
-            Check(!onSecondary.IsEmpty && secondary.Contains(onSecondary) && onSecondary.Width == 5 && onSecondary.Height == 4,
+            Check(!onSecondary.IsEmpty && MonitorGrid.ContainsFence(secondary, onSecondary, new[] { primary, secondary }) && onSecondary.Width == 5 && onSecondary.Height == 4,
                 "When primary has zero icon-free space, new fence must place cleanly on free secondary monitor. Got " + onSecondary);
 
             // 5. All monitors carpeted with icons -> must return Empty rather than displacing icons!
@@ -135,24 +135,29 @@ namespace DeskFences
             Check(blockedPlan.HasSelection && blockedPlan.OverlapsExistingFence,
                 "Wrapping fence overlapping an existing fence must be marked OverlapsExistingFence.");
 
-            // 4. Flush screen-edge icon at (0,0) -> shifts minimally by (+1,+1) so title bar stays on-screen!
+            // 4. Top-left corner icon at (0,0) -> left edge tucks cleanly (ShiftCol==0), shifts down only 1 row for title bar (ShiftRow==1)!
             var edgeIcon = loose[6];
             var edgePlan = FenceManager.ComputeMinimalWrappingFence(edgeIcon.ScreenBounds, area, new List<DesktopIconInfo> { edgeIcon }, null, m, 1f);
             Check(edgePlan.HasSelection && edgePlan.FitsInMonitor &&
-                  edgePlan.OuterRect == new Rectangle(0, 0, 3, 3) &&
-                  edgePlan.ShiftCol == 1 && edgePlan.ShiftRow == 1,
-                "Edge icon at (0,0) must clamp OuterRect to (0,0,3,3) with minimal (+1,+1) shift. Got " + edgePlan.OuterRect);
+                  edgePlan.OuterRect == new Rectangle(-1, 0, 3, 3) &&
+                  edgePlan.ShiftCol == 0 && edgePlan.ShiftRow == 1,
+                "Top-left icon at (0,0) must tuck left edge (OuterCol=-1, ShiftCol=0) and shift down only 1 row for title bar. Got " + edgePlan.OuterRect);
 
-            // 5. Bottom-most row icons at row == area.Bottom - 1 (row 9 on 16x10 monitor) ->
-            //    bottom border line uses the blank margin below row 9 (OuterBottom == 11 == area.Bottom + 1) with ZERO upward shift!
-            var botA = MakeIcon("botA", 5, area.Bottom - 1, m, 7);
-            var botB = MakeIcon("botB", 7, area.Bottom - 1, m, 8);
-            Rectangle botBox = Rectangle.Union(botA.ScreenBounds, botB.ScreenBounds);
-            var botPlan = FenceManager.ComputeMinimalWrappingFence(botBox, area, new List<DesktopIconInfo> { botA, botB }, null, m, 1f);
+            // 5. Left-edge (0,4), right-edge (15,4), and bottom-right corner (15,9) icons MUST ALL wrap strictly in place (ShiftCol==0, ShiftRow==0)!
+            var leftEdgeIcon = MakeIcon("leftEdge", 0, 4, m, 7);
+            var leftPlan = FenceManager.ComputeMinimalWrappingFence(leftEdgeIcon.ScreenBounds, area, new List<DesktopIconInfo> { leftEdgeIcon }, null, m, 1f);
+            Check(leftPlan.HasSelection && leftPlan.FitsInMonitor && leftPlan.OuterRect == new Rectangle(-1, 3, 3, 3) &&
+                  leftPlan.ShiftCol == 0 && leftPlan.ShiftRow == 0,
+                "Left-edge icon at col 0 must wrap in place with ShiftCol==0. Got " + leftPlan.OuterRect);
+
+            var botRightA = MakeIcon("botA", area.Right - 2, area.Bottom - 1, m, 8);
+            var botRightB = MakeIcon("botB", area.Right - 1, area.Bottom - 1, m, 9);
+            Rectangle botBox = Rectangle.Union(botRightA.ScreenBounds, botRightB.ScreenBounds);
+            var botPlan = FenceManager.ComputeMinimalWrappingFence(botBox, area, new List<DesktopIconInfo> { botRightA, botRightB }, null, m, 1f);
             Check(botPlan.HasSelection && botPlan.FitsInMonitor && !botPlan.OverlapsExistingFence &&
-                  botPlan.OuterRect == new Rectangle(4, area.Bottom - 2, 5, 3) &&
+                  botPlan.OuterRect == new Rectangle(area.Right - 3, area.Bottom - 2, 4, 3) &&
                   botPlan.ShiftCol == 0 && botPlan.ShiftRow == 0 && botPlan.WrappedIcons.Count == 2,
-                "Bottom-row icons must wrap strictly in place (ShiftRow==0, OuterBottom==area.Bottom+1). Got " + botPlan.OuterRect);
+                "Bottom-right corner icons must wrap strictly in place (ShiftCol==0, ShiftRow==0). Got " + botPlan.OuterRect);
         }
 
         private static void CheckNativePrivateDesktopCreateAndWrap(string dir)
