@@ -183,16 +183,43 @@ namespace DeskFences
 
         /// <summary>
         /// Grid-level overlap test between two zones.
-        /// Adjacent zones may share at most their 1-cell reserved border ring (keeping a clean visual gutter),
-        /// while overlapping by 2+ cells on both axes (meaning one zone's inner area touches another's outer area) is forbidden.
+        /// Horizontally adjacent zones may sit flush side-by-side (0 empty columns between their inner icon columns;
+        /// their touching glass border rims tuck cleanly to a crisp 2px hairline channel).
+        /// Vertically stacked zones still share 1 reserved row for the lower zone's title bar.
         /// </summary>
         public static bool GridRectsOverlap(
             int colA, int rowA, int colsA, int rowsA,
             int colB, int rowB, int colsB, int rowsB)
         {
-            bool overlapX = (colA + 1 < colB + colsB) && (colB + 1 < colA + colsA);
+            bool overlapX = (colA + 1 < colB + colsB - 1) && (colB + 1 < colA + colsA - 1);
             bool overlapY = (rowA + 1 < rowB + rowsB) && (rowB + 1 < rowA + rowsA);
             return overlapX && overlapY;
+        }
+
+        /// <summary>
+        /// Returns true when two zones sit directly flush side-by-side (0 empty columns between their inner
+        /// icon columns) and overlap vertically in visual span so their shared vertical edges must tuck.
+        /// </summary>
+        public static bool AreHorizontallyFlush(
+            int colA, int rowA, int colsA, int rowsA,
+            int colB, int rowB, int colsB, int rowsB,
+            out bool aIsLeftOfB)
+        {
+            aIsLeftOfB = false;
+            bool overlapY = (rowA + 1 < rowB + rowsB) && (rowB + 1 < rowA + rowsA);
+            if (!overlapY) return false;
+
+            if (colA + colsA - 1 == colB + 1)
+            {
+                aIsLeftOfB = true;
+                return true;
+            }
+            if (colB + colsB - 1 == colA + 1)
+            {
+                aIsLeftOfB = false;
+                return true;
+            }
+            return false;
         }
 
         public bool OverlapsGrid(FenceConfig other)

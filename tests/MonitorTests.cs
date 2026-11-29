@@ -80,6 +80,38 @@ namespace DeskFences
             Check(cornerBounds.Left == 2 && cornerBounds.Bottom <= realWork.Bottom - 2 && cornerBounds.Right < realMetrics.OriginX + 2 * realMetrics.CellWidth - 24,
                 "A 3x3 left-edge fence must stay tucked at left without colliding with an adjacent fence sharing col 1. Got " + cornerBounds);
 
+            // Horizontally flush side-by-side fences (0 empty columns between inner icons) vs vertical 1-row rule!
+            bool aLeftOfB;
+            Check(!FenceConfig.GridRectsOverlap(1, 0, 7, 4, 6, 0, 6, 4) &&
+                  FenceConfig.AreHorizontallyFlush(1, 0, 7, 4, 6, 0, 6, 4, out aLeftOfB) && aLeftOfB &&
+                  !FenceManager.ZonesOverlap(1, 0, 7, 4, 6, 0, 6, 4, realMetrics, 1f),
+                "Horizontally flush fences (inner cols 2..6 & 7..10, 0 empty cols) must be allowed with zero overlap.");
+            Check(FenceConfig.GridRectsOverlap(1, 0, 7, 4, 5, 0, 6, 4) &&
+                  FenceManager.ZonesOverlap(1, 0, 7, 4, 5, 0, 6, 4, realMetrics, 1f),
+                "Overlapping by 1 inner column (col 6 shared) must still be strictly forbidden.");
+            Check(FenceConfig.AreHorizontallyFlush(1, 0, 7, 4, 6, 2, 6, 4, out aLeftOfB) && aLeftOfB &&
+                  !FenceManager.ZonesOverlap(1, 0, 7, 4, 6, 2, 6, 4, realMetrics, 1f),
+                "Vertically staggered flush fences (row 2..3 visual overlap) must tuck their shared seam cleanly.");
+            Check(!FenceConfig.AreHorizontallyFlush(1, 0, 7, 4, 6, 3, 6, 4, out aLeftOfB) &&
+                  !FenceManager.ZonesOverlap(1, 0, 7, 4, 6, 3, 6, 4, realMetrics, 1f),
+                "Diagonally separated fences (vertical gap >= 12px) must not tuck horizontally.");
+            Check(FenceConfig.GridRectsOverlap(1, 0, 7, 4, 1, 2, 7, 4) &&
+                  FenceManager.ZonesOverlap(1, 0, 7, 4, 1, 2, 7, 4, realMetrics, 1f),
+                "Vertically stacked fences with 0 empty rows must remain strictly forbidden (title bar protection).");
+            Check(!FenceConfig.GridRectsOverlap(1, 0, 7, 4, 1, 3, 7, 4) &&
+                  !FenceManager.ZonesOverlap(1, 0, 7, 4, 1, 3, 7, 4, realMetrics, 1f),
+                "Vertically stacked fences sharing 1 row for the lower title bar must remain allowed.");
+
+            int seamX = realMetrics.OriginX + 7 * realMetrics.CellWidth;
+            int hhFlushA, hhFlushB, hhSandwiched;
+            Rectangle flushA = FenceChromeForm.ComputeGridBounds(1, 0, 7, 4, realMetrics, 1f, realWork, out hhFlushA, false, true);
+            Rectangle flushB = FenceChromeForm.ComputeGridBounds(6, 0, 6, 4, realMetrics, 1f, realWork, out hhFlushB, true, false);
+            Check(flushA.Right == seamX - 1 && flushB.Left == seamX + 1 && !flushA.IntersectsWith(flushB),
+                "Flush side-by-side frames must tuck to seamX-1 and seamX+1 (crisp 2px channel, zero intersection). Got A=" + flushA + " B=" + flushB);
+            Rectangle sandwiched = FenceChromeForm.ComputeGridBounds(6, 0, 3, 3, realMetrics, 1f, realWork, out hhSandwiched, true, true);
+            Check(sandwiched.Left == seamX + 1 && sandwiched.Right == seamX + realMetrics.CellWidth - 1,
+                "A 3x3 fence sandwiched flush on both sides must stay strictly within [seamL+1, seamR-1]. Got " + sandwiched);
+
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(null, null, -6, -2, 3, 3, 4, 2, areas, metrics, 1f, out found);
             Check(found && origin == new Point(-6, -2), "A negative grid position must survive placement.");

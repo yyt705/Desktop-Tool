@@ -2466,8 +2466,22 @@ namespace DeskFences
                 OuterRows = form.Config.OuterRows
             };
             var proposedFences = new List<FenceConfig>(Config.Fences.Count);
+            var otherFences = new List<FenceConfig>(Config.Fences.Count);
+            var otherMemberIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in Config.Fences)
-                proposedFences.Add(string.Equals(f.Id, form.Config.Id, StringComparison.Ordinal) ? proposed : f);
+            {
+                if (string.Equals(f.Id, form.Config.Id, StringComparison.Ordinal))
+                {
+                    proposedFences.Add(proposed);
+                }
+                else
+                {
+                    proposedFences.Add(f);
+                    otherFences.Add(f);
+                    foreach (string mid in f.MemberIconIds)
+                        otherMemberIds.Add(mid);
+                }
+            }
 
             Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
             var occupied = new HashSet<long>();
@@ -2488,7 +2502,12 @@ namespace DeskFences
                 if (memberIds.Contains(ic.Identity)) continue;
                 int c = ic.GridCol(grid);
                 int r = ic.GridRow(grid);
-                if (proposed.IsInOuterRect(c, r))
+                // When dropping horizontally flush next to another fence, our virtual left/right border column
+                // overlaps that neighbor's InnerRect while our glass rim tucks cleanly to seamX ± 1:
+                // NEVER treat a neighbor fence's members or inner-rect icons as conflicting outsiders!
+                bool insideOtherInner = otherFences.Any(o => o.IsInInnerRect(c, r));
+                bool ownedByOther = !string.IsNullOrEmpty(ic.Identity) && otherMemberIds.Contains(ic.Identity);
+                if (proposed.IsInOuterRect(c, r) && !insideOtherInner && !ownedByOther)
                     outsiders.Add(ic);
                 else
                     occupied.Add(keyOf(c, r));
@@ -2896,7 +2915,7 @@ namespace DeskFences
                         continue;
                     }
                     if (currentOwner == null && !wasKnown && externalDropFence != null &&
-                        (hitOuter == externalDropFence || ic.Selected))
+                        (externalDropFence.IsInOuterRect(col, row) || ic.Selected))
                     {
                         if (hitInner == externalDropFence)
                         {
@@ -2953,16 +2972,23 @@ namespace DeskFences
                         // User manually dragged this icon (works for single or multi-icon drags!)
                         if (hitBorder != null)
                         {
-                            // If the cursor actually released INSIDE the fence's visual glass body or inner grid
+                            // If the cursor actually released INSIDE a fence's visual glass body or inner grid
                             // (e.g. near a glass edge, or onto an occupied inner slot so Explorer bumped the icon
-                            // onto the 1-cell border ring), adopt into that fence's nearest free inner cell instead of expelling!
+                            // onto the 1-cell border ring, including a shared corner between two flush fences),
+                            // adopt into that fence's nearest free inner cell instead of expelling!
                             int dropCol = hasDropPt ? (int)Math.Floor((dropPt.X - m.OriginX) / (double)Math.Max(1, m.CellWidth)) : int.MinValue;
                             int dropRow = hasDropPt ? (int)Math.Floor((dropPt.Y - m.OriginY) / (double)Math.Max(1, m.CellHeight)) : int.MinValue;
-                            bool intendedIntoBorderFence = hasDropPt &&
-                                (dropBodyFence == hitBorder || hitBorder.IsInInnerRect(dropCol, dropRow));
-                            if (intendedIntoBorderFence)
+                            FenceConfig intendedFence = null;
+                            if (hasDropPt)
                             {
-                                toAdoptDragIn.Add(Tuple.Create(ic, hitBorder, dropPt));
+                                if (dropBodyFence != null && dropBodyFence.IsInOuterRect(col, row))
+                                    intendedFence = dropBodyFence;
+                                else
+                                    intendedFence = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
+                            }
+                            if (intendedFence != null)
+                            {
+                                toAdoptDragIn.Add(Tuple.Create(ic, intendedFence, dropPt));
                             }
                             else
                             {
@@ -3192,8 +3218,8 @@ namespace DeskFences
                         bool movedOverflow = false;
                         if (!foundInner)
                         {
-                            // Extreme tiny-screen overflow: keep membership intact, only step off a fence border ring if needed
-                            if (Config.Fences.Any(f => f.IsOnBorderRing(curCol, curRow)) &&
+                            // Extreme tiny-screen overflow: keep membership intact, only step outside any fence if needed
+                            if (Config.Fences.Any(f => f.IsInOuterRect(curCol, curRow)) &&
                                 FindNearestFreeOutsideCell(Config.Fences, refPt, workAreas, m, occupied, out bestCell))
                             {
                                 movedOverflow = true;
@@ -3387,14 +3413,112 @@ namespace DeskFences
 
             if (metrics.CellWidth > 0 && metrics.CellHeight > 0)
             {
+                bool aIsLeftOfB;
+                bool horizFlush = FenceConfig.AreHorizontallyFlush(
+                    colA, rowA, colsA, rowsA,
+                    colB, rowB, colsB, rowsB,
+                    out aIsLeftOfB);
                 int hhA, hhB;
-                Rectangle rectA = FenceChromeForm.ComputeGridBounds(colA, rowA, colsA, rowsA, metrics, dpiScale, out hhA);
-                Rectangle rectB = FenceChromeForm.ComputeGridBounds(colB, rowB, colsB, rowsB, metrics, dpiScale, out hhB);
-                int minGap = Math.Max(6, (int)Math.Round(6 * Math.Max(1f, dpiScale)));
-                if (Rectangle.Inflate(rectA, minGap, minGap).IntersectsWith(rectB))
-                    return true;
+                Rectangle rectA = FenceChromeForm.ComputeGridBounds(
+                    colA, rowA, colsA, rowsA, metrics, dpiScale, null, out hhA,
+                    horizFlush && !aIsLeftOfB, horizFlush && aIsLeftOfB);
+                Rectangle rectB = FenceChromeForm.ComputeGridBounds(
+                    colB, rowB, colsB, rowsB, metrics, dpiScale, null, out hhB,
+                    horizFlush && aIsLeftOfB, horizFlush && !aIsLeftOfB);
+                if (horizFlush)
+                {
+                    // Flush side-by-side fences intentionally tuck their shared vertical edges to seamX ± 1
+                    // (a crisp 2px hairline channel), so forbid any intersection rather than a horizontal minGap.
+                    if (rectA.IntersectsWith(rectB))
+                        return true;
+                }
+                else
+                {
+                    int minGap = Math.Max(6, (int)Math.Round(6 * Math.Max(1f, dpiScale)));
+                    if (Rectangle.Inflate(rectA, minGap, minGap).IntersectsWith(rectB))
+                        return true;
+                }
             }
             return false;
+        }
+
+        internal static void GetHorizontalFlushSeams(
+            IEnumerable<FenceConfig> fences,
+            string excludeFenceId,
+            int outerCol, int outerRow, int outerCols, int outerRows,
+            out bool tuckLeftSeam, out bool tuckRightSeam)
+        {
+            tuckLeftSeam = false;
+            tuckRightSeam = false;
+            if (fences == null) return;
+            foreach (var other in fences)
+            {
+                if (other == null) continue;
+                if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
+                    continue;
+                bool thisIsLeft;
+                if (FenceConfig.AreHorizontallyFlush(
+                    outerCol, outerRow, outerCols, outerRows,
+                    other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows,
+                    out thisIsLeft))
+                {
+                    if (thisIsLeft) tuckRightSeam = true;
+                    else tuckLeftSeam = true;
+                }
+            }
+        }
+
+        internal void GetHorizontalFlushSeams(
+            string fenceId,
+            int outerCol, int outerRow, int outerCols, int outerRows,
+            out bool tuckLeftSeam, out bool tuckRightSeam)
+        {
+            GetHorizontalFlushSeams(Config != null ? Config.Fences : null, fenceId,
+                outerCol, outerRow, outerCols, outerRows, out tuckLeftSeam, out tuckRightSeam);
+            if (Config == null || Config.Fences == null || _forms == null || _forms.Count == 0) return;
+
+            // Keep edges tucked while a formerly flush neighbor still has its OldSlotMaskForm covering
+            // its drag-start column so the neighbor's expanding border never intersects the wallpaper mask.
+            foreach (var other in Config.Fences)
+            {
+                if (other == null) continue;
+                if (!string.IsNullOrEmpty(fenceId) && string.Equals(other.Id, fenceId, StringComparison.Ordinal))
+                    continue;
+                FenceChromeForm otherForm;
+                if (_forms.TryGetValue(other.Id, out otherForm) &&
+                    otherForm != null && !otherForm.IsDisposed && otherForm.HasActiveOldSlotMask)
+                {
+                    int startCol, startRow;
+                    otherForm.GetDragStartGridOrigin(out startCol, out startRow);
+                    bool thisIsLeft;
+                    if (FenceConfig.AreHorizontallyFlush(
+                        outerCol, outerRow, outerCols, outerRows,
+                        startCol, startRow, other.OuterCols, other.OuterRows,
+                        out thisIsLeft))
+                    {
+                        if (thisIsLeft) tuckRightSeam = true;
+                        else tuckLeftSeam = true;
+                    }
+                }
+            }
+        }
+
+        internal void SyncNeighborSeamBounds(string excludeFenceId, DesktopGridMetrics metrics, bool animate)
+        {
+            if (_forms == null || _forms.Count == 0 || metrics.CellWidth <= 0 || metrics.CellHeight <= 0)
+                return;
+            foreach (var kv in _forms.ToList())
+            {
+                if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(kv.Key, excludeFenceId, StringComparison.Ordinal))
+                    continue;
+                var otherForm = kv.Value;
+                if (otherForm == null || otherForm.IsDisposed || !otherForm.IsHandleCreated)
+                    continue;
+                if (animate && !_exiting)
+                    otherForm.SyncSeamBoundsAnimated(metrics);
+                else
+                    otherForm.SyncSeamBoundsImmediate(metrics);
+            }
         }
 
         public bool WouldOverlapAnyOtherFence(
@@ -3672,17 +3796,6 @@ namespace DeskFences
         {
             if (cols < 3 || rows < 3) return false;
             if (!MonitorGrid.ContainsFence(area, new Rectangle(col, row, cols, rows), allAreas)) return false;
-            if (occupiedIconCells != null && occupiedIconCells.Count > 0)
-            {
-                for (int r = row; r < row + rows; r++)
-                {
-                    for (int c = col; c < col + cols; c++)
-                    {
-                        if (occupiedIconCells.Contains((((long)c) << 32) | (uint)r))
-                            return false;
-                    }
-                }
-            }
             if (existingFences != null)
             {
                 foreach (var other in existingFences)
@@ -3690,6 +3803,23 @@ namespace DeskFences
                     if (ZonesOverlap(col, row, cols, rows,
                         other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows, metrics, dpi))
                         return false;
+                }
+            }
+            if (occupiedIconCells != null && occupiedIconCells.Count > 0)
+            {
+                for (int r = row; r < row + rows; r++)
+                {
+                    for (int c = col; c < col + cols; c++)
+                    {
+                        if (!occupiedIconCells.Contains((((long)c) << 32) | (uint)r))
+                            continue;
+                        // Cells lying strictly on a tucked horizontal flush seam inside a flush neighbor's
+                        // InnerRect are never touched or displaced by this fence's tucked rim.
+                        if ((c == col || c == col + cols - 1) && existingFences != null &&
+                            existingFences.Any(o => o.IsInInnerRect(c, r)))
+                            continue;
+                        return false;
+                    }
                 }
             }
             return true;
@@ -3858,18 +3988,25 @@ namespace DeskFences
                 }
             }
 
+            var existingList = existingFences != null ? existingFences.ToList() : null;
             foreach (var ic in looseIcons)
             {
                 if (!string.IsNullOrEmpty(ic.Identity) && wrappedIds.Contains(ic.Identity)) continue;
                 int c = ic.GridCol(metrics);
                 int r = ic.GridRow(metrics);
                 if (plan.OuterRect.Contains(c, r))
-                    plan.BorderConflictIcons.Add(ic);
+                {
+                    // Never flag an existing flush neighbor fence's inner icon on our tucked vertical seam!
+                    bool onFlushNeighborInner = (c == plan.OuterRect.Left || c == plan.OuterRect.Right - 1) &&
+                        existingList != null && existingList.Any(o => o.IsInInnerRect(c, r));
+                    if (!onFlushNeighborInner)
+                        plan.BorderConflictIcons.Add(ic);
+                }
             }
 
-            if (existingFences != null)
+            if (existingList != null)
             {
-                foreach (var other in existingFences)
+                foreach (var other in existingList)
                 {
                     if (ZonesOverlap(plan.OuterRect.X, plan.OuterRect.Y, plan.OuterRect.Width, plan.OuterRect.Height,
                         other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows, metrics, dpi))
@@ -3961,6 +4098,7 @@ namespace DeskFences
                 form.Show();
                 form.SyncBoundsFromGrid(m);
                 form.SendToDesktopBottom();
+                SyncNeighborSeamBounds(fc.Id, m, true);
                 form.BeginInlineRename();
             }
             return fc;
@@ -4071,6 +4209,7 @@ namespace DeskFences
                 form.Show();
                 form.SyncBoundsFromGrid(m);
                 form.SendToDesktopBottom();
+                SyncNeighborSeamBounds(fc.Id, m, true);
 
                 // Only run enforcement if unselected icons sit on the 1-cell border ring (smoothly nudged aside);
                 // when zero conflicts exist, NOT A SINGLE ICON on the desktop is touched!
@@ -4245,6 +4384,8 @@ namespace DeskFences
                 form.Close();
                 form.Dispose();
             }
+            if (_lastGridMetrics.CellWidth > 0)
+                SyncNeighborSeamBounds(null, _lastGridMetrics, true);
             _desktopDirty = true;
             ClearPostSwitchGuard();
             if (_lastGridMetrics.CellWidth > 0)
@@ -4592,9 +4733,14 @@ namespace DeskFences
                         }
 
                         Rectangle outer = wrapPlan.OuterRect;
+                        bool previewTuckLeft, previewTuckRight;
+                        FenceManager.GetHorizontalFlushSeams(_existingFences, null,
+                            outer.X, outer.Y, outer.Width, outer.Height,
+                            out previewTuckLeft, out previewTuckRight);
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work, out hh);
+                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work, out hh,
+                            previewTuckLeft, previewTuckRight);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);
@@ -4651,9 +4797,14 @@ namespace DeskFences
                             ? Color.FromArgb(225, 70, 50)
                             : (exactFit ? accent : Color.FromArgb(230, 145, 35));
 
+                        bool blankTuckLeft, blankTuckRight;
+                        FenceManager.GetHorizontalFlushSeams(_existingFences, null,
+                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height,
+                            out blankTuckLeft, out blankTuckRight);
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work, out hh);
+                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work, out hh,
+                            blankTuckLeft, blankTuckRight);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);

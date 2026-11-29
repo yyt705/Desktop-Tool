@@ -593,12 +593,15 @@ namespace DeskFences
 
         private static void CheckBlockedDropRelocation(string[] paths)
         {
-            using (var f = new Fixture(paths, true))
+            // Moving fence owns icons[0..1] (at cols 1,2 -> OuterCol 0, OuterCols 4).
+            // Stationary fence owns icons[2] (at col 7 -> OuterCol 6, OuterCols 3).
+            // Keep loose outsider icons[3] at col 12 so step 1 tests clean overlap relocation
+            // (which now snaps directly flush right of stationary at OuterCol 7!) with zero outsiders,
+            // and step 2 tests smooth outsider expulsion when dropping onto col 12!
+            using (var f = new Fixture(paths, true, new[] { 1, 2, 7, 12 }, new[] { 1, 1, 1, 1 }))
             {
                 var icons = f.Controller.GetAllIcons();
                 var grid = f.Controller.GetGridMetrics(icons);
-                // Moving fence owns icons[0..1] (at cols 1,2 -> OuterCol 0, OuterCols 4).
-                // Stationary fence owns icons[2] (at col 7 -> OuterCol 6, OuterCols 3), leaving icons[3] as a loose outsider at col 8.
                 var moving = f.AddFence(icons.GetRange(0, 2), grid);
                 var stationary = new FenceConfig
                 {
@@ -611,7 +614,7 @@ namespace DeskFences
                 f.Config.Fences.Add(stationary);
                 int snapBefore = f.View.SnapChanges;
 
-                // 1. Release while overlapping stationary fence -> auto-relocates to nearest non-overlapping spot!
+                // 1. Release while overlapping stationary fence -> auto-relocates directly flush right at OuterCol 7!
                 moving.Press();
                 typeof(FenceChromeForm).GetField("_dragWorkAreas", Instance).SetValue(moving,
                     new[] { new Rectangle(0, 0, 20, 10) });
@@ -628,8 +631,9 @@ namespace DeskFences
                     moving.Config.OuterCols, moving.Config.OuterRows,
                     stationary.OuterCol, stationary.OuterRow, stationary.OuterCols, stationary.OuterRows, grid, moving.DpiScale),
                     "Releasing over another fence must auto-relocate to a nearby non-overlapping position.");
-                Check(moving.Config.OuterCol != 0 || moving.Config.OuterRow != 0,
-                    "Releasing over a distant overlapping fence must relocate near the drop target, not stay at origin.");
+                Check(moving.Config.OuterCol == 7 && moving.Config.OuterRow == 0,
+                    "Releasing over stationary (OuterCol 6, OuterCols 3) must snap directly flush right to OuterCol 7! Observed (" +
+                    moving.Config.OuterCol + "," + moving.Config.OuterRow + ")");
                 Check(f.Controller.GetGridMetrics(f.Controller.GetAllIcons()).SnapToGridEnabled,
                     "Overlap auto-relocation must cleanly restore LVS_EX_SNAPTOGRID after settling.");
 
@@ -1114,6 +1118,143 @@ namespace DeskFences
             }
         }
 
+        private static void CheckFlushHorizontalDockAndCrossSeamDrag(string[] paths)
+        {
+            // moving: icons[0..1] at (2,1),(3,1) -> Outer=(1,0,4x3), inner cols 2..3
+            // stationary: icons[2..3] at (8,1),(10,1) -> Outer=(7,0,5x3), inner cols 8..10 (col 9 free!)
+            // innocent outsider: icons[4] at (0,0)
+            using (var f = new Fixture(paths, true, new[] { 2, 3, 8, 10, 0 }, new[] { 1, 1, 1, 1, 0 }))
+            {
+                var icons = f.Controller.GetAllIcons();
+                var grid = f.Controller.GetGridMetrics(icons);
+                var moving = f.AddFence(icons.GetRange(0, 2), grid);
+
+                var statCfg = new FenceConfig
+                {
+                    OuterCol = 7, OuterRow = 0, OuterCols = 5, OuterRows = 3,
+                    MemberIconIds = new List<string> { icons[2].Identity, icons[3].Identity }
+                };
+                f.Config.Fences.Add(statCfg);
+                var stationary = new Chrome(f.Manager, statCfg);
+                f.Forms.Add(statCfg.Id, stationary);
+                stationary.Show();
+
+                Rectangle statUntuckedBounds = stationary.Bounds;
+                Point statIcon2Start = f.View.Items[2].Position;
+                Point statIcon3Start = f.View.Items[3].Position;
+                Point outsiderStart = f.View.Items[4].Position;
+                int seamX = grid.OriginX + 8 * Cell; // boundary between moving inner col 7 and stationary inner col 8
+
+                Action pressMoving = delegate
+                {
+                    moving.Press();
+                    typeof(FenceChromeForm).GetField("_dragWorkAreas", Instance).SetValue(moving,
+                        new[] { new Rectangle(0, 0, 20, 10) });
+                };
+
+                // 1. Drag moving +4 cols -> OuterCol=5 (inner cols 6..7), 0 empty columns left of stationary (inner 8..10)!
+                pressMoving();
+                moving.MovePointer(4 * Cell, 0);
+                Check(moving.Config.OuterCol == 5,
+                    "Dragging 4 cells right must reach flush OuterCol=5. Got " + moving.Config.OuterCol);
+                Check(!(bool)typeof(FenceChromeForm).GetField("_isDragOverlapping", Instance).GetValue(moving),
+                    "Docking flush side-by-side (0 empty cols) must NOT show overlap warning!");
+                moving.MovePointer(5 * Cell, 0);
+                Check((bool)typeof(FenceChromeForm).GetField("_isDragOverlapping", Instance).GetValue(moving),
+                    "Moving 1 more column into stationary's inner col 8 MUST show overlap warning!");
+                moving.MovePointer(4 * Cell, 0);
+                Check(!(bool)typeof(FenceChromeForm).GetField("_isDragOverlapping", Instance).GetValue(moving),
+                    "Returning to flush col 5 must clear overlap warning.");
+                moving.Release();
+                moving.SettleInteraction(true, true);
+                stationary.SettleInteraction(true, false);
+
+                Check(moving.Config.OuterCol == 5 && stationary.Config.OuterCol == 7,
+                    "Dropping flush must keep moving at OuterCol=5 and stationary at OuterCol=7.");
+                Check(moving.Bounds.Right == seamX - 1 && stationary.Bounds.Left == seamX + 1 &&
+                      !moving.Bounds.IntersectsWith(stationary.Bounds),
+                    string.Format("Flush fences must tuck cleanly to seamX-1 ({0}) and seamX+1 ({1}) with 2px gap. Got M={2} S={3}",
+                        seamX - 1, seamX + 1, moving.Bounds, stationary.Bounds));
+                Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
+                    "Dropping flush beside stationary must NOT expel or move ANY of stationary's member icons!");
+                Check(f.View.Items[4].Position == outsiderStart,
+                    "Dropping flush must NOT displace innocent top-left outsider!");
+                var afterDock = f.Controller.GetAllIcons();
+                Check(afterDock.Single(i => i.Identity == icons[0].Identity).GridCol(grid) == 6 &&
+                      afterDock.Single(i => i.Identity == icons[1].Identity).GridCol(grid) == 7,
+                    "Moving fence members must land cleanly in flush inner cols 6 and 7.");
+
+                // 2. Drag moving away (-2 cols to OuterCol=3):
+                //    stationary MUST stay tucked while moving's OldSlotMaskForm covers col 7, then untuck on drop!
+                pressMoving();
+                moving.MovePointer(-2 * Cell, 0);
+                Check(moving.HasActiveOldSlotMask,
+                    "Dragging away from flush seam with members must keep OldSlotMaskForm active over old slots.");
+                stationary.SettleInteraction(true, false);
+                Check(stationary.Bounds.Left == seamX + 1,
+                    "Stationary fence must stay tucked while formerly flush neighbor's OldSlotMaskForm is still active! Got " + stationary.Bounds);
+                moving.Release();
+                moving.SettleInteraction(true, true);
+                stationary.SettleInteraction(true, false);
+                Check(moving.Config.OuterCol == 3 && stationary.Bounds == statUntuckedBounds,
+                    "After flush neighbor drops away, stationary must cleanly untuck back to original bounds. Got " +
+                    stationary.Bounds + ", expected " + statUntuckedBounds);
+                Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
+                    "Untucking after neighbor departs must never move stationary's member icons.");
+
+                // 3. Dock moving back flush (OuterCol=5), then manually drag icons[1] (at col 7 in moving)
+                //    across the flush seam onto stationary's visual body at (8,1) where Explorer bounces it
+                //    onto shared border corner (8,0) -> MUST adopt into stationary at free inner cell (9,1)!
+                pressMoving();
+                moving.MovePointer(2 * Cell, 0);
+                moving.Release();
+                moving.SettleInteraction(true, true);
+                stationary.SettleInteraction(true, false);
+                Check(moving.Config.OuterCol == 5 && stationary.Bounds.Left == seamX + 1,
+                    "Re-docking flush must restore tucked flush bounds.");
+
+                var preCross = f.Controller.GetAllIcons();
+                var draggedIcon = preCross.Single(i => i.Identity == icons[1].Identity);
+                var gesture = new DesktopDragGesture();
+                Set(f.Manager, "_desktopDrag", gesture);
+                Point pressPt = new Point(draggedIcon.IconBounds.Left + 8, draggedIcon.IconBounds.Top + 8);
+                Point dropInStatBody = new Point(stationary.Left + stationary.RegionBorderThickness + 16,
+                    stationary.Top + stationary.HeaderHeight + 16);
+                gesture.Begin(pressPt, preCross);
+                gesture.Release(dropInStatBody, true, new Size(4, 4), 100);
+                f.View.SetSnap(false);
+                // Simulate Explorer bouncing dropped icon onto shared border corner (8, 0)!
+                f.View.Items[1].Position = new Point(Cell * 8 + 9, 10);
+                f.View.Items[1].Selected = true;
+                f.View.SetSnap(true);
+
+                Set(f.Manager, "_exiting", false);
+                try
+                {
+                    typeof(FenceManager).GetMethod("EnforceAllRules", Instance)
+                        .Invoke(f.Manager, new object[] { true, false, false });
+                }
+                finally
+                {
+                    Set(f.Manager, "_exiting", true);
+                    string cfgFile = AppConfig.GetConfigPath();
+                    if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile))
+                        File.Delete(cfgFile);
+                }
+
+                Check(!moving.Config.MemberIconIds.Contains(icons[1].Identity) &&
+                      stationary.Config.MemberIconIds.Contains(icons[1].Identity),
+                    "Cross-seam manual drag onto flush neighbor's visual body (bounced to shared border corner) must transfer membership to stationary!");
+                var postCross = f.Controller.GetAllIcons();
+                var transferred = postCross.Single(i => i.Identity == icons[1].Identity);
+                Check(transferred.GridCol(grid) == 9 && transferred.GridRow(grid) == 1,
+                    "Transferred icon must land in stationary's free inner cell (9,1). Got (" +
+                    transferred.GridCol(grid) + "," + transferred.GridRow(grid) + ")");
+                Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
+                    "Cross-seam adoption must leave stationary's existing members completely untouched!");
+            }
+        }
+
         internal static void Run(string dir)
         {
             string config = Path.GetFullPath(AppConfig.GetConfigPath());
@@ -1131,6 +1272,7 @@ namespace DeskFences
                 CheckDrag(paths, false);
                 CheckDrag(paths, true);
                 CheckBlockedDropRelocation(paths.Take(4).ToArray());
+                CheckFlushHorizontalDockAndCrossSeamDrag(paths);
                 CheckDiagonalResize(paths.Take(4).ToArray());
                 CheckLargeDesktopScaleAndNoDisplacement(dir);
             });

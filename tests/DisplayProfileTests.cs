@@ -208,6 +208,46 @@ namespace DeskFences
             Check(!createdBotLargeAgain && leftBotFence.OuterCol == -1 && leftBotFence.OuterRow == largeAreas[0].Bottom + 1 - 4 &&
                   rightBotFence.OuterCol == largeAreas[0].Right + 1 - 5,
                 "Returning to large screen must preserve exact edge-tucked fence positions without pushing them inward.");
+
+            // 6. Horizontally flush side-by-side fences (0 empty columns between them) must survive
+            //    large -> small -> large display switches without pushing apart or overlapping!
+            var flushCfg = new AppConfig();
+            var flushL = new FenceConfig
+            {
+                Id = "fl-l", Title = "左紧贴", OuterCol = 1, OuterRow = 0, OuterCols = 6, OuterRows = 4, // inner cols 2..5
+                MemberIconIds = new List<string> { "fl1", "fl2" }
+            };
+            var flushR = new FenceConfig
+            {
+                Id = "fl-r", Title = "右紧贴", OuterCol = 5, OuterRow = 0, OuterCols = 6, OuterRows = 4, // inner cols 6..9 (0 col gap!)
+                MemberIconIds = new List<string> { "fr1", "fr2" }
+            };
+            flushCfg.Fences.Add(flushL);
+            flushCfg.Fences.Add(flushR);
+            var flushIcons = new List<DesktopIconInfo>
+            {
+                MakeIcon("fl1", 2, 1, m, 0),
+                MakeIcon("fl2", 5, 2, m, 1), // rightmost inner col of flushL
+                MakeIcon("fr1", 6, 1, m, 2), // leftmost inner col of flushR (0 col gap from fl2!)
+                MakeIcon("fr2", 9, 2, m, 3),
+            };
+            DisplayProfileManager.CaptureCurrentProfile(flushCfg, largeAreas, flushIcons, m, true);
+            bool createdFlushSmall;
+            var flushSmallProf = DisplayProfileManager.SwitchOrAdaptProfile(flushCfg, smallAreas, m, 1f, out createdFlushSmall);
+            Check(createdFlushSmall &&
+                  !FenceManager.ZonesOverlap(flushL.OuterCol, flushL.OuterRow, flushL.OuterCols, flushL.OuterRows,
+                      flushR.OuterCol, flushR.OuterRow, flushR.OuterCols, flushR.OuterRows, m, 1f),
+                "Flush side-by-side fences must adapt onto small screen with zero overlap.");
+            Dictionary<string, Point> flushSmallTargets;
+            DisplayProfileManager.PlanIconRestoration(flushCfg, flushSmallProf, flushIcons, smallAreas, m, out flushSmallTargets);
+            Check(flushL.IsInInnerRect(flushSmallTargets["fl2"].X, flushSmallTargets["fl2"].Y) &&
+                  flushR.IsInInnerRect(flushSmallTargets["fr1"].X, flushSmallTargets["fr1"].Y) &&
+                  flushSmallTargets.Values.Distinct().Count() == 4,
+                "All flush neighbor fence members must restore into distinct valid inner slots on small screen.");
+            bool createdFlushLargeAgain;
+            DisplayProfileManager.SwitchOrAdaptProfile(flushCfg, largeAreas, m, 1f, out createdFlushLargeAgain);
+            Check(!createdFlushLargeAgain && flushL.OuterCol == 1 && flushR.OuterCol == 5,
+                "Returning to large screen must restore exact flush side-by-side coordinates (OuterCol 1 & 5) without pushing apart.");
         }
 
         private static void CheckDualToSingleConvergenceAndRestore()

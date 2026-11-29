@@ -158,6 +158,32 @@ namespace DeskFences
                   botPlan.OuterRect == new Rectangle(area.Right - 3, area.Bottom - 2, 4, 3) &&
                   botPlan.ShiftCol == 0 && botPlan.ShiftRow == 0 && botPlan.WrappedIcons.Count == 2,
                 "Bottom-right corner icons must wrap strictly in place (ShiftCol==0, ShiftRow==0). Got " + botPlan.OuterRect);
+
+            // 6. Drag-wrapping loose icons standing 0 empty columns next to an existing fence -> valid flush fence,
+            //    zero overlap, and zero false border conflict against the neighbor fence's own inner icon!
+            var leftExisting = new FenceConfig { Id = "left-exist", OuterCol = 1, OuterRow = 2, OuterCols = 4, OuterRows = 4 }; // inner cols 2..3, rows 3..4
+            var neighborInnerIcon = MakeIcon("nb-mem", 3, 3, m, 10);
+            var flushLooseA = MakeIcon("fl-a", 4, 3, m, 11);
+            var flushLooseB = MakeIcon("fl-b", 5, 4, m, 12);
+            Rectangle flushBox = Rectangle.Union(flushLooseA.ScreenBounds, flushLooseB.ScreenBounds);
+            var flushPlan = FenceManager.ComputeMinimalWrappingFence(
+                flushBox, area, new List<DesktopIconInfo> { neighborInnerIcon, flushLooseA, flushLooseB },
+                new[] { leftExisting }, m, 1f);
+            Check(flushPlan.HasSelection && flushPlan.FitsInMonitor && !flushPlan.OverlapsExistingFence &&
+                  flushPlan.OuterRect == new Rectangle(3, 2, 4, 4) &&
+                  flushPlan.ShiftCol == 0 && flushPlan.ShiftRow == 0 &&
+                  flushPlan.WrappedIcons.Count == 2 && flushPlan.BorderConflictIcons.Count == 0,
+                "Wrapping icons 0 empty columns beside an existing fence must create a flush fence without flagging neighbor inner icons. Got " +
+                flushPlan.OuterRect + " overlap=" + flushPlan.OverlapsExistingFence + " conflicts=" + flushPlan.BorderConflictIcons.Count);
+
+            // 7. Blank new fence placement may dock directly flush beside an existing fence even when that fence
+            //    holds icons in its adjacent inner column (our tucked rim never touches them!).
+            var flushOccupied = new HashSet<long> { Key(3, 3), Key(3, 4) };
+            Check(FenceManager.IsRectIconAndFenceFree(3, 2, 4, 4, area, new List<FenceConfig> { leftExisting }, flushOccupied, m, 1f),
+                "Blank new fence flush right of an existing fence must allow neighbor inner icons on the tucked seam column.");
+            flushOccupied.Add(Key(6, 3)); // loose icon on our untucked RIGHT border -> MUST still block!
+            Check(!FenceManager.IsRectIconAndFenceFree(3, 2, 4, 4, area, new List<FenceConfig> { leftExisting }, flushOccupied, m, 1f),
+                "Blank new fence must still reject loose icons on any untucked border cell.");
         }
 
         private static void CheckNativePrivateDesktopCreateAndWrap(string dir)
