@@ -142,6 +142,17 @@ namespace DeskFences
                   edgePlan.OuterRect == new Rectangle(0, 0, 3, 3) &&
                   edgePlan.ShiftCol == 1 && edgePlan.ShiftRow == 1,
                 "Edge icon at (0,0) must clamp OuterRect to (0,0,3,3) with minimal (+1,+1) shift. Got " + edgePlan.OuterRect);
+
+            // 5. Bottom-most row icons at row == area.Bottom - 1 (row 9 on 16x10 monitor) ->
+            //    bottom border line uses the blank margin below row 9 (OuterBottom == 11 == area.Bottom + 1) with ZERO upward shift!
+            var botA = MakeIcon("botA", 5, area.Bottom - 1, m, 7);
+            var botB = MakeIcon("botB", 7, area.Bottom - 1, m, 8);
+            Rectangle botBox = Rectangle.Union(botA.ScreenBounds, botB.ScreenBounds);
+            var botPlan = FenceManager.ComputeMinimalWrappingFence(botBox, area, new List<DesktopIconInfo> { botA, botB }, null, m, 1f);
+            Check(botPlan.HasSelection && botPlan.FitsInMonitor && !botPlan.OverlapsExistingFence &&
+                  botPlan.OuterRect == new Rectangle(4, area.Bottom - 2, 5, 3) &&
+                  botPlan.ShiftCol == 0 && botPlan.ShiftRow == 0 && botPlan.WrappedIcons.Count == 2,
+                "Bottom-row icons must wrap strictly in place (ShiftRow==0, OuterBottom==area.Bottom+1). Got " + botPlan.OuterRect);
         }
 
         private static void CheckNativePrivateDesktopCreateAndWrap(string dir)

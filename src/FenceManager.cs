@@ -3440,8 +3440,9 @@ namespace DeskFences
             var desired = new Point(desiredCol, desiredRow);
             var fallback = new Point(fallbackCol, fallbackRow);
             Rectangle nearest = MonitorGrid.BestArea(areas, desired, size, metrics);
+            Rectangle nearestFb = MonitorGrid.FenceOuterBounds(nearest);
             foundValid = false;
-            if (nearest.Width < cols || nearest.Height < rows || nearest.IsEmpty) return fallback;
+            if (nearestFb.Width < cols || nearestFb.Height < rows || nearest.IsEmpty) return fallback;
 
             var others = new List<FenceConfig>();
             if (existingFences != null)
@@ -3464,7 +3465,7 @@ namespace DeskFences
                 return true;
             };
 
-            if (nearest.Contains(new Rectangle(desired, size)) && isFree(desiredCol, desiredRow))
+            if (MonitorGrid.ContainsFence(nearest, new Rectangle(desired, size)) && isFree(desiredCol, desiredRow))
             {
                 foundValid = true;
                 return desired;
@@ -3480,13 +3481,14 @@ namespace DeskFences
 
             foreach (Rectangle area in areas)
             {
-                for (int r = area.Top; r <= area.Bottom - rows; r++)
+                Rectangle fb = MonitorGrid.FenceOuterBounds(area);
+                for (int r = fb.Top; r <= fb.Bottom - rows; r++)
                 {
                     double dy = (r - (double)desiredRow) * ch;
                     double dySq = dy * dy;
                     if (dySq > bestDistSq + 1.0) continue;
 
-                    for (int c = area.Left; c <= area.Right - cols; c++)
+                    for (int c = fb.Left; c <= fb.Right - cols; c++)
                     {
                         double dx = (c - (double)desiredCol) * cw;
                         double distSq = dx * dx + dySq;
@@ -3552,7 +3554,7 @@ namespace DeskFences
             foreach (var fc in fences)
             {
                 var bounds = new Rectangle(fc.OuterCol, fc.OuterRow, fc.OuterCols, fc.OuterRows);
-                if (areas.Any(a => a.Contains(bounds)) && !placed.Any(p => ZonesOverlap(
+                if (areas.Any(a => MonitorGrid.ContainsFence(a, bounds)) && !placed.Any(p => ZonesOverlap(
                     fc.OuterCol, fc.OuterRow, fc.OuterCols, fc.OuterRows, p.OuterCol, p.OuterRow, p.OuterCols, p.OuterRows, metrics, dpi)))
                     placed.Add(fc);
                 else
@@ -3565,16 +3567,20 @@ namespace DeskFences
                 var origin = new Point(fc.OuterCol, fc.OuterRow);
                 var size = new Size(fc.OuterCols, fc.OuterRows);
                 int members = fc.MemberIconNames.Count + fc.MemberIconIds.Count;
-                Rectangle[] possible = areas.Where(a => a.Width >= 3 && a.Height >= 3 &&
-                    (long)(a.Width - 2) * (a.Height - 2) >= members).ToArray();
+                Rectangle[] possible = areas.Where(a =>
+                {
+                    Rectangle fb = MonitorGrid.FenceOuterBounds(a);
+                    return fb.Width >= 3 && fb.Height >= 3 && (long)(fb.Width - 2) * (fb.Height - 2) >= members;
+                }).ToArray();
                 Rectangle area = MonitorGrid.BestArea(possible.Length > 0 ? possible : areas, origin, size, metrics);
                 if (area.IsEmpty) continue;
-                size.Width = Math.Min(size.Width, area.Width);
-                size.Height = Math.Min(size.Height, area.Height);
+                Rectangle areaFb = MonitorGrid.FenceOuterBounds(area);
+                size.Width = Math.Min(size.Width, areaFb.Width);
+                size.Height = Math.Min(size.Height, areaFb.Height);
                 if ((long)(size.Width - 2) * (size.Height - 2) < members && possible.Length > 0)
                 {
                     // A portrait/landscape change can require more rows or columns for the same members.
-                    size.Height = Math.Min(area.Height, 2 + (int)Math.Ceiling((double)members / (size.Width - 2)));
+                    size.Height = Math.Min(areaFb.Height, 2 + (int)Math.Ceiling((double)members / (size.Width - 2)));
                     size.Width = Math.Max(size.Width, 2 + (int)Math.Ceiling((double)members / (size.Height - 2)));
                 }
                 Rectangle fitted = FindFittingFence(placed, areas, origin, size, metrics, dpi, members);
@@ -3663,7 +3669,7 @@ namespace DeskFences
             float dpi)
         {
             if (cols < 3 || rows < 3) return false;
-            if (!area.Contains(new Rectangle(col, row, cols, rows))) return false;
+            if (!MonitorGrid.ContainsFence(area, new Rectangle(col, row, cols, rows))) return false;
             if (occupiedIconCells != null && occupiedIconCells.Count > 0)
             {
                 for (int r = row; r < row + rows; r++)
@@ -3724,11 +3730,13 @@ namespace DeskFences
 
             // Search preferred monitor first, then other connected monitors
             var orderedAreas = new List<Rectangle>();
-            if (preferredArea.Width >= 3 && preferredArea.Height >= 3)
+            Rectangle prefFb = MonitorGrid.FenceOuterBounds(preferredArea);
+            if (prefFb.Width >= 3 && prefFb.Height >= 3)
                 orderedAreas.Add(preferredArea);
             foreach (var a in areas)
             {
-                if (a.Width >= 3 && a.Height >= 3 && !orderedAreas.Contains(a))
+                Rectangle aFb = MonitorGrid.FenceOuterBounds(a);
+                if (aFb.Width >= 3 && aFb.Height >= 3 && !orderedAreas.Contains(a))
                     orderedAreas.Add(a);
             }
 
@@ -3737,20 +3745,21 @@ namespace DeskFences
 
             foreach (var area in orderedAreas)
             {
+                Rectangle fb = MonitorGrid.FenceOuterBounds(area);
                 foreach (var sz in candidateSizes)
                 {
-                    if (sz.Width > area.Width || sz.Height > area.Height) continue;
+                    if (sz.Width > fb.Width || sz.Height > fb.Height) continue;
                     bool found = false;
                     Point bestOrigin = Point.Empty;
                     double bestDistSq = double.MaxValue;
 
-                    for (int r = area.Top; r <= area.Bottom - sz.Height; r++)
+                    for (int r = fb.Top; r <= fb.Bottom - sz.Height; r++)
                     {
                         double dy = (r - (double)desiredOrigin.Y) * ch;
                         double dySq = dy * dy;
                         if (dySq > bestDistSq + 1.0) continue;
 
-                        for (int c = area.Left; c <= area.Right - sz.Width; c++)
+                        for (int c = fb.Left; c <= fb.Right - sz.Width; c++)
                         {
                             double dx = (c - (double)desiredOrigin.X) * cw;
                             double distSq = dx * dx + dySq;
@@ -3787,9 +3796,10 @@ namespace DeskFences
             float dpi)
         {
             var plan = new IconWrapPlan();
+            Rectangle fenceBounds = MonitorGrid.FenceOuterBounds(monitorArea);
             if (looseIcons == null || looseIcons.Count == 0 ||
                 metrics.CellWidth <= 0 || metrics.CellHeight <= 0 ||
-                monitorArea.Width < 3 || monitorArea.Height < 3)
+                fenceBounds.Width < 3 || fenceBounds.Height < 3)
                 return plan;
 
             // 1. Collect all loose icons on monitorArea whose visual bounds intersect the drag selection box
@@ -3818,13 +3828,13 @@ namespace DeskFences
             int outerRows = innerRows + 2;
 
             plan.HasSelection = true;
-            plan.FitsInMonitor = outerCols <= monitorArea.Width && outerRows <= monitorArea.Height;
+            plan.FitsInMonitor = outerCols <= fenceBounds.Width && outerRows <= fenceBounds.Height;
 
             int clampedCol = plan.FitsInMonitor
-                ? Math.Max(monitorArea.Left, Math.Min(monitorArea.Right - outerCols, rawOuterCol))
+                ? Math.Max(fenceBounds.Left, Math.Min(fenceBounds.Right - outerCols, rawOuterCol))
                 : rawOuterCol;
             int clampedRow = plan.FitsInMonitor
-                ? Math.Max(monitorArea.Top, Math.Min(monitorArea.Bottom - outerRows, rawOuterRow))
+                ? Math.Max(fenceBounds.Top, Math.Min(fenceBounds.Bottom - outerRows, rawOuterRow))
                 : rawOuterRow;
 
             plan.OuterRect = new Rectangle(clampedCol, clampedRow, outerCols, outerRows);
@@ -4579,7 +4589,7 @@ namespace DeskFences
                         Rectangle outer = wrapPlan.OuterRect;
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, out hh);
+                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work.Bottom - 2, out hh);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);
@@ -4638,7 +4648,7 @@ namespace DeskFences
 
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, out hh);
+                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work.Bottom - 2, out hh);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);

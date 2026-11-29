@@ -903,6 +903,13 @@ namespace DeskFences
             int outerCol, int outerRow, int outerCols, int outerRows,
             DesktopGridMetrics m, float dpiScale, out int headerHeight)
         {
+            return ComputeGridBounds(outerCol, outerRow, outerCols, outerRows, m, dpiScale, null, out headerHeight);
+        }
+
+        public static Rectangle ComputeGridBounds(
+            int outerCol, int outerRow, int outerCols, int outerRows,
+            DesktopGridMetrics m, float dpiScale, int? maxBottomPx, out int headerHeight)
+        {
             int innerLeft = m.OriginX + (outerCol + 1) * m.CellWidth;
             int innerTop = m.OriginY + (outerRow + 1) * m.CellHeight;
             int innerRight = m.OriginX + (outerCol + outerCols - 1) * m.CellWidth;
@@ -920,19 +927,32 @@ namespace DeskFences
             int titleBottomY = innerTop - topInnerGap;
             int titleTopY = titleBottomY - headerHeight;
 
-            // The outer ring already belongs to one monitor's working area.
+            // The outer ring already belongs to one monitor's working area, except the bottom rim
+            // may tuck cleanly into the blank margin below the bottom-most desktop icon row.
             int fx = Math.Max(innerLeft - m.CellWidth, innerLeft - sidePad);
             int fy = Math.Max(innerTop - m.CellHeight, titleTopY);
             int fw = Math.Min(innerRight + m.CellWidth - fx, Math.Max(140, innerRight + sidePad - fx));
-            int fh = Math.Min(innerBottom + m.CellHeight - fy, Math.Max(headerHeight + 60, innerBottom + bottomPad - fy));
+            int rawBottom = Math.Min(innerBottom + m.CellHeight, Math.Max(fy + headerHeight + 60, innerBottom + bottomPad));
+            if (maxBottomPx.HasValue && innerBottom <= maxBottomPx.Value + 4 && rawBottom > maxBottomPx.Value)
+                rawBottom = Math.Max(fy + headerHeight + 48, maxBottomPx.Value);
+            int fh = Math.Max(headerHeight + 48, rawBottom - fy);
 
             return new Rectangle(fx, fy, fw, fh);
         }
 
         public Rectangle ComputeGridBounds(DesktopGridMetrics m)
         {
+            int? maxBottomPx = null;
+            if (_manager != null && _manager.IsOutOfProcessDesktopHost() && m.CellWidth > 0 && m.CellHeight > 0)
+            {
+                int cx = m.OriginX + (Config.OuterCol + Math.Max(1, Config.OuterCols / 2)) * m.CellWidth;
+                int cy = m.OriginY + (Config.OuterRow + Math.Max(1, Config.OuterRows / 2)) * m.CellHeight;
+                Rectangle work = Screen.FromPoint(new Point(cx, cy)).WorkingArea;
+                if (work.Height > 0)
+                    maxBottomPx = work.Bottom - 2;
+            }
             int hh;
-            Rectangle r = ComputeGridBounds(Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows, m, DpiScale, out hh);
+            Rectangle r = ComputeGridBounds(Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows, m, DpiScale, maxBottomPx, out hh);
             _headerHeight = hh;
             return r;
         }
@@ -2317,7 +2337,8 @@ namespace DeskFences
             var desired = new Point(_dragStartOuterCol + _dragStepCol, _dragStartOuterRow + _dragStepRow);
             var size = new Size(Config.OuterCols, Config.OuterRows);
             Rectangle area = MonitorGrid.BestArea(_dragWorkAreas, desired, size, _dragMetrics);
-            if (area.Width < size.Width || area.Height < size.Height) return;
+            Rectangle fenceArea = MonitorGrid.FenceOuterBounds(area);
+            if (fenceArea.Width < size.Width || fenceArea.Height < size.Height) return;
             Point target = MonitorGrid.ClampOrigin(area, desired, size);
             if (_lastDragCandidate == target)
             {

@@ -26,9 +26,31 @@ namespace DeskFences
             Rectangle resized = MonitorGrid.Resize(start, left, -20, -20, true, true, false, false);
             Check(resized == Rectangle.FromLTRB(left.Left, left.Top, start.Right, start.Bottom), "Dragging a negative top-left resize handle must preserve the opposite corner.");
             resized = MonitorGrid.Resize(start, left, 20, 20, false, false, true, true);
-            Check(resized == Rectangle.FromLTRB(start.Left, start.Top, left.Right, left.Bottom), "A resize may extend only as far as its own monitor.");
+            Check(resized == Rectangle.FromLTRB(start.Left, start.Top, left.Right, left.Bottom + 1),
+                "A resize may extend its bottom line 1 row into the bottom margin below the last icon row so the bottom-most icon row is usable.");
             resized = MonitorGrid.Resize(start, left, -20, -20, false, false, true, true);
             Check(resized.Size == new Size(3, 3), "Shrinking across the opposite edge must retain the 3x3 minimum.");
+
+            // Bottom-row drag clamp: inner icons reach row (right.Bottom - 1), virtual bottom rim sits at right.Bottom, never past!
+            Point bottomClamped = MonitorGrid.ClampOrigin(right, new Point(3, 100), new Size(4, 4));
+            Check(bottomClamped == new Point(3, right.Bottom + 1 - 4),
+                "Dragging downward must let a fence's inner rows reach the bottom-most desktop icon row. Got " + bottomClamped);
+            var bottomRowFence = new FenceConfig { OuterCol = 3, OuterRow = right.Bottom + 1 - 4, OuterCols = 4, OuterRows = 4 };
+            Check(bottomRowFence.IsInInnerRect(4, right.Bottom - 1) && !bottomRowFence.IsInInnerRect(4, right.Bottom),
+                "Bottom-row fence must include the last real desktop icon row in InnerRect and stop before off-screen rows.");
+            Check(!FenceManager.FitExistingFences(new[] { bottomRowFence }, new[] { right }, metrics, 1f),
+                "A valid bottom-row fence whose bottom line sits in the bottom margin must remain stable without being pushed upward.");
+
+            // ComputeGridBounds with taskbar maxBottomPx must leave mid-screen fences untouched and tuck bottom-row fences cleanly above taskbar!
+            var realMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 0, OriginY = 6 };
+            const int workBottom = 1392; // 2560x1440 monitor with 48px taskbar (14 rows: 0..13, innerBottom=1378)
+            int hhMid, hhBot, hhNoClamp;
+            Rectangle midBounds = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, workBottom - 2, out hhMid);
+            Rectangle midNoClamp = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, out hhNoClamp);
+            Check(midBounds == midNoClamp, "Mid-screen fence bounds must be unchanged by taskbar clamping.");
+            Rectangle botBounds = FenceChromeForm.ComputeGridBounds(14, 10, 7, 5, realMetrics, 1f, workBottom - 2, out hhBot);
+            Check(botBounds.Bottom == workBottom - 2 && botBounds.Bottom > realMetrics.OriginY + 14 * realMetrics.CellHeight,
+                "Bottom-row fence must tuck cleanly into the blank margin below row 13 and 2px above the taskbar. Got " + botBounds);
 
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(null, null, -6, -2, 3, 3, 4, 2, areas, metrics, 1f, out found);
@@ -50,7 +72,7 @@ namespace DeskFences
             var offscreen = new FenceConfig { OuterCol = 100, OuterRow = -100, OuterCols = 10, OuterRows = 5 };
             var placed = new FenceConfig { OuterCol = 2, OuterRow = 1, OuterCols = 3, OuterRows = 3 };
             bool changed = FenceManager.FitExistingFences(new[] { offscreen, placed }, new[] { right }, metrics, 1f);
-            Check(changed && right.Contains(new Rectangle(offscreen.OuterCol, offscreen.OuterRow, offscreen.OuterCols, offscreen.OuterRows)),
+            Check(changed && MonitorGrid.ContainsFence(right, new Rectangle(offscreen.OuterCol, offscreen.OuterRow, offscreen.OuterCols, offscreen.OuterRows)),
                 "A disconnected monitor must bring even an oversized fence into a real work area.");
             Check(placed.OuterCol == 2 && placed.OuterRow == 1, "Repair must retain valid fences already on a connected monitor.");
             Check(!FenceManager.ZonesOverlap(offscreen.OuterCol, offscreen.OuterRow, offscreen.OuterCols, offscreen.OuterRows,
@@ -58,13 +80,13 @@ namespace DeskFences
             Check(!FenceManager.FitExistingFences(new[] { offscreen, placed }, new[] { right }, metrics, 1f), "A stable layout must not dirty the settings file.");
             var lone = new FenceConfig { OuterCol = -50, OuterRow = 0, OuterCols = 4, OuterRows = 4 };
             Check(FenceManager.FitExistingFences(new[] { lone }, new[] { right }, metrics, 1f) &&
-                right.Contains(new Rectangle(lone.OuterCol, lone.OuterRow, lone.OuterCols, lone.OuterRows)), "A single disconnected fence must be repaired.");
+                MonitorGrid.ContainsFence(right, new Rectangle(lone.OuterCol, lone.OuterRow, lone.OuterCols, lone.OuterRows)), "A single disconnected fence must be repaired.");
 
             var wide = new FenceConfig { OuterCol = 20, OuterRow = 2, OuterCols = 10, OuterRows = 4 };
             for (int i = 0; i < 16; i++) wide.MemberIconIds.Add("item-" + i);
             var portrait = new Rectangle(-8, -6, 5, 12);
             FenceManager.FitExistingFences(new[] { wide }, new[] { portrait }, metrics, 1f);
-            Check(portrait.Contains(new Rectangle(wide.OuterCol, wide.OuterRow, wide.OuterCols, wide.OuterRows)) &&
+            Check(MonitorGrid.ContainsFence(portrait, new Rectangle(wide.OuterCol, wide.OuterRow, wide.OuterCols, wide.OuterRows)) &&
                 (wide.OuterRows - 2) * (wide.OuterCols - 2) >= 16, "Rotating a monitor must preserve member capacity when space is available.");
             int headerHeight;
             Rectangle frame = FenceChromeForm.ComputeGridBounds(-4, -2, 3, 3,
