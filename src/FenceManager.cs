@@ -2377,26 +2377,30 @@ namespace DeskFences
 
         internal ContextMenuStrip BuildTrayContextMenu(float dpiScale, bool sysLight, Color accent)
         {
-            var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale);
+            // Tray menu has checkable toggles (Lock, Hide, Startup), so use Win11's native 2-column
+            // ([✓] [Icon] [Label]) layout — icons stay visible and aligned right next to checkmarks!
+            var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale, true);
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", dpiScale, (s, e) => CreateNewFence()));
             var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uE8F1", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(widgetSub, sysLight, accent, dpiScale);
+            Win11MenuRenderer.StyleSubMenu(widgetSub, sysLight, accent, dpiScale, false);
             foreach (var winfo in CardKinds.WidgetCatalog)
             {
                 string kind = winfo.Kind;
                 widgetSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem(winfo.MenuLabel, winfo.FluentGlyph, dpiScale, (s, e) => CreateWidgetCard(kind)));
             }
             menu.Items.Add(widgetSub);
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
             string curThemeId = GetGlobalThemeId();
             var trayThemeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE81E", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(trayThemeSub, sysLight, accent, dpiScale);
+            Win11MenuRenderer.StyleSubMenu(trayThemeSub, sysLight, accent, dpiScale, true);
             foreach (var preset in FenceTheme.PresetList)
             {
                 string tid = preset.Key;
                 var mi = Win11MenuRenderer.CreateMenuItem(preset.Value, null, dpiScale, (s, e) => ApplyThemeToAll(tid));
+                mi.GlassPreviewThemeId = tid;
+                mi.IsRadioItem = true;
                 mi.Checked = string.Equals(curThemeId, tid, StringComparison.OrdinalIgnoreCase);
                 trayThemeSub.DropDownItems.Add(mi);
             }
@@ -2404,17 +2408,18 @@ namespace DeskFences
 
             string curAccentNorm = GetGlobalAccentSetting();
             var trayAccentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(trayAccentSub, sysLight, accent, dpiScale);
+            Win11MenuRenderer.StyleSubMenu(trayAccentSub, sysLight, accent, dpiScale, true);
             foreach (var preset in FenceTheme.AccentPresetList)
             {
                 string val = preset.Value;
                 Color swatch = preset.Swatch.IsEmpty ? NativeMethods.GetSystemAccentColor() : preset.Swatch;
                 var mi = Win11MenuRenderer.CreateMenuItem(preset.Name, null, dpiScale, (s, e) => ApplyAccentColorToAll(val));
-                mi.Tag = swatch;
+                mi.SwatchColor = swatch;
+                mi.IsRadioItem = true;
                 mi.Checked = string.Equals(curAccentNorm, val, StringComparison.OrdinalIgnoreCase);
                 trayAccentSub.DropDownItems.Add(mi);
             }
-            trayAccentSub.DropDownItems.Add(new ToolStripSeparator());
+            trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
             trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", dpiScale, (s, e) => PickGlobalCustomAccentColor()));
             menu.Items.Add(trayAccentSub);
 
@@ -2447,13 +2452,13 @@ namespace DeskFences
                     if (!_exiting) SaveConfig();
                 }
             };
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
             _miProfileInfo = Win11MenuRenderer.CreateMenuItem("屏幕方案：检测中...", "\uE7F4", dpiScale);
             _miProfileInfo.Enabled = false;
             menu.Items.Add(_miProfileInfo);
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("按当前屏幕方案归位图标", "\uE72C", dpiScale, (s, e) => ReapplyCurrentDisplayProfile()));
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
             _miLock = Win11MenuRenderer.CreateMenuItem("锁定所有分区位置与大小", "\uE72E", dpiScale, (s, e) =>
             {
@@ -2471,11 +2476,11 @@ namespace DeskFences
             });
             menu.Items.Add(_miHideAll);
 
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
             _miStartup = Win11MenuRenderer.CreateMenuItem("开机自动启动", "\uE7B5", dpiScale, (s, e) => ToggleStartup());
             menu.Items.Add(_miStartup);
 
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("退出 DeskFences", "\uE7E8", dpiScale, (s, e) => ExitApplication()));
             return menu;
         }

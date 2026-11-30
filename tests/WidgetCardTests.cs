@@ -598,31 +598,50 @@ namespace DeskFences
                   uniLoaded.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
                 "Unified global appearance settings must persist cleanly across Save/Load for all cards!");
 
-            // 2c. Inline submenu opacity slider + unified menu alignment across 100%, 125%, and 150% DPI (including tray menu)
+            // 2c. Win11 native MenuFlyout layout (1-col & 2-col alignment, 32 DIP rows, Acrylic DIB paint) across 100%, 125%, and 150% DPI
             foreach (float testDpi in new[] { 1.0f, 1.25f, 1.5f })
             {
                 using (var trayMenu = uniMgr.BuildTrayContextMenu(testDpi, true, sysAccent))
                 {
                     trayMenu.CreateControl();
                     trayMenu.PerformLayout();
-                    int textX = Win11MenuRenderer.GetTextStartX(testDpi);
+                    var acrylicMeta = trayMenu as IWin11AcrylicMenu;
+                    Check(acrylicMeta != null && acrylicMeta.ShowCheckColumn,
+                        "Tray menu must be a Win11AcrylicMenu using 2-column ([check][icon][label]) layout.");
+                    int textX = Win11MenuRenderer.GetTextStartX(true, testDpi);
+                    int expRowH = (int)Math.Round(32 * testDpi);
                     foreach (ToolStripItem item in trayMenu.Items)
                     {
                         var mi = item as ToolStripMenuItem;
                         if (mi == null) continue;
                         int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, testDpi);
                         Size textSz = TextRenderer.MeasureText(mi.Text, trayMenu.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-                        Check(mi.Width >= textX + textSz.Width + rightPad - 2,
+                        Check(mi.Height == expRowH,
+                            "Win11 menu row height must match 32 DIP at DPI=" + testDpi + ": got " + mi.Height + " expected " + expRowH);
+                        Check(mi.Width >= textX + textSz.Width + rightPad,
                             "Tray menu item clipped at DPI=" + testDpi + ": " + mi.Text + " (w=" + mi.Width + ", need=" + (textX + textSz.Width + rightPad) + ")");
-                        if (mi.HasDropDownItems && mi.DropDown is ToolStripDropDownMenu)
+                        if (mi.HasDropDownItems && mi.DropDown is IWin11AcrylicMenu)
                         {
-                            var dd = (ToolStripDropDownMenu)mi.DropDown;
-                            if (dd.ShowImageMargin)
-                            {
-                                Check(dd.ImageScalingSize == trayMenu.ImageScalingSize,
-                                    "Submenu ImageScalingSize must match root menu for consistent alignment at DPI=" + testDpi);
-                            }
+                            var subDd = (ToolStripDropDownMenu)mi.DropDown;
+                            subDd.CreateControl();
+                            subDd.PerformLayout();
+                            Check(subDd.ClientSize == subDd.Size,
+                                "WM_NCCALCSIZE(0) must keep Win11AcrylicDropDown ClientSize == Size with zero NC inset.");
                         }
+                    }
+                    // Verify premultiplied ARGB menu painting writes sharp non-transparent pixels while keeping transparent acrylic background
+                    using (var dibBmp = new Bitmap(Math.Max(1, trayMenu.ClientSize.Width), Math.Max(1, trayMenu.ClientSize.Height), System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(dibBmp))
+                    using (var gf = new Font("Segoe Fluent Icons", 15f * testDpi, FontStyle.Regular, GraphicsUnit.Pixel))
+                    {
+                        g.Clear(Color.Transparent);
+                        Win11MenuSurfacePainter.PaintMenu(g, trayMenu, true, sysAccent, testDpi, true, true, gf);
+                        Check(dibBmp.GetPixel(0, 0).A == 0, "Acrylic menu corner background must stay Alpha=0 so DWM Transient Acrylic shines through!");
+                        bool drewContent = false;
+                        for (int y = 0; y < dibBmp.Height && !drewContent; y += 3)
+                            for (int x = 0; x < dibBmp.Width; x += 3)
+                                if (dibBmp.GetPixel(x, y).A > 200) { drewContent = true; break; }
+                        Check(drewContent, "Win11MenuSurfacePainter must draw opaque premultiplied text/icons onto the 32-bit DIB.");
                     }
                 }
             }
@@ -634,17 +653,19 @@ namespace DeskFences
                 var opSub = Win11MenuRenderer.CreateOpacitySubMenu(30, true, sysAccent, 1.25f, p => lastSliderPct = p, out inlineHost);
                 hostMenu.Items.Add(opSub);
                 var ctrl = inlineHost.SliderControl;
-                Check(ctrl.CurrentPercent == 30 && ctrl.NumericInput.Text == "30" && opSub.Text == "全局透明度 (30%)",
+                Check(ctrl.CurrentPercent == 30 && ctrl.InputText == "30" && opSub.Text == "全局透明度 (30%)",
                     "Inline opacity submenu must initialize slider, numeric input, and submenu title in sync.");
-                ctrl.NumericInput.Text = "78";
-                Application.DoEvents();
-                Check(ctrl.CurrentPercent == 78 && lastSliderPct == 78 && opSub.Text == "全局透明度 (78%)",
-                    "Typing numeric opacity inside submenu must update slider, callback, and submenu label live.");
+                ctrl.SimulateNumericInput("78");
+                Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 && opSub.Text == "全局透明度 (78%)",
+                    "Typing numeric opacity inside Acrylic submenu must update slider, callback, and submenu label live.");
+                ctrl.HandleCommandKey(Keys.Back);
+                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.Text == "全局透明度 (7%)",
+                    "Backspace in Acrylic submenu numeric editor must update percent live.");
                 ctrl.SetPercent(0, true);
-                Check(ctrl.CurrentPercent == 0 && ctrl.NumericInput.Text == "0" && lastSliderPct == 0 && opSub.Text == "全局透明度 (0%)",
+                Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.Text == "全局透明度 (0%)",
                     "Setting submenu slider to 0% must sync numeric input, callback, and title.");
                 ctrl.SetPercent(100, true);
-                Check(ctrl.CurrentPercent == 100 && ctrl.NumericInput.Text == "100" && lastSliderPct == 100 && opSub.Text == "全局透明度 (100%)",
+                Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.Text == "全局透明度 (100%)",
                     "Setting submenu slider to 100% must sync numeric input, callback, and title.");
             }
 

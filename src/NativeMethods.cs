@@ -12,7 +12,10 @@ namespace DeskFences
     {
         // Window Messages
         public const int WM_SETREDRAW = 0x000B;
+        public const int WM_PAINT = 0x000F;
+        public const int WM_ERASEBKGND = 0x0014;
         public const int WM_WINDOWPOSCHANGING = 0x0046;
+        public const int WM_NCCALCSIZE = 0x0083;
         public const int WM_DPICHANGED = 0x02E0;
         public const uint GW_HWNDNEXT = 2;
         public const uint GW_CHILD = 5;
@@ -22,6 +25,8 @@ namespace DeskFences
         public const int GWL_STYLE = -16;
         public const int GWL_EXSTYLE = -20;
         public const int GWLP_HWNDPARENT = -8;
+        public const uint WS_CAPTION = 0x00C00000;
+        public const uint WS_CLIPCHILDREN = 0x02000000;
         public const uint WS_CHILD = 0x40000000;
         public const uint WS_POPUP = 0x80000000;
         public const uint WS_CLIPSIBLINGS = 0x04000000;
@@ -97,11 +102,14 @@ namespace DeskFences
         public const int RGN_OR = 2;
         public const int RGN_DIFF = 4;
 
-        // DWM Rounded Corners & Border Color
+        // DWM Rounded Corners, Dark Mode, Border Color & Win11 System Backdrops
+        public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_BORDER_COLOR = 34;
+        public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         public const int DWMWCP_ROUND = 2;
         public const int DWMWCP_ROUNDSMALL = 3;
+        public const int DWMSBT_TRANSIENTWINDOW = 3;
         public const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
         public const int WM_GETMINMAXINFO = 0x0024;
 
@@ -674,6 +682,39 @@ namespace DeskFences
                 }
             }
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MARGINS
+        {
+            public int cxLeftWidth;
+            public int cxRightWidth;
+            public int cyTopHeight;
+            public int cyBottomHeight;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct PAINTSTRUCT
+        {
+            public IntPtr hdc;
+            public bool fErase;
+            public RECT rcPaint;
+            public bool fRestore;
+            public bool fIncUpdate;
+            [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)]
+            public byte[] rgbReserved;
+        }
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr BeginPaint(IntPtr hWnd, out PAINTSTRUCT lpPaint);
+
+        [DllImport("user32.dll")]
+        public static extern bool EndPaint(IntPtr hWnd, ref PAINTSTRUCT lpPaint);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmExtendFrameIntoClientArea(IntPtr hWnd, ref MARGINS pMarInset);
+
+        [DllImport("dwmapi.dll")]
+        public static extern int DwmIsCompositionEnabled(out bool pfEnabled);
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
@@ -1368,6 +1409,114 @@ namespace DeskFences
                 DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref color, sizeof(int));
             }
             catch { }
+        }
+
+        public static void SetWin11WindowBorderColor(IntPtr hwnd, Color color)
+        {
+            try
+            {
+                int colorRef = color.R | (color.G << 8) | (color.B << 16);
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref colorRef, sizeof(int));
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Applies authentic Windows 11 Transient Acrylic (DWMSBT_TRANSIENTWINDOW) + rounded corners
+        /// + subtle neutral rim border matching native Win11 MenuFlyout surfaces.
+        /// Returns false gracefully if DWM composition or Win11 22H2+ backdrops are unavailable.
+        /// </summary>
+        public static bool ApplyWin11AcrylicBackdrop(IntPtr hwnd, bool isLight)
+        {
+            try
+            {
+                bool compEnabled;
+                if (DwmIsCompositionEnabled(out compEnabled) != 0 || !compEnabled)
+                    return false;
+
+                int origStyle = GetWindowLong(hwnd, GWL_STYLE);
+                int capStyle = origStyle | unchecked((int)WS_CAPTION);
+                if (capStyle != origStyle)
+                {
+                    SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(capStyle));
+                    SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+                }
+
+                int dark = isLight ? 0 : 1;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                int corner = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+                SetWin11WindowBorderColor(hwnd, isLight ? Color.FromArgb(214, 217, 222) : Color.FromArgb(72, 74, 80));
+
+                var margins = new MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
+                if (DwmExtendFrameIntoClientArea(hwnd, ref margins) != 0)
+                {
+                    if (capStyle != origStyle)
+                        SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(origStyle));
+                    return false;
+                }
+
+                int backdrop = DWMSBT_TRANSIENTWINDOW;
+                if (DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int)) == 0)
+                    return true;
+
+                var zero = new MARGINS();
+                DwmExtendFrameIntoClientArea(hwnd, ref zero);
+                if (capStyle != origStyle)
+                    SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(origStyle));
+                return false;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Renders crisp 32-bit premultiplied ARGB content (Alpha=0 background -> pure DWM Acrylic,
+        /// premultiplied GDI+ graphics/text -> sharp alpha-blended foreground) into WM_PAINT via BitBlt.
+        /// </summary>
+        public static bool PaintPremultipliedDib(IntPtr hwnd, int width, int height, Action<Graphics> draw)
+        {
+            if (width <= 0 || height <= 0 || draw == null) return false;
+            PAINTSTRUCT ps;
+            IntPtr hdc = BeginPaint(hwnd, out ps);
+            if (hdc == IntPtr.Zero) return false;
+            IntPtr memDc = IntPtr.Zero;
+            IntPtr hDib = IntPtr.Zero;
+            IntPtr oldObj = IntPtr.Zero;
+            try
+            {
+                memDc = CreateCompatibleDC(hdc);
+                if (memDc == IntPtr.Zero) return false;
+                var bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = width;
+                bmi.bmiHeader.biHeight = -height;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0; // BI_RGB
+                IntPtr ppvBits;
+                hDib = CreateDIBSection(memDc, ref bmi, 0, out ppvBits, IntPtr.Zero, 0);
+                if (hDib == IntPtr.Zero || ppvBits == IntPtr.Zero) return false;
+                oldObj = SelectObject(memDc, hDib);
+                using (var bmp = new Bitmap(width, height, width * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, ppvBits))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+                    g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                    draw(g);
+                }
+                BitBlt(hdc, 0, 0, width, height, memDc, 0, 0, 0x00CC0020); // SRCCOPY
+                return true;
+            }
+            finally
+            {
+                if (oldObj != IntPtr.Zero && memDc != IntPtr.Zero) SelectObject(memDc, oldObj);
+                if (hDib != IntPtr.Zero) DeleteObject(hDib);
+                if (memDc != IntPtr.Zero) DeleteDC(memDc);
+                EndPaint(hwnd, ref ps);
+            }
         }
 
         /// <summary>
