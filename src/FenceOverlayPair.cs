@@ -21,11 +21,11 @@ namespace DeskFences
         float DpiScale { get; }
         bool ShowCheckColumn { get; }
         bool AcrylicActive { get; }
+        void ApplyUnifiedLayout();
     }
 
     internal sealed class Win11MenuItem : ToolStripMenuItem
     {
-        private readonly float _dpiScale;
         public string FluentGlyph { get; set; }
         public Color SwatchColor { get; set; }
         public string GlassPreviewThemeId { get; set; }
@@ -34,48 +34,130 @@ namespace DeskFences
         public Win11MenuItem(string text, string fluentGlyph, float dpiScale, EventHandler onClick = null)
             : base(text, null, onClick)
         {
-            _dpiScale = Math.Max(1f, dpiScale);
             FluentGlyph = fluentGlyph;
             SwatchColor = Color.Empty;
+            AutoSize = false;
             Padding = Padding.Empty;
             Margin = Padding.Empty;
-        }
-
-        public override Size GetPreferredSize(Size constrainingSize)
-        {
-            var ownerMenu = Owner as IWin11AcrylicMenu;
-            bool showCheck = ownerMenu != null && ownerMenu.ShowCheckColumn;
-            float d = ownerMenu != null ? ownerMenu.DpiScale : _dpiScale;
-            int textX = Win11MenuRenderer.GetTextStartX(showCheck, d);
-            int rightPad = Win11MenuRenderer.GetRightPadding(HasDropDownItems, d);
-            Font f = Font ?? (Owner != null ? Owner.Font : Control.DefaultFont);
-            Size sz = TextRenderer.MeasureText(Text ?? "", f, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
-            int extraGdiPlusPad = (int)Math.Ceiling(6 * d);
-            int minW = (int)Math.Round((showCheck ? 196 : 184) * d);
-            int h = (int)Math.Round(32 * d);
-            return new Size(Math.Max(minW, textX + sz.Width + extraGdiPlusPad + rightPad), h);
         }
     }
 
     internal sealed class Win11MenuSeparator : ToolStripSeparator
     {
-        private readonly float _dpiScale;
-
         public Win11MenuSeparator(float dpiScale)
         {
-            _dpiScale = Math.Max(1f, dpiScale);
+            AutoSize = false;
             Margin = Padding.Empty;
             Padding = Padding.Empty;
-        }
-
-        public override Size GetPreferredSize(Size constrainingSize)
-        {
-            return new Size(16, Math.Max(7, (int)Math.Round(9 * _dpiScale)));
         }
     }
 
     internal static class Win11MenuSurfacePainter
     {
+        internal static int MeasureItemTextWidthGdiPlus(string text, Font font)
+        {
+            if (string.IsNullOrEmpty(text) || font == null) return 0;
+            using (var bmp = new Bitmap(1, 1, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            using (var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+            })
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                SizeF sz = g.MeasureString(text, font, int.MaxValue, sf);
+                return (int)Math.Ceiling(sz.Width);
+            }
+        }
+
+        public static void ApplyUnifiedLayout(ToolStripDropDownMenu strip, float dpiScale, bool showCheckCol)
+        {
+            float d = Math.Max(1f, dpiScale);
+            int rowH = (int)Math.Round(33 * d);
+            int sepH = Math.Max(8, (int)Math.Round(9 * d));
+            int padY = Math.Max(2, (int)Math.Round(3 * d));
+            int textX = Win11MenuRenderer.GetTextStartX(showCheckCol, d);
+            int minW = (int)Math.Round((showCheckCol ? 204 : 196) * d);
+            int maxW = minW;
+
+            using (var bmp = new Bitmap(1, 1, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            using (var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+            })
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                foreach (ToolStripItem raw in strip.Items)
+                {
+                    if (!raw.Available) continue;
+                    var host = raw as OpacitySliderMenuHost;
+                    if (host != null && host.SliderControl != null)
+                    {
+                        maxW = Math.Max(maxW, host.SliderControl.Width);
+                        continue;
+                    }
+                    var mi = raw as ToolStripMenuItem;
+                    if (mi != null)
+                    {
+                        int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, d);
+                        SizeF sz = g.MeasureString(mi.Text ?? "", strip.Font, int.MaxValue, sf);
+                        int needed = textX + (int)Math.Ceiling(sz.Width) + (int)Math.Ceiling(8 * d) + rightPad;
+                        if (needed > maxW) maxW = needed;
+                    }
+                }
+            }
+
+            strip.SuspendLayout();
+            try
+            {
+                int firstIdx = -1, lastIdx = -1;
+                for (int i = 0; i < strip.Items.Count; i++)
+                {
+                    if (!strip.Items[i].Available) continue;
+                    if (firstIdx < 0) firstIdx = i;
+                    lastIdx = i;
+                }
+
+                int totalH = 4; // ToolStripDropDownMenu internal top/bottom 2px display chrome
+                for (int i = 0; i < strip.Items.Count; i++)
+                {
+                    ToolStripItem raw = strip.Items[i];
+                    if (!raw.Available) continue;
+                    int topM = (i == firstIdx) ? padY : 0;
+                    int botM = (i == lastIdx) ? padY : 0;
+                    raw.AutoSize = false;
+                    raw.Padding = Padding.Empty;
+                    raw.Margin = new Padding(0, topM, 0, botM);
+
+                    var host = raw as OpacitySliderMenuHost;
+                    if (host != null && host.SliderControl != null)
+                    {
+                        int hh = host.SliderControl.Height;
+                        host.Size = new Size(maxW, hh);
+                        totalH += topM + hh + botM;
+                    }
+                    else if (raw is ToolStripSeparator)
+                    {
+                        raw.Size = new Size(maxW, sepH);
+                        totalH += topM + sepH + botM;
+                    }
+                    else
+                    {
+                        raw.Size = new Size(maxW, rowH);
+                        totalH += topM + rowH + botM;
+                    }
+                }
+
+                strip.AutoSize = false;
+                strip.Size = new Size(maxW, totalH);
+            }
+            finally
+            {
+                strip.ResumeLayout(true);
+            }
+        }
+
         public static void PaintMenu(
             Graphics g,
             ToolStripDropDownMenu strip,
@@ -91,9 +173,17 @@ namespace DeskFences
             int h = strip.ClientSize.Height;
             if (w <= 0 || h <= 0) return;
 
-            if (!acrylicActive)
+            if (acrylicActive)
             {
-                Color bg = isLight ? Color.FromArgb(249, 249, 250) : Color.FromArgb(44, 44, 46);
+                // Luminous WinUI 3 Acrylic tint glaze over live DWM DWMSBT_TRANSIENTWINDOW blur
+                // (bright milky frosted glass in Light mode, rich translucent charcoal in Dark mode)
+                Color glaze = isLight ? Color.FromArgb(148, 252, 252, 253) : Color.FromArgb(136, 44, 44, 46);
+                using (Brush gb = new SolidBrush(glaze))
+                    g.FillRectangle(gb, 0, 0, w, h);
+            }
+            else
+            {
+                Color bg = isLight ? Color.FromArgb(250, 250, 251) : Color.FromArgb(44, 44, 46);
                 using (Brush b = new SolidBrush(bg))
                     g.FillRectangle(b, 0, 0, w, h);
                 Color border = isLight ? Color.FromArgb(218, 220, 224) : Color.FromArgb(70, 72, 78);
@@ -101,13 +191,13 @@ namespace DeskFences
                     g.DrawRectangle(bp, 0, 0, w - 1, h - 1);
             }
 
-            Color textCol = isLight ? Color.FromArgb(255, 26, 26, 28) : Color.FromArgb(255, 245, 245, 247);
+            Color textCol = isLight ? Color.FromArgb(255, 25, 25, 27) : Color.FromArgb(255, 245, 245, 247);
             Color disabledCol = isLight ? Color.FromArgb(255, 146, 150, 158) : Color.FromArgb(255, 130, 134, 142);
-            Color iconCol = isLight ? Color.FromArgb(255, 34, 38, 44) : Color.FromArgb(255, 236, 238, 244);
-            Color checkCol = isLight ? Color.FromArgb(255, 32, 34, 38) : Color.FromArgb(255, 240, 242, 246);
-            Color hoverCol = isLight ? Color.FromArgb(14, 0, 0, 0) : Color.FromArgb(18, 255, 255, 255);
+            Color iconCol = isLight ? Color.FromArgb(255, 32, 36, 42) : Color.FromArgb(255, 236, 238, 244);
+            Color checkCol = isLight ? Color.FromArgb(255, 30, 32, 36) : Color.FromArgb(255, 240, 242, 246);
+            Color hoverCol = isLight ? Color.FromArgb(12, 0, 0, 0) : Color.FromArgb(16, 255, 255, 255);
             Color sepCol = isLight ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(24, 255, 255, 255);
-            Color chevronCol = isLight ? Color.FromArgb(148, 0, 0, 0) : Color.FromArgb(168, 255, 255, 255);
+            Color chevronCol = isLight ? Color.FromArgb(145, 0, 0, 0) : Color.FromArgb(168, 255, 255, 255);
 
             int textX = Win11MenuRenderer.GetTextStartX(showCheckCol, d);
             int iconX = Win11MenuRenderer.GetIconStartX(showCheckCol, d);
@@ -139,7 +229,7 @@ namespace DeskFences
                     if (mi == null) continue;
                     var wmi = mi as Win11MenuItem;
 
-                    // Soft native Win11 rounded hover pill
+                    // Soft native Win11 rounded hover pill strictly inside item.Bounds
                     if ((mi.Selected || mi.Pressed) && mi.Enabled)
                     {
                         Rectangle hr = new Rectangle(
@@ -317,14 +407,33 @@ namespace DeskFences
             _dpiScale = Math.Max(1f, dpiScale);
             _showCheckColumn = showCheckColumn;
             _menuFont = new Font("Microsoft YaHei UI", 13.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-            _glyphFont = new Font("Segoe Fluent Icons", 15f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _glyphFont = new Font("Segoe Fluent Icons", 14f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
 
+            AutoSize = false;
             Font = _menuFont;
             ShowImageMargin = false;
             ShowCheckMargin = false;
             DropShadowEnabled = false;
-            Padding = new Padding(0, (int)Math.Round(4 * _dpiScale), 0, (int)Math.Round(4 * _dpiScale));
+            Padding = Padding.Empty;
             Renderer = new Win11MenuRenderer(isLight, accent, _dpiScale);
+        }
+
+        public void ApplyUnifiedLayout()
+        {
+            Win11MenuSurfacePainter.ApplyUnifiedLayout(this, _dpiScale, _showCheckColumn);
+        }
+
+        protected override void OnOpening(System.ComponentModel.CancelEventArgs e)
+        {
+            ApplyUnifiedLayout();
+            base.OnOpening(e);
+            ApplyUnifiedLayout();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Invalidate();
         }
 
         protected override CreateParams CreateParams
@@ -413,14 +522,33 @@ namespace DeskFences
             _dpiScale = Math.Max(1f, dpiScale);
             _showCheckColumn = showCheckColumn;
             _menuFont = new Font("Microsoft YaHei UI", 13.5f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
-            _glyphFont = new Font("Segoe Fluent Icons", 15f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _glyphFont = new Font("Segoe Fluent Icons", 14f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
 
+            AutoSize = false;
             Font = _menuFont;
             ShowImageMargin = false;
             ShowCheckMargin = false;
             DropShadowEnabled = false;
-            Padding = new Padding(0, (int)Math.Round(4 * _dpiScale), 0, (int)Math.Round(4 * _dpiScale));
+            Padding = Padding.Empty;
             Renderer = new Win11MenuRenderer(isLight, accent, _dpiScale);
+        }
+
+        public void ApplyUnifiedLayout()
+        {
+            Win11MenuSurfacePainter.ApplyUnifiedLayout(this, _dpiScale, _showCheckColumn);
+        }
+
+        protected override void OnOpening(System.ComponentModel.CancelEventArgs e)
+        {
+            ApplyUnifiedLayout();
+            base.OnOpening(e);
+            ApplyUnifiedLayout();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Invalidate();
         }
 
         protected override CreateParams CreateParams
@@ -3962,7 +4090,7 @@ namespace DeskFences
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", DpiScale, (s, e) => _manager.CreateNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", DpiScale, (s, e) => _manager.StartRegionDrawNewFence()));
-            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uE8F1", DpiScale);
+            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uF0E2", DpiScale);
             Win11MenuRenderer.StyleSubMenu(widgetSub, menuLight, theme.AccentColor, DpiScale);
             foreach (var winfo in CardKinds.WidgetCatalog)
             {
@@ -4622,8 +4750,16 @@ namespace DeskFences
 
         private void PaintContent(Graphics g, bool acrylic)
         {
-            if (!acrylic)
+            if (acrylic)
+            {
+                Color glaze = _light ? Color.FromArgb(148, 252, 252, 253) : Color.FromArgb(136, 44, 44, 46);
+                using (Brush gb = new SolidBrush(glaze))
+                    g.FillRectangle(gb, 0, 0, ClientSize.Width, ClientSize.Height);
+            }
+            else
+            {
                 g.Clear(_bgColor);
+            }
 
             int padX = (int)Math.Round(12 * _dpi);
             using (StringFormat sfL = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })

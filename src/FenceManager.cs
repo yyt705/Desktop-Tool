@@ -2382,7 +2382,7 @@ namespace DeskFences
             var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale, true);
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", dpiScale, (s, e) => CreateNewFence()));
-            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uE8F1", dpiScale);
+            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uF0E2", dpiScale);
             Win11MenuRenderer.StyleSubMenu(widgetSub, sysLight, accent, dpiScale, false);
             foreach (var winfo in CardKinds.WidgetCatalog)
             {

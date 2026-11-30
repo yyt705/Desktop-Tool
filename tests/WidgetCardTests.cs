@@ -598,50 +598,64 @@ namespace DeskFences
                   uniLoaded.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
                 "Unified global appearance settings must persist cleanly across Save/Load for all cards!");
 
-            // 2c. Win11 native MenuFlyout layout (1-col & 2-col alignment, 32 DIP rows, Acrylic DIB paint) across 100%, 125%, and 150% DPI
+            // 2c. Win11 native MenuFlyout layout (full-row hit-test bounds, exact GDI+ width, 33 DIP rows, Acrylic glaze DIB paint) across 100%, 125%, 150% DPI
             foreach (float testDpi in new[] { 1.0f, 1.25f, 1.5f })
             {
                 using (var trayMenu = uniMgr.BuildTrayContextMenu(testDpi, true, sysAccent))
                 {
-                    trayMenu.CreateControl();
-                    trayMenu.PerformLayout();
                     var acrylicMeta = trayMenu as IWin11AcrylicMenu;
                     Check(acrylicMeta != null && acrylicMeta.ShowCheckColumn,
                         "Tray menu must be a Win11AcrylicMenu using 2-column ([check][icon][label]) layout.");
+                    trayMenu.CreateControl();
+                    acrylicMeta.ApplyUnifiedLayout();
                     int textX = Win11MenuRenderer.GetTextStartX(true, testDpi);
-                    int expRowH = (int)Math.Round(32 * testDpi);
+                    int expRowH = (int)Math.Round(33 * testDpi);
                     foreach (ToolStripItem item in trayMenu.Items)
                     {
                         var mi = item as ToolStripMenuItem;
                         if (mi == null) continue;
                         int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, testDpi);
-                        Size textSz = TextRenderer.MeasureText(mi.Text, trayMenu.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                        int gdiPlusW = Win11MenuSurfacePainter.MeasureItemTextWidthGdiPlus(mi.Text, trayMenu.Font);
                         Check(mi.Height == expRowH,
-                            "Win11 menu row height must match 32 DIP at DPI=" + testDpi + ": got " + mi.Height + " expected " + expRowH);
-                        Check(mi.Width >= textX + textSz.Width + rightPad,
-                            "Tray menu item clipped at DPI=" + testDpi + ": " + mi.Text + " (w=" + mi.Width + ", need=" + (textX + textSz.Width + rightPad) + ")");
+                            "Win11 menu row height must match 33 DIP at DPI=" + testDpi + ": got " + mi.Height + " expected " + expRowH);
+                        Check(mi.Bounds.X == 0 && mi.Bounds.Width == trayMenu.ClientSize.Width,
+                            "Every Win11MenuItem MUST span full menu width (no short hover/hit-test gaps!): " + mi.Text + " bounds=" + mi.Bounds + " menuW=" + trayMenu.ClientSize.Width);
+                        var rightEdgeHit = trayMenu.GetItemAt(new Point(trayMenu.ClientSize.Width - 6, mi.Bounds.Top + mi.Bounds.Height / 2));
+                        Check(rightEdgeHit == mi,
+                            "Hovering/clicking far-right edge (over '>' chevron) must hit-test the exact item: " + mi.Text);
+                        Check(mi.Width >= textX + gdiPlusW + rightPad,
+                            "Tray menu item clipped under GDI+ at DPI=" + testDpi + ": " + mi.Text + " (w=" + mi.Width + ", need=" + (textX + gdiPlusW + rightPad) + ")");
                         if (mi.HasDropDownItems && mi.DropDown is IWin11AcrylicMenu)
                         {
                             var subDd = (ToolStripDropDownMenu)mi.DropDown;
+                            var subMeta = (IWin11AcrylicMenu)mi.DropDown;
                             subDd.CreateControl();
-                            subDd.PerformLayout();
+                            subMeta.ApplyUnifiedLayout();
                             Check(subDd.ClientSize == subDd.Size,
                                 "WM_NCCALCSIZE(0) must keep Win11AcrylicDropDown ClientSize == Size with zero NC inset.");
+                            foreach (ToolStripItem subItem in subDd.Items)
+                            {
+                                var smi = subItem as ToolStripMenuItem;
+                                if (smi == null) continue;
+                                Check(smi.Bounds.X == 0 && smi.Bounds.Width == subDd.ClientSize.Width,
+                                    "Submenu item must span full submenu width: " + smi.Text + " bounds=" + smi.Bounds + " subW=" + subDd.ClientSize.Width);
+                            }
                         }
                     }
-                    // Verify premultiplied ARGB menu painting writes sharp non-transparent pixels while keeping transparent acrylic background
+                    // Verify premultiplied ARGB menu painting writes luminous translucent acrylic glaze + opaque foreground text/icons
                     using (var dibBmp = new Bitmap(Math.Max(1, trayMenu.ClientSize.Width), Math.Max(1, trayMenu.ClientSize.Height), System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(dibBmp))
-                    using (var gf = new Font("Segoe Fluent Icons", 15f * testDpi, FontStyle.Regular, GraphicsUnit.Pixel))
+                    using (var gf = new Font("Segoe Fluent Icons", 14f * testDpi, FontStyle.Regular, GraphicsUnit.Pixel))
                     {
                         g.Clear(Color.Transparent);
                         Win11MenuSurfacePainter.PaintMenu(g, trayMenu, true, sysAccent, testDpi, true, true, gf);
-                        Check(dibBmp.GetPixel(0, 0).A == 0, "Acrylic menu corner background must stay Alpha=0 so DWM Transient Acrylic shines through!");
+                        byte bgAlpha = dibBmp.GetPixel(0, 0).A;
+                        Check(bgAlpha > 0 && bgAlpha < 210, "Acrylic menu background must keep luminous translucent glaze so live DWM Acrylic shines through! Got A=" + bgAlpha);
                         bool drewContent = false;
                         for (int y = 0; y < dibBmp.Height && !drewContent; y += 3)
                             for (int x = 0; x < dibBmp.Width; x += 3)
-                                if (dibBmp.GetPixel(x, y).A > 200) { drewContent = true; break; }
-                        Check(drewContent, "Win11MenuSurfacePainter must draw opaque premultiplied text/icons onto the 32-bit DIB.");
+                                if (dibBmp.GetPixel(x, y).A > 235) { drewContent = true; break; }
+                        Check(drewContent, "Win11MenuSurfacePainter must draw crisp opaque premultiplied text/icons onto the 32-bit DIB.");
                     }
                 }
             }
