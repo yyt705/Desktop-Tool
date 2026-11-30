@@ -518,18 +518,23 @@ namespace DeskFences
 
         private static void CheckAccentOpacityWinDAndInsertion(string dir)
         {
-            // 1. Default Alipay Blue (#1677FF) accent color & custom hex / persistence
+            // 1. Default follow-system accent color, formal preset names, & custom hex / persistence
+            Color sysAccent = NativeMethods.GetSystemAccentColor();
             var defTheme = FenceTheme.Resolve("liquid_clear");
-            Check(defTheme.AccentColor == Color.FromArgb(22, 119, 255),
-                "Default accent color must be Alipay Blue (#1677FF)! Got " + defTheme.AccentColor);
-            var coralTheme = FenceTheme.Resolve("liquid_clear", "#FF6B4A");
-            Check(coralTheme.AccentColor == Color.FromArgb(255, 107, 74),
-                "Custom hex accent color must override default Alipay Blue.");
+            Check(defTheme.AccentColor == sysAccent,
+                "Default accent color must follow Windows system accent! Got " + defTheme.AccentColor + ", expected " + sysAccent);
+            Check(FenceTheme.AccentPresetList.All(p => !p.Name.Contains("支付宝")),
+                "Preset accent color names must use formal names rather than brand names.");
+            Check(FenceTheme.NormalizeAccentSetting("system") == "",
+                "Legacy 'system' accent token must normalize cleanly to '' (follow system default).");
+            var coralTheme = FenceTheme.Resolve("liquid_clear", "#F97316");
+            Check(coralTheme.AccentColor == Color.FromArgb(249, 115, 22),
+                "Custom hex accent color must override default system accent.");
             var badFallback = FenceTheme.Resolve("liquid_obsidian", "not-a-color");
-            Check(badFallback.AccentColor == FenceTheme.DefaultAccentColor,
-                "Invalid accent hex must safely fall back to Alipay Blue.");
+            Check(badFallback.AccentColor == sysAccent,
+                "Invalid accent hex must safely fall back to Windows system accent.");
 
-            // 2. Smooth 0%-100% opacity model, legacy migration, and live OpacitySliderPopupForm
+            // 2. Smooth 0%-100% opacity model, legacy migration, and inline submenu opacity slider
             var legacyIcon = new FenceConfig { CardKind = CardKinds.Icons, BackdropOpacity = 1.0 };
             Check(legacyIcon.EffectiveOpacityPercent == 30, "Legacy icon fence BackdropOpacity=1.0 must map to 30%.");
             var legacyWidget = new FenceConfig { CardKind = CardKinds.Calendar, BackdropOpacity = 1.0 };
@@ -543,18 +548,18 @@ namespace DeskFences
 
             string prefPath = Path.Combine(dir, "accent_opacity_persist.json");
             var prefCfg = new AppConfig();
-            var pf = new FenceConfig { Id = "p1", CardKind = CardKinds.Todo, AccentColorHex = "#7C5CFF" };
+            var pf = new FenceConfig { Id = "p1", CardKind = CardKinds.Todo, AccentColorHex = "#6366F1" };
             pf.SetOpacityPercent(42);
             prefCfg.Fences.Add(pf);
             prefCfg.Save(prefPath);
             var prefLoaded = AppConfig.Load(prefPath);
-            Check(prefLoaded.Fences[0].AccentColorHex == "#7C5CFF" && prefLoaded.Fences[0].EffectiveOpacityPercent == 42,
+            Check(prefLoaded.Fences[0].AccentColorHex == "#6366F1" && prefLoaded.Fences[0].EffectiveOpacityPercent == 42,
                 "AccentColorHex and GlassOpacityPercent must persist cleanly across Save/Load.");
 
             // 2b. Unified global theme, accent color, and opacity apply to ALL fences/cards AND newly created cards!
             var champagneDef = FenceTheme.Resolve("liquid_champagne", "");
-            Check(champagneDef.AccentColor == FenceTheme.DefaultAccentColor,
-                "Default accent color must stay consistently Alipay Blue across all glass themes including liquid_champagne.");
+            Check(champagneDef.AccentColor == sysAccent,
+                "Default accent color must consistently follow Windows system accent across all glass themes.");
 
             var uniCfg = new AppConfig();
             uniCfg.Fences.Add(new FenceConfig { Id = "u1", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 4, ThemeId = "liquid_clear" });
@@ -593,65 +598,108 @@ namespace DeskFences
                   uniLoaded.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
                 "Unified global appearance settings must persist cleanly across Save/Load for all cards!");
 
-            int lastSliderPct = -1;
-            using (var slider = new OpacitySliderPopupForm(new Rectangle(120, 120, 256, 134), 30, defTheme, 1f,
-                p => lastSliderPct = p, null, null))
+            // 2c. Inline submenu opacity slider + unified menu alignment across 100%, 125%, and 150% DPI (including tray menu)
+            foreach (float testDpi in new[] { 1.0f, 1.25f, 1.5f })
             {
-                slider.Show();
-                Application.DoEvents();
-                Check(slider.Height == 134 && slider.CurrentPercent == 30 && slider.NumericInput.Text == "30",
-                    "OpacitySliderPopupForm must open with exact bounds and synced numeric input.");
-                slider.NumericInput.Text = "78";
-                Application.DoEvents();
-                Check(slider.CurrentPercent == 78 && lastSliderPct == 78,
-                    "Typing numeric opacity into OpacitySliderPopupForm must update slider & callback live.");
-                slider.SetPercent(0, true);
-                Check(slider.CurrentPercent == 0 && slider.NumericInput.Text == "0" && lastSliderPct == 0,
-                    "Setting slider to 0% must sync numeric input and callback.");
-                slider.SetPercent(100, true);
-                Check(slider.CurrentPercent == 100 && slider.NumericInput.Text == "100" && lastSliderPct == 100,
-                    "Setting slider to 100% must sync numeric input and callback.");
-                slider.Close();
+                using (var trayMenu = uniMgr.BuildTrayContextMenu(testDpi, true, sysAccent))
+                {
+                    trayMenu.CreateControl();
+                    trayMenu.PerformLayout();
+                    int textX = Win11MenuRenderer.GetTextStartX(testDpi);
+                    foreach (ToolStripItem item in trayMenu.Items)
+                    {
+                        var mi = item as ToolStripMenuItem;
+                        if (mi == null) continue;
+                        int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, testDpi);
+                        Size textSz = TextRenderer.MeasureText(mi.Text, trayMenu.Font, Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                        Check(mi.Width >= textX + textSz.Width + rightPad - 2,
+                            "Tray menu item clipped at DPI=" + testDpi + ": " + mi.Text + " (w=" + mi.Width + ", need=" + (textX + textSz.Width + rightPad) + ")");
+                        if (mi.HasDropDownItems && mi.DropDown is ToolStripDropDownMenu)
+                        {
+                            var dd = (ToolStripDropDownMenu)mi.DropDown;
+                            if (dd.ShowImageMargin)
+                            {
+                                Check(dd.ImageScalingSize == trayMenu.ImageScalingSize,
+                                    "Submenu ImageScalingSize must match root menu for consistent alignment at DPI=" + testDpi);
+                            }
+                        }
+                    }
+                }
             }
 
-            // 3. Win+D Z-order anchor invariant: normal desktop vs raised desktop (Show Desktop)
+            int lastSliderPct = -1;
+            OpacitySliderMenuHost inlineHost;
+            using (var hostMenu = Win11MenuRenderer.CreateWin11Menu(true, sysAccent, 1.25f))
+            {
+                var opSub = Win11MenuRenderer.CreateOpacitySubMenu(30, true, sysAccent, 1.25f, p => lastSliderPct = p, out inlineHost);
+                hostMenu.Items.Add(opSub);
+                var ctrl = inlineHost.SliderControl;
+                Check(ctrl.CurrentPercent == 30 && ctrl.NumericInput.Text == "30" && opSub.Text == "全局透明度 (30%)",
+                    "Inline opacity submenu must initialize slider, numeric input, and submenu title in sync.");
+                ctrl.NumericInput.Text = "78";
+                Application.DoEvents();
+                Check(ctrl.CurrentPercent == 78 && lastSliderPct == 78 && opSub.Text == "全局透明度 (78%)",
+                    "Typing numeric opacity inside submenu must update slider, callback, and submenu label live.");
+                ctrl.SetPercent(0, true);
+                Check(ctrl.CurrentPercent == 0 && ctrl.NumericInput.Text == "0" && lastSliderPct == 0 && opSub.Text == "全局透明度 (0%)",
+                    "Setting submenu slider to 0% must sync numeric input, callback, and title.");
+                ctrl.SetPercent(100, true);
+                Check(ctrl.CurrentPercent == 100 && ctrl.NumericInput.Text == "100" && lastSliderPct == 100 && opSub.Text == "全局透明度 (100%)",
+                    "Setting submenu slider to 100% must sync numeric input, callback, and title.");
+            }
+
+            // 3. Win+D Z-order anchor invariant + post-Win+D drag sibling survival (OldSlotMaskForm must NEVER pull desktop above siblings!)
             using (var mockDesktop = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 80, 80) })
             using (var mockApp = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20, 20, 80, 80) })
             using (var mockChrome = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(30, 30, 80, 80) })
+            using (var mockSibling = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(120, 30, 80, 80) })
+            using (var maskForm = new OldSlotMaskForm())
+            using (var maskBmp = new Bitmap(60, 60, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
             {
                 mockDesktop.Show();
                 mockChrome.Show();
+                mockSibling.Show();
                 mockApp.Show();
                 Application.DoEvents();
 
-                // Normal order: mockApp > mockChrome > mockDesktop
+                NativeMethods.SetWindowLongPtr(mockChrome.Handle, NativeMethods.GWLP_HWNDPARENT, mockDesktop.Handle);
+                NativeMethods.SetWindowLongPtr(mockSibling.Handle, NativeMethods.GWLP_HWNDPARENT, mockDesktop.Handle);
+                Func<IntPtr, bool> isOwn = h => h == mockChrome.Handle || h == mockSibling.Handle || (maskForm.IsHandleCreated && h == maskForm.Handle);
+
+                // Normal order: mockApp > mockChrome, mockSibling > mockDesktop
                 NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
                 NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-                IntPtr normalAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
+                IntPtr normalAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, isOwn);
                 Check(normalAfter != NativeMethods.HWND_BOTTOM && normalAfter != IntPtr.Zero,
                     "In normal desktop state, FenceChromeForm must anchor directly below the nearest window above DesktopOwner.");
 
-                // Simulate Win+D: Desktop raises above mockApp, leaving mockChrome buried behind mockDesktop!
-                NativeMethods.SetWindowPos(mockChrome.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                // Simulate Win+D: Desktop raises above mockApp, and fences anchor above raised desktop
                 NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-                Check(FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
-                    "IsWindowMisplacedRelativeToDesktop must detect when Win+D raises DesktopOwner above FenceChromeForm!");
+                NativeMethods.SetWindowPos(mockChrome.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                NativeMethods.SetWindowPos(mockSibling.Handle, mockChrome.Handle, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                Check(!FenceManager.IsWindowBehindDesktop(mockChrome.Handle, mockDesktop.Handle) &&
+                      !FenceManager.IsWindowBehindDesktop(mockSibling.Handle, mockDesktop.Handle),
+                    "Both fences must sit strictly above raised desktop after Win+D.");
 
-                IntPtr winDAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
-                NativeMethods.SetWindowPos(mockChrome.Handle, winDAfter, 0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
-                Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
-                    "Re-anchoring with ComputeChromeInsertAfterForOwner after Win+D must lift FenceChromeForm strictly above the raised desktop!");
+                // Critical regression check: Dragging mockChrome right after Win+D shows OldSlotMaskForm (owned by mockDesktop)
+                // directly behind mockChrome. With SWP_NOOWNERZORDER, mockSibling MUST NEVER slip behind mockDesktop!
+                maskForm.ShowMask(new Rectangle(30, 30, 60, 60), maskBmp, mockDesktop.Handle, mockChrome.Handle);
+                Application.DoEvents();
+                Check(!FenceManager.IsWindowBehindDesktop(mockChrome.Handle, mockDesktop.Handle),
+                    "Dragged fence must remain above raised desktop after showing OldSlotMaskForm.");
+                Check(!FenceManager.IsWindowBehindDesktop(mockSibling.Handle, mockDesktop.Handle),
+                    "Showing OldSlotMaskForm while dragging a fence right after Win+D MUST NEVER pull DesktopOwner above sibling fences!");
+                maskForm.HideMask();
 
                 // Simulate returning from Win+D back to normal app (mockApp above mockDesktop): chrome must drop cleanly below mockApp!
                 NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
                 NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
-                IntPtr restoredAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
+                IntPtr restoredAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, isOwn);
                 Check(restoredAfter != NativeMethods.HWND_TOP && restoredAfter != NativeMethods.HWND_BOTTOM,
                     "After returning from Win+D to a normal app, FenceChromeForm must anchor below the lowest visible app rather than HWND_TOP.");
                 NativeMethods.SetWindowPos(mockChrome.Handle, restoredAfter, 0, 0, 0, 0,
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
-                Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
+                Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, isOwn),
                     "After re-anchoring on return from Win+D, FenceChromeForm must sit strictly between normal apps and DesktopOwner!");
             }
 

@@ -1531,9 +1531,9 @@ namespace DeskFences
                 isDesktopFg = cls == "WorkerW" || cls == "Progman";
             }
 
-            // Immediately repair Z-order on Win+D (Show Desktop) AND when returning to normal apps,
-            // plus follow-up passes for Windows 11 DWM Show-Desktop transition completion.
-            EnsureChromeAboveDesktop(isDesktopFg);
+            // Repair ONLY windows that actually slipped out of Z-order (never force-churn already-aligned
+            // fences, avoiding any 1-frame flicker during Win+D's atomic owned-window raise).
+            EnsureChromeAboveDesktop(false);
             ScheduleZOrderRepairFollowUp(isDesktopFg);
         }
 
@@ -1551,7 +1551,7 @@ namespace DeskFences
                     if (_zOrderRepairTimer != null) _zOrderRepairTimer.Stop();
                     if (_exiting) { _zOrderRepairPassesRemaining = 0; return; }
                     if (DesktopReady && !_isMutatingFence && !_isDrawingRegion)
-                        EnsureChromeAboveDesktop(_zOrderRepairPassesRemaining >= 2);
+                        EnsureChromeAboveDesktop(false);
                     if (--_zOrderRepairPassesRemaining > 0 && _zOrderRepairTimer != null)
                     {
                         _zOrderRepairTimer.Interval = _zOrderRepairPassesRemaining == 1 ? 180 : 90;
@@ -1704,6 +1704,22 @@ namespace DeskFences
                 {
                     form.SendToDesktopBottom();
                 }
+            }
+        }
+
+        internal void EnsureSiblingChromesAboveDesktop(IntPtr interactingHwnd)
+        {
+            if (_exiting || !DesktopReady || _fencesHiddenByUser || !_lastDesktopVisible || _forms == null || _forms.Count == 0)
+                return;
+            IntPtr owner = GetDesktopOwner();
+            if (owner == IntPtr.Zero || !NativeMethods.IsWindow(owner))
+                return;
+            foreach (var form in _forms.Values)
+            {
+                if (form.IsDisposed || !form.IsHandleCreated || form.Handle == interactingHwnd || form.IsInteracting)
+                    continue;
+                if (IsWindowBehindDesktop(form.Handle, owner))
+                    form.SendToDesktopBottom();
             }
         }
 
@@ -2354,48 +2370,12 @@ namespace DeskFences
             }
         }
 
-        public void OpenTrayOpacitySliderPopup()
-        {
-            Point cursor = Cursor.Position;
-            float dpi = NativeMethods.GetDpiScaleForPoint(cursor);
-            FenceTheme theme = FenceTheme.Resolve(GetGlobalThemeId(), GetGlobalAccentSetting());
-            int popW = (int)Math.Round(256 * dpi);
-            int popH = (int)Math.Round(134 * dpi);
-            int px = cursor.X - popW + (int)Math.Round(16 * dpi);
-            int py = cursor.Y - popH - (int)Math.Round(12 * dpi);
-            try
-            {
-                Rectangle work = Screen.FromPoint(cursor).WorkingArea;
-                if (work.Width > 0 && work.Height > 0)
-                {
-                    px = Math.Max(work.Left + 8, Math.Min(work.Right - popW - 8, px));
-                    py = Math.Max(work.Top + 8, Math.Min(work.Bottom - popH - 8, py));
-                }
-            }
-            catch { }
-
-            var popup = new OpacitySliderPopupForm(
-                new Rectangle(px, py, popW, popH),
-                GetGlobalOpacityPercent(),
-                theme,
-                dpi,
-                pct => ApplyOpacityPercentToAll(pct, false),
-                null,
-                () =>
-                {
-                    if (!_exiting) SaveConfig();
-                    RefreshTrayVisuals();
-                });
-            popup.Show();
-            popup.Activate();
-        }
-
         public DesktopGridMetrics GetGridMetrics()
         {
             return _controller.GetGridMetrics();
         }
 
-        private ContextMenuStrip BuildTrayContextMenu(float dpiScale, bool sysLight, Color accent)
+        internal ContextMenuStrip BuildTrayContextMenu(float dpiScale, bool sysLight, Color accent)
         {
             var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale);
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
@@ -2411,7 +2391,7 @@ namespace DeskFences
             menu.Items.Add(new ToolStripSeparator());
 
             string curThemeId = GetGlobalThemeId();
-            var trayThemeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE790", dpiScale);
+            var trayThemeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE81E", dpiScale);
             Win11MenuRenderer.StyleSubMenu(trayThemeSub, sysLight, accent, dpiScale);
             foreach (var preset in FenceTheme.PresetList)
             {
@@ -2438,11 +2418,35 @@ namespace DeskFences
             trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", dpiScale, (s, e) => PickGlobalCustomAccentColor()));
             menu.Items.Add(trayAccentSub);
 
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
-                string.Format("调节全局透明度 ({0}%)…", GetGlobalOpacityPercent()),
-                "\uE706",
+            bool trayOpacityDirty = false;
+            OpacitySliderMenuHost trayOpacityHost;
+            var trayOpacitySub = Win11MenuRenderer.CreateOpacitySubMenu(
+                GetGlobalOpacityPercent(),
+                sysLight,
+                accent,
                 dpiScale,
-                (s, e) => OpenTrayOpacitySliderPopup()));
+                pct =>
+                {
+                    trayOpacityDirty = true;
+                    ApplyOpacityPercentToAll(pct, false);
+                },
+                out trayOpacityHost);
+            menu.Items.Add(trayOpacitySub);
+            menu.Opening += (s, e) =>
+            {
+                int latestPct = GetGlobalOpacityPercent();
+                trayOpacitySub.Text = string.Format("全局透明度 ({0}%)", latestPct);
+                if (trayOpacityHost != null && !trayOpacityHost.IsDisposed)
+                    trayOpacityHost.SliderControl.SetPercent(latestPct, false);
+            };
+            menu.Closed += (s, e) =>
+            {
+                if (trayOpacityDirty)
+                {
+                    trayOpacityDirty = false;
+                    if (!_exiting) SaveConfig();
+                }
+            };
             menu.Items.Add(new ToolStripSeparator());
 
             _miProfileInfo = Win11MenuRenderer.CreateMenuItem("屏幕方案：检测中...", "\uE7F4", dpiScale);
@@ -3588,6 +3592,7 @@ namespace DeskFences
                 {
                     ReleaseFreeIconMoveModeIfIdle();
                 }
+                EnsureChromeAboveDesktop(false);
             }
         }
 

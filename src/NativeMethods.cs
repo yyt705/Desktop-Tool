@@ -39,6 +39,8 @@ namespace DeskFences
         public const int SW_SHOWNOACTIVATE = 4;
         public const int WM_SYSCOMMAND = 0x0112;
         public const int SC_MINIMIZE = 0xF020;
+        public const int WM_MOUSEACTIVATE = 0x0021;
+        public const int MA_NOACTIVATE = 3;
         public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;

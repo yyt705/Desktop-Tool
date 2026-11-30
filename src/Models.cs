@@ -23,28 +23,29 @@ namespace DeskFences
         public Color AccentColor;
         public bool IsLightMenu;
 
-        // Signature Alipay Blue (#1677FF) default accent color
-        public static readonly Color DefaultAccentColor = Color.FromArgb(22, 119, 255);
-        public const string DefaultAccentHex = "#1677FF";
+        // Fallback accent color if system DWM accent cannot be read
+        public static readonly Color DefaultAccentColor = Color.FromArgb(0, 120, 212);
+        public const string DefaultAccentHex = "#0078D4";
         public const string SystemAccentToken = "system";
 
         public sealed class AccentPreset
         {
-            public string Value; // "" (default Alipay Blue), "#RRGGBB", or "system"
+            public string Value; // "" (default: follow Windows system accent) or "#RRGGBB"
             public string Name;
             public Color Swatch;
         }
 
         public static readonly AccentPreset[] AccentPresetList = new[]
         {
-            new AccentPreset { Value = "",          Name = "支付宝蓝（默认）",   Swatch = Color.FromArgb(22, 119, 255) },
-            new AccentPreset { Value = "#007AFF",   Name = "苹果晴蓝",           Swatch = Color.FromArgb(0, 122, 255) },
-            new AccentPreset { Value = "#7C5CFF",   Name = "极光紫",             Swatch = Color.FromArgb(124, 92, 255) },
-            new AccentPreset { Value = "#10B981",   Name = "翡翠薄荷",           Swatch = Color.FromArgb(16, 185, 129) },
-            new AccentPreset { Value = "#FF6B4A",   Name = "珊瑚暖橙",           Swatch = Color.FromArgb(255, 107, 74) },
-            new AccentPreset { Value = "#EC4899",   Name = "樱花粉",             Swatch = Color.FromArgb(236, 72, 153) },
-            new AccentPreset { Value = "#F59E0B",   Name = "琥珀金",             Swatch = Color.FromArgb(245, 158, 11) },
-            new AccentPreset { Value = SystemAccentToken, Name = "跟随 Windows 系统色", Swatch = Color.Empty },
+            new AccentPreset { Value = "",        Name = "跟随系统主题色（默认）", Swatch = Color.Empty },
+            new AccentPreset { Value = "#1677FF", Name = "钴蓝",                   Swatch = Color.FromArgb(22, 119, 255) },
+            new AccentPreset { Value = "#0078D4", Name = "天蓝",                   Swatch = Color.FromArgb(0, 120, 212) },
+            new AccentPreset { Value = "#6366F1", Name = "靛紫",                   Swatch = Color.FromArgb(99, 102, 241) },
+            new AccentPreset { Value = "#10B981", Name = "翠绿",                   Swatch = Color.FromArgb(16, 185, 129) },
+            new AccentPreset { Value = "#F97316", Name = "橘橙",                   Swatch = Color.FromArgb(249, 115, 22) },
+            new AccentPreset { Value = "#E11D48", Name = "绯红",                   Swatch = Color.FromArgb(225, 29, 72) },
+            new AccentPreset { Value = "#D97706", Name = "琥珀金",                 Swatch = Color.FromArgb(217, 119, 6) },
+            new AccentPreset { Value = "#64748B", Name = "石板灰",                 Swatch = Color.FromArgb(100, 116, 139) },
         };
 
         public static readonly KeyValuePair<string, string>[] PresetList = new[]
@@ -79,8 +80,9 @@ namespace DeskFences
         {
             if (string.IsNullOrWhiteSpace(accentColorHex)) return "";
             string trimmed = accentColorHex.Trim();
+            // Legacy "system" token maps cleanly to "" (follow system accent default)
             if (string.Equals(trimmed, SystemAccentToken, StringComparison.OrdinalIgnoreCase))
-                return SystemAccentToken;
+                return "";
             Color parsed;
             if (TryParseHexColor(trimmed, out parsed))
                 return ColorToHex(parsed);
@@ -90,12 +92,10 @@ namespace DeskFences
         public static Color ResolveAccentColor(string themeId, string accentColorHex)
         {
             string norm = NormalizeAccentSetting(accentColorHex);
-            if (norm == SystemAccentToken)
-                return NativeMethods.GetSystemAccentColor();
             Color custom;
             if (TryParseHexColor(norm, out custom))
                 return custom;
-            return DefaultAccentColor;
+            return NativeMethods.GetSystemAccentColor();
         }
 
         public static FenceTheme Resolve(FenceConfig cfg)
