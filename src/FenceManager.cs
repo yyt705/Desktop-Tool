@@ -988,12 +988,24 @@ namespace DeskFences
             IEnumerable<FenceConfig> fences, Point refScreenPt, Rectangle[] areas,
             DesktopGridMetrics m, HashSet<long> occupied, out Point bestCell)
         {
+            var fenceList = fences != null ? fences.ToList() : new List<FenceConfig>();
+            // Prefer cells outside every fence's full OuterRect first so fences stay spacious when room exists;
+            // on densely packed desktops, fall back to cells outside every fence's required footprint (adaptive side cols).
+            if (FindNearestFreeOutsideCellCore(fenceList, false, refScreenPt, areas, m, occupied, out bestCell))
+                return true;
+            return FindNearestFreeOutsideCellCore(fenceList, true, refScreenPt, areas, m, occupied, out bestCell);
+        }
+
+        private static bool FindNearestFreeOutsideCellCore(
+            List<FenceConfig> fenceList, bool allowSideColumns,
+            Point refScreenPt, Rectangle[] areas,
+            DesktopGridMetrics m, HashSet<long> occupied, out Point bestCell)
+        {
             bestCell = Point.Empty;
             Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
             int cw = Math.Max(1, m.CellWidth);
             int ch = Math.Max(1, m.CellHeight);
 
-            var fenceList = fences != null ? fences.ToList() : new List<FenceConfig>();
             bool found = false;
             double bestDistSq = double.MaxValue;
 
@@ -1013,7 +1025,11 @@ namespace DeskFences
                         bool inAny = false;
                         foreach (var f in fenceList)
                         {
-                            if (f.IsInOuterRect(c, r)) { inAny = true; break; }
+                            if (allowSideColumns ? f.IsInRequiredFootprint(c, r) : f.IsInOuterRect(c, r))
+                            {
+                                inAny = true;
+                                break;
+                            }
                         }
                         if (inAny) continue;
 
@@ -1397,6 +1413,7 @@ namespace DeskFences
             _knownIconCells.Clear();
             foreach (var kv in targetCells)
                 _knownIconCells[kv.Key] = kv.Value;
+            SyncAllFenceAdaptiveBounds(metrics, false);
 
             // Refresh snapshot after atomic batch move so immediate drags see updated coordinates
             var postIcons = _controller.GetAllIcons(false);
@@ -2146,6 +2163,14 @@ namespace DeskFences
                 _lastRawItemSpacing = _controller.GetRawItemSpacing();
                 _lastItemCount = all.Count;
                 _lastSnapshotRefreshMs = _sessionClock.ElapsedMilliseconds;
+                if (_knownIconCells.Count == 0 && all.Count > 0)
+                {
+                    foreach (var ic in all)
+                    {
+                        if (!string.IsNullOrEmpty(ic.Identity))
+                            _knownIconCells[ic.Identity] = new Point(ic.GridCol(metrics), ic.GridRow(metrics));
+                    }
+                }
 
                 if (metrics.AutoArrangeEnabled && !_warnedAutoArrange)
                 {
@@ -2502,12 +2527,12 @@ namespace DeskFences
                 if (memberIds.Contains(ic.Identity)) continue;
                 int c = ic.GridCol(grid);
                 int r = ic.GridRow(grid);
-                // When dropping horizontally flush next to another fence, our virtual left/right border column
-                // overlaps that neighbor's InnerRect while our glass rim tucks cleanly to seamX ± 1:
-                // NEVER treat a neighbor fence's members or inner-rect icons as conflicting outsiders!
+                // Only icons inside this fence's required footprint (InnerRect + top title bar + bottom rim)
+                // conflict with the drop; icons sitting in the adaptive left/right side columns (whether loose
+                // desktop icons or flush neighbor members) stay calmly in place as our side border adapts to compact!
                 bool insideOtherInner = otherFences.Any(o => o.IsInInnerRect(c, r));
                 bool ownedByOther = !string.IsNullOrEmpty(ic.Identity) && otherMemberIds.Contains(ic.Identity);
-                if (proposed.IsInOuterRect(c, r) && !insideOtherInner && !ownedByOther)
+                if (proposed.IsInRequiredFootprint(c, r) && !insideOtherInner && !ownedByOther)
                     outsiders.Add(ic);
                 else
                     occupied.Add(keyOf(c, r));
@@ -2892,7 +2917,9 @@ namespace DeskFences
 
                     FenceConfig hitOuter = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row));
                     FenceConfig hitInner = Config.Fences.FirstOrDefault(f => f.IsInInnerRect(col, row));
-                    FenceConfig hitBorder = (hitOuter != null && hitInner == null) ? hitOuter : null;
+                    FenceConfig hitRequired = Config.Fences.FirstOrDefault(f => f.IsInRequiredFootprint(col, row));
+                    FenceConfig hitRequiredBorder = (hitRequired != null && hitInner == null) ? hitRequired : null;
+                    FenceConfig hitSideBorder = (hitOuter != null && hitInner == null && hitRequired == null) ? hitOuter : null;
 
                     FenceConfig currentOwner;
                     ownerMap.TryGetValue(ic.Identity, out currentOwner);
@@ -2970,12 +2997,11 @@ namespace DeskFences
                         FenceConfig dropBodyFence = hasDropPt ? FindFenceVisualBodyAt(dropPt) : null;
 
                         // User manually dragged this icon (works for single or multi-icon drags!)
-                        if (hitBorder != null)
+                        if (hitRequiredBorder != null)
                         {
-                            // If the cursor actually released INSIDE a fence's visual glass body or inner grid
-                            // (e.g. near a glass edge, or onto an occupied inner slot so Explorer bumped the icon
-                            // onto the 1-cell border ring, including a shared corner between two flush fences),
-                            // adopt into that fence's nearest free inner cell instead of expelling!
+                            // Icon landed on a fence's top title bar or bottom rim:
+                            // if the cursor actually released INSIDE a fence's visual glass body or inner grid
+                            // (e.g. Explorer bounced it off an occupied inner slot), adopt into nearest free inner cell!
                             int dropCol = hasDropPt ? (int)Math.Floor((dropPt.X - m.OriginX) / (double)Math.Max(1, m.CellWidth)) : int.MinValue;
                             int dropRow = hasDropPt ? (int)Math.Floor((dropPt.Y - m.OriginY) / (double)Math.Max(1, m.CellHeight)) : int.MinValue;
                             FenceConfig intendedFence = null;
@@ -2992,7 +3018,7 @@ namespace DeskFences
                             }
                             else
                             {
-                                // Truly dropped outside on the border edge -> expel outside & remove membership
+                                // Truly dropped onto title bar / bottom rim -> expel outside & remove membership
                                 if (currentOwner != null)
                                 {
                                     currentOwner.MemberIconIds.RemoveAll(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase));
@@ -3012,6 +3038,34 @@ namespace DeskFences
                                 if (!hitInner.MemberIconIds.Any(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase)))
                                     hitInner.MemberIconIds.Add(ic.Identity);
                                 ownerMap[ic.Identity] = hitInner;
+                                configDirty = true;
+                            }
+                        }
+                        else if (hitSideBorder != null)
+                        {
+                            // Icon landed in an adaptive left/right side column beside a fence:
+                            // - If the user intended to drop INTO a fence (non-member released inside its glass body/inner grid,
+                            //   or existing member bounced off an occupied inner grid slot), adopt into that fence!
+                            // - Otherwise, leave the icon right here as a loose desktop icon — the adjacent fence's
+                            //   side border will smoothly adapt to compact without expelling it!
+                            int dropCol = hasDropPt ? (int)Math.Floor((dropPt.X - m.OriginX) / (double)Math.Max(1, m.CellWidth)) : int.MinValue;
+                            int dropRow = hasDropPt ? (int)Math.Floor((dropPt.Y - m.OriginY) / (double)Math.Max(1, m.CellHeight)) : int.MinValue;
+                            FenceConfig intendedFence = null;
+                            if (hasDropPt)
+                            {
+                                if (dropBodyFence != null && dropBodyFence != currentOwner && dropBodyFence.IsInOuterRect(col, row))
+                                    intendedFence = dropBodyFence;
+                                else
+                                    intendedFence = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
+                            }
+                            if (intendedFence != null)
+                            {
+                                toAdoptDragIn.Add(Tuple.Create(ic, intendedFence, dropPt));
+                            }
+                            else if (currentOwner != null)
+                            {
+                                currentOwner.MemberIconIds.RemoveAll(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase));
+                                ownerMap.Remove(ic.Identity);
                                 configDirty = true;
                             }
                         }
@@ -3036,7 +3090,8 @@ namespace DeskFences
                     {
                         // Fence moved/resized or icon stationary:
                         // 1. Existing member icons MUST stay inside their owner fence (never forced out by resizing!).
-                        // 2. Non-member icons overlapped by a fence MUST be expelled outside (never adopted!).
+                        // 2. Non-member icons overlapped by a fence's required footprint (inner + title/bottom) MUST be expelled;
+                        //    loose icons in adaptive left/right side columns stay peacefully in place as the fence adapts to compact!
                         if (currentOwner != null)
                         {
                             if (!currentOwner.IsInInnerRect(col, row))
@@ -3044,7 +3099,7 @@ namespace DeskFences
                                 toKeepInside.Add(new KeyValuePair<DesktopIconInfo, FenceConfig>(ic, currentOwner));
                             }
                         }
-                        else if (hitOuter != null)
+                        else if (hitRequired != null)
                         {
                             toExpel.Add(ic);
                         }
@@ -3105,7 +3160,7 @@ namespace DeskFences
                                 ownerMap.Remove(ic.Identity);
                                 configDirty = true;
                             }
-                            if (Config.Fences.Any(f => f.IsInOuterRect(curCol, curRow)))
+                            if (Config.Fences.Any(f => f.IsInRequiredFootprint(curCol, curRow)))
                             {
                                 if (!FindNearestFreeOutsideCell(Config.Fences, refDropPt, workAreas, m, occupied, out destCell))
                                     destCell = new Point(curCol, curRow);
@@ -3394,6 +3449,9 @@ namespace DeskFences
                 foreach (var kv in finalCells)
                     _knownIconCells[kv.Key] = kv.Value;
 
+                // Adapt every fence's left/right border immediately whenever icons move in/out of side columns!
+                SyncAllFenceAdaptiveBounds(m, animateMoves);
+
                 bool profileChanged = SyncActiveProfileFromFinalCells(icons, finalCells, m, dragged.Count > 0);
                 if (configDirty || profileChanged) SaveConfig();
             }
@@ -3420,13 +3478,14 @@ namespace DeskFences
                     out aIsLeftOfB);
                 int hhA, hhB;
                 Rectangle rectA = FenceChromeForm.ComputeGridBounds(
-                    colA, rowA, colsA, rowsA, metrics, dpiScale, out hhA);
+                    colA, rowA, colsA, rowsA, metrics, dpiScale, null, out hhA,
+                    horizFlush && !aIsLeftOfB, horizFlush && aIsLeftOfB);
                 Rectangle rectB = FenceChromeForm.ComputeGridBounds(
-                    colB, rowB, colsB, rowsB, metrics, dpiScale, out hhB);
+                    colB, rowB, colsB, rowsB, metrics, dpiScale, null, out hhB,
+                    horizFlush && aIsLeftOfB, horizFlush && !aIsLeftOfB);
                 if (horizFlush)
                 {
-                    // Flush side-by-side fences meet cleanly at seamX with zero window overlap
-                    // (uniform grid-aligned left/right rims, no squishing required).
+                    // Flush side-by-side fences adapt to compact at seamX (zero window overlap).
                     if (rectA.IntersectsWith(rectB))
                         return true;
                 }
@@ -3438,6 +3497,162 @@ namespace DeskFences
                 }
             }
             return false;
+        }
+
+        internal static void GetAdaptiveHorizontalCompact(
+            IEnumerable<FenceConfig> fences,
+            string excludeFenceId,
+            int outerCol, int outerRow, int outerCols, int outerRows,
+            Rectangle[] workAreas,
+            DesktopGridMetrics metrics,
+            IEnumerable<Point> otherIconCells,
+            out bool compactLeft, out bool compactRight)
+        {
+            compactLeft = false;
+            compactRight = false;
+
+            int leftSideCol = outerCol;
+            int rightSideCol = outerCol + outerCols - 1;
+
+            // 1. Monitor bezel check: no adjacent column exists off the monitor edge -> compact!
+            if (workAreas != null && workAreas.Length > 0 && metrics.CellWidth > 0 && metrics.CellHeight > 0)
+            {
+                Rectangle area = MonitorGrid.BestArea(workAreas, new Point(outerCol, outerRow), new Size(outerCols, outerRows), metrics);
+                if (!area.IsEmpty)
+                {
+                    if (leftSideCol < area.Left) compactLeft = true;
+                    if (rightSideCol >= area.Right) compactRight = true;
+                }
+            }
+
+            // 2. Flush neighbor fence check: 0 empty columns between inner icon rects -> compact!
+            if (fences != null && (!compactLeft || !compactRight))
+            {
+                foreach (var other in fences)
+                {
+                    if (other == null) continue;
+                    if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
+                        continue;
+                    bool thisIsLeft;
+                    if (FenceConfig.AreHorizontallyFlush(
+                        outerCol, outerRow, outerCols, outerRows,
+                        other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows,
+                        out thisIsLeft))
+                    {
+                        if (thisIsLeft) compactRight = true;
+                        else compactLeft = true;
+                        if (compactLeft && compactRight) break;
+                    }
+                }
+            }
+
+            // 3. Adjacent desktop icon check: any icon occupying the left/right side column -> compact!
+            if (otherIconCells != null && (!compactLeft || !compactRight))
+            {
+                int rowMin = outerRow;
+                int rowMaxExcl = outerRow + outerRows;
+                foreach (var cell in otherIconCells)
+                {
+                    if (cell.Y < rowMin || cell.Y >= rowMaxExcl) continue;
+                    if (!compactLeft && cell.X == leftSideCol) compactLeft = true;
+                    if (!compactRight && cell.X == rightSideCol) compactRight = true;
+                    if (compactLeft && compactRight) break;
+                }
+            }
+        }
+
+        internal void GetAdaptiveHorizontalCompact(
+            string fenceId,
+            int outerCol, int outerRow, int outerCols, int outerRows,
+            DesktopGridMetrics metrics,
+            out bool compactLeft, out bool compactRight)
+        {
+            Rectangle[] workAreas = (IsOutOfProcessDesktopHost() && metrics.CellWidth > 0 && metrics.CellHeight > 0)
+                ? MonitorGrid.GetAreas(metrics)
+                : null;
+
+            HashSet<string> ownMemberIds = null;
+            if (!string.IsNullOrEmpty(fenceId) && Config != null && Config.Fences != null)
+            {
+                var self = Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal));
+                if (self != null && self.MemberIconIds != null && self.MemberIconIds.Count > 0)
+                    ownMemberIds = new HashSet<string>(self.MemberIconIds, StringComparer.OrdinalIgnoreCase);
+            }
+
+            IEnumerable<Point> otherCells = null;
+            if (_knownIconCells != null && _knownIconCells.Count > 0)
+            {
+                otherCells = ownMemberIds == null
+                    ? (IEnumerable<Point>)_knownIconCells.Values
+                    : _knownIconCells.Where(kv => !ownMemberIds.Contains(kv.Key)).Select(kv => kv.Value);
+            }
+            else
+            {
+                var fallbackList = _dragDesktop ?? _inputSnapshot;
+                if (fallbackList != null && fallbackList.Count > 0 && metrics.CellWidth > 0 && metrics.CellHeight > 0)
+                {
+                    var pts = new List<Point>(fallbackList.Count);
+                    foreach (var ic in fallbackList)
+                    {
+                        if (ownMemberIds != null && !string.IsNullOrEmpty(ic.Identity) && ownMemberIds.Contains(ic.Identity))
+                            continue;
+                        pts.Add(new Point(ic.GridCol(metrics), ic.GridRow(metrics)));
+                    }
+                    otherCells = pts;
+                }
+            }
+
+            GetAdaptiveHorizontalCompact(
+                Config != null ? Config.Fences : null, fenceId,
+                outerCol, outerRow, outerCols, outerRows,
+                workAreas, metrics, otherCells,
+                out compactLeft, out compactRight);
+
+            // While another fence is mid-drag with OldSlotMaskForm covering its drag-start column,
+            // stay compact on the side facing that mask so our expanding edge never intersects the mask.
+            if (Config != null && Config.Fences != null && _forms != null && _forms.Count > 0 && (!compactLeft || !compactRight))
+            {
+                foreach (var other in Config.Fences)
+                {
+                    if (other == null) continue;
+                    if (!string.IsNullOrEmpty(fenceId) && string.Equals(other.Id, fenceId, StringComparison.Ordinal))
+                        continue;
+                    FenceChromeForm otherForm;
+                    if (_forms.TryGetValue(other.Id, out otherForm) &&
+                        otherForm != null && !otherForm.IsDisposed && otherForm.HasActiveOldSlotMask)
+                    {
+                        int startCol, startRow;
+                        otherForm.GetDragStartGridOrigin(out startCol, out startRow);
+                        bool thisIsLeft;
+                        if (FenceConfig.AreHorizontallyFlush(
+                            outerCol, outerRow, outerCols, outerRows,
+                            startCol, startRow, other.OuterCols, other.OuterRows,
+                            out thisIsLeft))
+                        {
+                            if (thisIsLeft) compactRight = true;
+                            else compactLeft = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        internal void SyncAllFenceAdaptiveBounds(DesktopGridMetrics metrics, bool animate, string excludeFenceId = null)
+        {
+            if (_forms == null || _forms.Count == 0 || metrics.CellWidth <= 0 || metrics.CellHeight <= 0)
+                return;
+            foreach (var kv in _forms.ToList())
+            {
+                if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(kv.Key, excludeFenceId, StringComparison.Ordinal))
+                    continue;
+                var otherForm = kv.Value;
+                if (otherForm == null || otherForm.IsDisposed || !otherForm.IsHandleCreated)
+                    continue;
+                if (animate && !_exiting)
+                    otherForm.SyncAdaptiveBoundsAnimated(metrics);
+                else
+                    otherForm.SyncAdaptiveBoundsImmediate(metrics);
+            }
         }
 
         public bool WouldOverlapAnyOtherFence(
@@ -3908,19 +4123,22 @@ namespace DeskFences
             }
 
             var existingList = existingFences != null ? existingFences.ToList() : null;
+            var planFootprint = new FenceConfig
+            {
+                OuterCol = plan.OuterRect.X,
+                OuterRow = plan.OuterRect.Y,
+                OuterCols = plan.OuterRect.Width,
+                OuterRows = plan.OuterRect.Height
+            };
             foreach (var ic in looseIcons)
             {
                 if (!string.IsNullOrEmpty(ic.Identity) && wrappedIds.Contains(ic.Identity)) continue;
                 int c = ic.GridCol(metrics);
                 int r = ic.GridRow(metrics);
-                if (plan.OuterRect.Contains(c, r))
-                {
-                    // Never flag an existing flush neighbor fence's inner icon on our tucked vertical seam!
-                    bool onFlushNeighborInner = (c == plan.OuterRect.Left || c == plan.OuterRect.Right - 1) &&
-                        existingList != null && existingList.Any(o => o.IsInInnerRect(c, r));
-                    if (!onFlushNeighborInner)
-                        plan.BorderConflictIcons.Add(ic);
-                }
+                // Only icons inside the required top title-bar / bottom-rim footprint conflict;
+                // icons in the adaptive left/right side columns stay peacefully untouched as the rim adapts to compact!
+                if (planFootprint.IsInRequiredFootprint(c, r))
+                    plan.BorderConflictIcons.Add(ic);
             }
 
             if (existingList != null)
@@ -4006,6 +4224,12 @@ namespace DeskFences
 
             if (showUi)
             {
+                if (_knownIconCells.Count == 0 && icons != null && icons.Count > 0)
+                {
+                    foreach (var ic in icons)
+                        if (!string.IsNullOrEmpty(ic.Identity))
+                            _knownIconCells[ic.Identity] = new Point(ic.GridCol(m), ic.GridRow(m));
+                }
                 var form = new FenceChromeForm(this, fc);
                 _forms[fc.Id] = form;
                 if (_fencesHiddenByUser)
@@ -4017,6 +4241,7 @@ namespace DeskFences
                 form.Show();
                 form.SyncBoundsFromGrid(m);
                 form.SendToDesktopBottom();
+                SyncAllFenceAdaptiveBounds(m, true, fc.Id);
                 form.BeginInlineRename();
             }
             return fc;
@@ -4124,11 +4349,14 @@ namespace DeskFences
                     SyncDesktopVisibility();
                     UpdateTrayStates();
                 }
+                foreach (var kv in shiftedFinalCells)
+                    _knownIconCells[kv.Key] = kv.Value;
                 form.Show();
                 form.SyncBoundsFromGrid(m);
                 form.SendToDesktopBottom();
+                SyncAllFenceAdaptiveBounds(m, true, fc.Id);
 
-                // Only run enforcement if unselected icons sit on the 1-cell border ring (smoothly nudged aside);
+                // Only run enforcement if unselected icons sit on the top title-bar / bottom-rim footprint;
                 // when zero conflicts exist, NOT A SINGLE ICON on the desktop is touched!
                 if (plan.BorderConflictIcons.Count > 0 || plan.ShiftCol != 0 || plan.ShiftRow != 0)
                     _desktopDirty = true;
@@ -4301,6 +4529,8 @@ namespace DeskFences
                 form.Close();
                 form.Dispose();
             }
+            if (_lastGridMetrics.CellWidth > 0)
+                SyncAllFenceAdaptiveBounds(_lastGridMetrics, true, null);
             _desktopDirty = true;
             ClearPostSwitchGuard();
             if (_lastGridMetrics.CellWidth > 0)
@@ -4648,9 +4878,24 @@ namespace DeskFences
                         }
 
                         Rectangle outer = wrapPlan.OuterRect;
+                        var wrappedCellSet = new HashSet<long>();
+                        foreach (var wic in wrapPlan.WrappedIcons)
+                            wrappedCellSet.Add((((long)wic.GridCol(_metrics)) << 32) | (uint)wic.GridRow(_metrics));
+                        var previewOtherCells = new List<Point>(_occupiedIconCells.Count);
+                        foreach (long k in _occupiedIconCells)
+                        {
+                            if (wrappedCellSet.Contains(k)) continue;
+                            previewOtherCells.Add(new Point((int)(k >> 32), (int)(k & 0xFFFFFFFFL)));
+                        }
+                        bool previewCompactLeft, previewCompactRight;
+                        FenceManager.GetAdaptiveHorizontalCompact(
+                            _existingFences, null, outer.X, outer.Y, outer.Width, outer.Height,
+                            allAreas, _metrics, previewOtherCells,
+                            out previewCompactLeft, out previewCompactRight);
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work, out hh);
+                            outer.X, outer.Y, outer.Width, outer.Height, _metrics, localDpi, work, out hh,
+                            previewCompactLeft, previewCompactRight);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);
@@ -4707,9 +4952,18 @@ namespace DeskFences
                             ? Color.FromArgb(225, 70, 50)
                             : (exactFit ? accent : Color.FromArgb(230, 145, 35));
 
+                        var blankOtherCells = new List<Point>(_occupiedIconCells.Count);
+                        foreach (long k in _occupiedIconCells)
+                            blankOtherCells.Add(new Point((int)(k >> 32), (int)(k & 0xFFFFFFFFL)));
+                        bool blankCompactLeft, blankCompactRight;
+                        FenceManager.GetAdaptiveHorizontalCompact(
+                            _existingFences, null, previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height,
+                            allAreas, _metrics, blankOtherCells,
+                            out blankCompactLeft, out blankCompactRight);
                         int hh;
                         Rectangle snappedScreen = FenceChromeForm.ComputeGridBounds(
-                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work, out hh);
+                            previewOuter.X, previewOuter.Y, previewOuter.Width, previewOuter.Height, _metrics, localDpi, work, out hh,
+                            blankCompactLeft, blankCompactRight);
                         Rectangle snappedLocal = new Rectangle(
                             snappedScreen.X - Bounds.X, snappedScreen.Y - Bounds.Y,
                             snappedScreen.Width, snappedScreen.Height);

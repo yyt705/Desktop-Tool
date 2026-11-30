@@ -564,10 +564,11 @@ namespace DeskFences
                 var grid = f.Controller.GetGridMetrics(icons);
                 Check(f.Controller.SnapshotComplete && icons.Count == 2 && grid.SnapToGridEnabled == snap,
                     "Start with both outsiders and the requested grid setting.");
-                var fence = new FenceConfig { OuterCol = icons[0].GridCol(grid), OuterRow = icons[0].GridRow(grid),
-                    OuterCols = 3, OuterRows = 3 };
+                var fence = new FenceConfig { OuterCol = icons[0].GridCol(grid) - 1, OuterRow = icons[0].GridRow(grid),
+                    OuterCols = 4, OuterRows = 3 };
                 f.Config.Fences.Add(fence);
-                Check(icons.All(i => fence.IsInOuterRect(i.GridCol(grid), i.GridRow(grid))), "The dropped fence must overlap both outsiders.");
+                Check(icons.All(i => fence.IsInRequiredFootprint(i.GridCol(grid), i.GridRow(grid))),
+                    "The dropped fence's title bar must overlap both outsiders.");
                 int previous = f.View.SnapChanges;
                 Set(f.Manager, "_isMutatingFence", true);
                 f.Manager.EndFenceMutation(null, true, gridDrop);
@@ -1139,12 +1140,14 @@ namespace DeskFences
                 f.Forms.Add(statCfg.Id, stationary);
                 stationary.Show();
 
-                Rectangle movingStartBounds = moving.Bounds;
-                Rectangle statStartBounds = stationary.Bounds;
+                Rectangle movingSpaciousBounds = moving.Bounds;
+                Rectangle statSpaciousBounds = stationary.Bounds;
                 Point statIcon2Start = f.View.Items[2].Position;
                 Point statIcon3Start = f.View.Items[3].Position;
                 Point outsiderStart = f.View.Items[4].Position;
                 int seamX = grid.OriginX + 8 * Cell; // exact grid boundary between moving inner col 7 and stationary inner col 8
+                Check(statSpaciousBounds.Left < seamX && statSpaciousBounds.Right > grid.OriginX + 11 * Cell,
+                    "With empty side columns, stationary must start spacious on both sides. Got " + statSpaciousBounds);
 
                 Action pressMoving = delegate
                 {
@@ -1153,8 +1156,8 @@ namespace DeskFences
                         new[] { new Rectangle(0, 0, 20, 10) });
                 };
 
-                // 1. Drag moving +4 cols -> OuterCol=5 (inner cols 6..7), 0 empty columns left of stationary (inner 8..10)!
-                //    NEITHER fence may squish or change width when docking side-by-side!
+                // 1. Fence drag: dock moving +4 cols -> OuterCol=5 (inner cols 6..7), 0 empty cols left of stationary (8..10):
+                //    touching edges adapt to COMPACT at exact seamX while empty outer sides stay SPACIOUS!
                 pressMoving();
                 moving.MovePointer(4 * Cell, 0);
                 Check(moving.Config.OuterCol == 5,
@@ -1169,13 +1172,14 @@ namespace DeskFences
                     "Returning to flush col 5 must clear overlap warning.");
                 moving.Release();
                 moving.SettleInteraction(true, true);
+                stationary.SettleInteraction(true, false);
 
                 Check(moving.Config.OuterCol == 5 && stationary.Config.OuterCol == 7,
                     "Dropping flush must keep moving at OuterCol=5 and stationary at OuterCol=7.");
                 Check(moving.Bounds.Right == seamX && stationary.Bounds.Left == seamX &&
                       !moving.Bounds.IntersectsWith(stationary.Bounds) &&
-                      moving.Bounds.Width == movingStartBounds.Width && stationary.Bounds == statStartBounds,
-                    string.Format("Flush fences must meet cleanly at exact seamX ({0}) with ZERO squishing or width change. Got M={1} S={2}",
+                      moving.Bounds.Left < grid.OriginX + 6 * Cell && stationary.Bounds.Right == statSpaciousBounds.Right,
+                    string.Format("Flush fences must adapt touching edges to exact seamX ({0}) while empty outer sides remain spacious. Got M={1} S={2}",
                         seamX, moving.Bounds, stationary.Bounds));
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Dropping flush beside stationary must NOT expel or move ANY of stationary's member icons!");
@@ -1186,32 +1190,93 @@ namespace DeskFences
                       afterDock.Single(i => i.Identity == icons[1].Identity).GridCol(grid) == 7,
                     "Moving fence members must land cleanly in flush inner cols 6 and 7.");
 
-                // 2. Drag moving away (-2 cols to OuterCol=3):
-                //    stationary's bounds stay 100% invariant both mid-drag and after drop (never morphs/overlaps OldSlotMaskForm)!
+                // 2. Fence drag away (-1 col to OuterCol=4, inner 5..6 -> exact 1 empty middle column: col 7!):
+                //    mid-drag stationary stays compact while OldSlotMaskForm covers col 7; on drop BOTH return to SPACIOUS!
                 pressMoving();
-                moving.MovePointer(-2 * Cell, 0);
-                Check(moving.OldSlotMask != null && moving.OldSlotMask.IsMaskVisible &&
-                      !moving.OldSlotMask.MaskBounds.IntersectsWith(stationary.Bounds),
+                moving.MovePointer(-1 * Cell, 0);
+                Check(moving.HasActiveOldSlotMask && !moving.OldSlotMask.MaskBounds.IntersectsWith(stationary.Bounds),
                     "Dragging away from flush seam must keep OldSlotMaskForm strictly disjoint from stationary fence.");
-                Check(stationary.Bounds == statStartBounds,
-                    "Stationary fence bounds must stay 100% invariant during neighbor drag! Got " + stationary.Bounds);
+                stationary.SettleInteraction(true, false);
+                Check(stationary.Bounds.Left == seamX,
+                    "Stationary fence must stay compact while formerly flush neighbor's OldSlotMaskForm is still active! Got " + stationary.Bounds);
                 moving.Release();
                 moving.SettleInteraction(true, true);
-                Check(moving.Config.OuterCol == 3 && moving.Bounds.Width == movingStartBounds.Width && stationary.Bounds == statStartBounds,
-                    "After flush neighbor drops away, both fences must keep exact consistent widths. Got M=" +
+                stationary.SettleInteraction(true, false);
+                Check(moving.Config.OuterCol == 4 && stationary.Bounds == statSpaciousBounds &&
+                      moving.Bounds.Width == movingSpaciousBounds.Width,
+                    "Once middle col 7 is empty again, BOTH fences must adapt back to spacious! Got M=" +
                     moving.Bounds + " S=" + stationary.Bounds);
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Neighbor departure must never move stationary's member icons.");
 
-                // 3. Dock moving back flush (OuterCol=5), then manually drag icons[1] (at col 7 in moving)
+                // 3. Icon drag INTO & OUT OF empty middle col 7 between moving (inner 5..6) and stationary (inner 8..10):
+                //    dropping loose outsider icons[4] at (7,1) MUST NOT expel it, and BOTH fences MUST adapt facing edges to COMPACT!
+                Action runEnforce = delegate
+                {
+                    try
+                    {
+                        typeof(FenceManager).GetMethod("EnforceAllRules", Instance)
+                            .Invoke(f.Manager, new object[] { true, false, false });
+                    }
+                    finally
+                    {
+                        string cfgFile = AppConfig.GetConfigPath();
+                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile))
+                            File.Delete(cfgFile);
+                    }
+                    moving.SettleInteraction(true, false);
+                    stationary.SettleInteraction(true, false);
+                };
+
+                var preIconDrag = f.Controller.GetAllIcons();
+                var looseIc = preIconDrag.Single(i => i.Identity == icons[4].Identity);
+                var iconGesture = new DesktopDragGesture();
+                Set(f.Manager, "_desktopDrag", iconGesture);
+                Point loosePress = new Point(looseIc.IconBounds.Left + 8, looseIc.IconBounds.Top + 8);
+                // Center of middle col 7 (outside both fences' visual bodies)
+                Point middleColCenter = new Point(grid.OriginX + 7 * Cell + Cell / 2, grid.OriginY + 1 * Cell + Cell / 2);
+                iconGesture.Begin(loosePress, preIconDrag);
+                iconGesture.Release(middleColCenter, true, new Size(4, 4), 100);
+                f.View.SetSnap(false);
+                f.View.Items[4].Position = new Point(Cell * 7 + 9, Cell * 1 + 10);
+                f.View.Items[4].Selected = true;
+                f.View.SetSnap(true);
+                runEnforce();
+
+                var midIconNow = f.Controller.GetAllIcons().Single(i => i.Identity == icons[4].Identity);
+                Check(midIconNow.GridCol(grid) == 7 && midIconNow.GridRow(grid) == 1,
+                    "Dropping a loose icon into middle col 7 between two fences must NOT expel it! Got (" +
+                    midIconNow.GridCol(grid) + "," + midIconNow.GridRow(grid) + ")");
+                Check(moving.Bounds.Right == grid.OriginX + 7 * Cell && stationary.Bounds.Left == grid.OriginX + 8 * Cell,
+                    string.Format("Loose icon in middle col 7 must adapt BOTH moving.Right ({0}) and stationary.Left ({1}) to compact! Got M={2} S={3}",
+                        grid.OriginX + 7 * Cell, grid.OriginX + 8 * Cell, moving.Bounds, stationary.Bounds));
+
+                // Now drag that loose icon back OUT of middle col 7 -> BOTH fences must immediately adapt back to SPACIOUS!
+                var preIconOut = f.Controller.GetAllIcons();
+                var looseMid = preIconOut.Single(i => i.Identity == icons[4].Identity);
+                var iconOutGesture = new DesktopDragGesture();
+                Set(f.Manager, "_desktopDrag", iconOutGesture);
+                iconOutGesture.Begin(new Point(looseMid.IconBounds.Left + 8, looseMid.IconBounds.Top + 8), preIconOut);
+                iconOutGesture.Release(new Point(outsiderStart.X + 8, outsiderStart.Y + 8), true, new Size(4, 4), 100);
+                f.View.SetSnap(false);
+                f.View.Items[4].Position = outsiderStart;
+                f.View.SetSnap(true);
+                runEnforce();
+
+                Check(moving.Bounds.Width == movingSpaciousBounds.Width && stationary.Bounds == statSpaciousBounds,
+                    "Removing loose icon from middle col 7 must adapt BOTH fences back to spacious! Got M=" +
+                    moving.Bounds + " S=" + stationary.Bounds);
+
+                // 4. Dock moving back flush (OuterCol=5), then manually drag icons[1] (at col 7 in moving)
                 //    across the flush seam onto stationary's visual body at (8,1) where Explorer bounces it
                 //    onto shared border corner (8,0) -> MUST adopt into stationary at free inner cell (9,1)!
                 pressMoving();
-                moving.MovePointer(2 * Cell, 0);
+                moving.MovePointer(1 * Cell, 0);
                 moving.Release();
                 moving.SettleInteraction(true, true);
+                stationary.SettleInteraction(true, false);
                 Check(moving.Config.OuterCol == 5 && moving.Bounds.Right == seamX && stationary.Bounds.Left == seamX,
-                    "Re-docking flush must meet cleanly at exact seamX.");
+                    "Re-docking flush must adapt cleanly at exact seamX.");
 
                 var preCross = f.Controller.GetAllIcons();
                 var draggedIcon = preCross.Single(i => i.Identity == icons[1].Identity);
@@ -1252,6 +1317,48 @@ namespace DeskFences
                     transferred.GridCol(grid) + "," + transferred.GridRow(grid) + ")");
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Cross-seam adoption must leave stationary's existing members completely untouched!");
+
+                // 5. Fence resize next to a loose icon: place loose outsider at (12, 1), resize stationary's right edge
+                //    outward by +1 col (OuterCols 5 -> 6, inner cols 8..11, right side col == 12) -> right edge adapts to COMPACT
+                //    without expelling icons[4]; shrink back (OuterCols 6 -> 5, right side col == 11 empty) -> adapts back to SPACIOUS!
+                Set(f.Manager, "_exiting", false);
+                f.View.SetSnap(false);
+                f.View.Items[4].Position = new Point(Cell * 12 + 9, Cell * 1 + 10);
+                f.View.SetSnap(true);
+                runEnforce();
+                Check(stationary.Bounds.Right > grid.OriginX + 11 * Cell,
+                    "With loose icon at col 12 and stationary ending at col 10 (col 11 empty), right edge must be spacious.");
+
+                var resizeEdgeType = typeof(FenceChromeForm).GetNestedType("ResizeEdge", Instance);
+                object rightEdgeEnum = Enum.Parse(resizeEdgeType, "Right");
+                typeof(FenceChromeForm).GetMethod("StartActualResize", Instance).Invoke(stationary, new[] { rightEdgeEnum });
+                typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance).SetValue(stationary, new[] { new Rectangle(0, 0, 20, 10) });
+                typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance).SetValue(stationary, new Rectangle(0, 0, 20, 10));
+                Point cur = Cursor.Position;
+                typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance).SetValue(stationary, new Point(cur.X - Cell, cur.Y));
+                typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance).Invoke(stationary,
+                    new object[] { new MouseEventArgs(MouseButtons.Left, 0, stationary.Width - 2, stationary.Height / 2, 0) });
+                stationary.SettleInteraction(true, true);
+                Check(stationary.Config.OuterCols == 6 && stationary.Bounds.Right == grid.OriginX + 12 * Cell,
+                    "Resizing right edge next to loose icon at col 12 must adapt right edge to compact! Got cols=" +
+                    stationary.Config.OuterCols + " bounds=" + stationary.Bounds);
+                Check(f.Controller.GetAllIcons().Single(i => i.Identity == icons[4].Identity).GridCol(grid) == 12,
+                    "Resizing next to a loose icon in the adaptive side column must NOT expel it!");
+
+                typeof(FenceChromeForm).GetMethod("StartActualResize", Instance).Invoke(stationary, new[] { rightEdgeEnum });
+                typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance).SetValue(stationary, new[] { new Rectangle(0, 0, 20, 10) });
+                typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance).SetValue(stationary, new Rectangle(0, 0, 20, 10));
+                cur = Cursor.Position;
+                typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance).SetValue(stationary, new Point(cur.X + Cell, cur.Y));
+                typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance).Invoke(stationary,
+                    new object[] { new MouseEventArgs(MouseButtons.Left, 0, stationary.Width - 2, stationary.Height / 2, 0) });
+                stationary.SettleInteraction(true, true);
+                Check(stationary.Config.OuterCols == 5 && stationary.Bounds.Right > grid.OriginX + 11 * Cell,
+                    "Shrinking right edge away from loose icon at col 12 (col 11 empty again) must adapt right edge back to spacious! Got " +
+                    stationary.Bounds);
+                string cfgCleanup = AppConfig.GetConfigPath();
+                if (cfgCleanup.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgCleanup))
+                    File.Delete(cfgCleanup);
             }
         }
 

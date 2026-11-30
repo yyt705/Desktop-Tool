@@ -182,6 +182,27 @@ namespace DeskFences
         }
 
         /// <summary>
+        /// Cells strictly claimed by this fence's inner area, top title bar, and bottom rim (InnerCols x OuterRows).
+        /// Left and right outer side columns are adaptive: spacious when empty, compact when occupied by a
+        /// flush neighbor fence, desktop icon, or monitor edge.
+        /// </summary>
+        public bool IsInRequiredFootprint(int col, int row)
+        {
+            return col >= OuterCol + 1 && col < OuterCol + OuterCols - 1 &&
+                   row >= OuterRow && row < OuterRow + OuterRows;
+        }
+
+        public bool IsInLeftSideColumn(int col, int row)
+        {
+            return col == OuterCol && row >= OuterRow && row < OuterRow + OuterRows;
+        }
+
+        public bool IsInRightSideColumn(int col, int row)
+        {
+            return col == OuterCol + OuterCols - 1 && row >= OuterRow && row < OuterRow + OuterRows;
+        }
+
+        /// <summary>
         /// Grid-level overlap test between two zones.
         /// Horizontally adjacent zones may sit flush side-by-side (0 empty columns between their inner icon columns;
         /// their touching glass border rims tuck cleanly to a crisp 2px hairline channel).

@@ -237,8 +237,9 @@ namespace DeskFences
                     else
                     {
                         presentLoose.Add(ic.Identity);
-                        // Only record loose icons that are outside all fences and inside a valid monitor area
-                        bool insideAnyFence = config.Fences.Any(f => f.IsInOuterRect(col, row));
+                        // Record loose icons that sit outside all fences' required footprints (inner + title/bottom)
+                        // and inside a valid monitor area (including adaptive side columns beside compact fence edges!)
+                        bool insideAnyFence = config.Fences.Any(f => f.IsInRequiredFootprint(col, row));
                         bool insideAnyArea = sorted.Any(a => a.Contains(col, row));
                         if (!insideAnyFence && insideAnyArea)
                         {
@@ -890,7 +891,7 @@ namespace DeskFences
                     desiredCell = new Point(saved.Col, saved.Row);
 
                 bool desiredValid = sortedAreas.Any(a => a.Contains(desiredCell)) &&
-                                    !config.Fences.Any(f => f.IsInOuterRect(desiredCell.X, desiredCell.Y)) &&
+                                    !config.Fences.Any(f => f.IsInRequiredFootprint(desiredCell.X, desiredCell.Y)) &&
                                     !occupied.Contains(CellKey(desiredCell.X, desiredCell.Y));
 
                 Point chosen;

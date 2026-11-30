@@ -104,8 +104,9 @@ namespace DeskFences
                 MakeIcon("b", 8, 3, m, 2),
                 MakeIcon("c", 6, 5, m, 3),
                 MakeIcon("inner", 7, 4, m, 4),    // sits inside [5..8]x[3..5] bounding box
-                MakeIcon("neighbor", 9, 3, m, 5), // sits on 1-cell border ring of [4..9]x[2..6]
+                MakeIcon("neighbor", 9, 3, m, 5), // sits in adaptive right side col of [4..9]x[2..6] (zero conflict!)
                 MakeIcon("edge", 0, 0, m, 6),     // flush against top-left screen edge
+                MakeIcon("topBlock", 6, 2, m, 7), // sits on top title-bar row of [4..9]x[2..6] (must conflict!)
             };
 
             // 1. Wrapping a single interior icon -> exact minimal 3x3 fence, ZERO shift!
@@ -124,10 +125,11 @@ namespace DeskFences
                   multiPlan.OuterRect == new Rectangle(4, 2, 6, 5) &&
                   multiPlan.ShiftCol == 0 && multiPlan.ShiftRow == 0,
                 "Scattered selection must produce exact minimal 6x5 bounding fence without shifting. Got " + multiPlan.OuterRect);
-            // All icons inside [5..8]x[3..5] (solo, a, b, c, inner) wrapped; neighbor at (9,3) flagged as border conflict!
+            // All icons inside [5..8]x[3..5] wrapped; topBlock on title-bar row (6,2) flagged as conflict;
+            // side-column neighbor at (9,3) stays calmly untouched as right border adapts to compact!
             Check(multiPlan.WrappedIcons.Count == 5 &&
-                  multiPlan.BorderConflictIcons.Count == 1 && multiPlan.BorderConflictIcons[0].Identity == "neighbor",
-                "Interior loose icons must be included in wrapped set and adjacent border-ring icon flagged.");
+                  multiPlan.BorderConflictIcons.Count == 1 && multiPlan.BorderConflictIcons[0].Identity == "topBlock",
+                "Interior loose icons must be wrapped, title-bar conflict flagged, and adaptive side-column neighbor left unflagged.");
 
             // 3. Overlap with an existing fence must be detected and rejected!
             var blocker = new FenceConfig { Id = "existing", OuterCol = 4, OuterRow = 2, OuterCols = 4, OuterRows = 4 };

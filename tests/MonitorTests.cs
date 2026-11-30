@@ -60,29 +60,29 @@ namespace DeskFences
                   MonitorGrid.FenceOuterBounds(realGapB, realGapBoth) == Rectangle.FromLTRB(34, 3, 60, 14),
                 "Monitors separated by a 1-col bezel gap must both get full left/right/bottom edge tucking.");
 
-            // ComputeGridBounds must be 100% uniform everywhere (mid-screen, monitor left/right/bottom edges,
-            // and flush side-by-side neighbors) — NEVER wide when standalone and squished only when squeezed!
+            // ComputeGridBounds adapts left/right margins: spacious (sidePad=24 on 75px cell) when the adjacent
+            // column is empty, and compact ([innerLeft, innerRight]) when occupied by a monitor edge, flush neighbor, or icon!
             var realMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 2, OriginY = 6 };
             var realWork = new Rectangle(0, 0, 2560, 1392); // 2560x1440 monitor with 48px taskbar (34 cols: 0..33, 14 rows: 0..13)
             int hhMid, hhBot, hhNoClamp, hhLeft, hhRight, hhCorner;
             Rectangle midBounds = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, realWork, out hhMid);
             Rectangle midNoClamp = FenceChromeForm.ComputeGridBounds(14, 5, 7, 5, realMetrics, 1f, out hhNoClamp);
-            Check(midBounds == midNoClamp && midBounds.Width == 5 * realMetrics.CellWidth,
-                "Mid-screen fence bounds must align strictly to its inner columns with identical width. Got " + midBounds);
+            Check(midBounds == midNoClamp && midBounds.Width == 5 * realMetrics.CellWidth + 48,
+                "Mid-screen fence with empty side columns must stay spacious (+24px each side). Got " + midBounds);
             Rectangle leftBounds = FenceChromeForm.ComputeGridBounds(-1, 5, 7, 5, realMetrics, 1f, realWork, out hhLeft);
-            Check(leftBounds.Left == realMetrics.OriginX && leftBounds.Width == midBounds.Width,
-                "Left-edge fence must keep exact identical width without squishing. Got " + leftBounds);
+            Check(leftBounds.Left == realMetrics.OriginX && leftBounds.Right == realMetrics.OriginX + 5 * realMetrics.CellWidth + 24,
+                "Left-edge fence must compact left edge cleanly at OriginX while keeping open right edge spacious. Got " + leftBounds);
             Rectangle rightBounds = FenceChromeForm.ComputeGridBounds(28, 5, 7, 5, realMetrics, 1f, realWork, out hhRight);
-            Check(rightBounds.Right == realMetrics.OriginX + 34 * realMetrics.CellWidth && rightBounds.Right <= realWork.Right - 2 &&
-                  rightBounds.Width == midBounds.Width,
-                "Right-edge fence must keep exact identical width without squishing. Got " + rightBounds);
+            Check(rightBounds.Right == realMetrics.OriginX + 34 * realMetrics.CellWidth &&
+                  rightBounds.Left == realMetrics.OriginX + 29 * realMetrics.CellWidth - 24,
+                "Right-edge fence must compact right edge cleanly at innerRight while keeping open left edge spacious. Got " + rightBounds);
             Rectangle botBounds = FenceChromeForm.ComputeGridBounds(14, 10, 7, 5, realMetrics, 1f, realWork, out hhBot);
-            Check(botBounds.Bottom == realWork.Bottom - 2 && botBounds.Height == midBounds.Height &&
-                  botBounds.Bottom > realMetrics.OriginY + 14 * realMetrics.CellHeight,
-                "Bottom-row fence must fit above the taskbar with exact identical height (no bottom squishing). Got " + botBounds);
+            Check(botBounds.Bottom == realWork.Bottom - 2 && botBounds.Bottom > realMetrics.OriginY + 14 * realMetrics.CellHeight,
+                "Bottom-row fence must tuck cleanly into the blank margin below row 13 and 2px above the taskbar. Got " + botBounds);
             Rectangle cornerBounds = FenceChromeForm.ComputeGridBounds(-1, 10, 3, 3, realMetrics, 1f, realWork, out hhCorner);
-            Check(cornerBounds.Left == realMetrics.OriginX && cornerBounds.Width == realMetrics.CellWidth && cornerBounds.Bottom <= realWork.Bottom - 2,
-                "A 3x3 corner fence must stay strictly 1 cell wide without bleeding into neighboring columns. Got " + cornerBounds);
+            Check(cornerBounds.Left == realMetrics.OriginX && cornerBounds.Bottom <= realWork.Bottom - 2 &&
+                  cornerBounds.Right == realMetrics.OriginX + realMetrics.CellWidth + 24,
+                "A 3x3 left-edge fence must compact left cleanly without colliding with a 1-col-gap neighbor. Got " + cornerBounds);
 
             // Horizontally flush side-by-side fences (0 empty columns between inner icons) vs vertical 1-row rule!
             bool aLeftOfB;
@@ -106,16 +106,32 @@ namespace DeskFences
                   !FenceManager.ZonesOverlap(1, 0, 7, 4, 1, 3, 7, 4, realMetrics, 1f),
                 "Vertically stacked fences sharing 1 row for the lower title bar must remain allowed.");
 
+            // Adaptive spacious/compact decision across empty col, flush neighbor, loose icon, and monitor edge!
+            var fA = new FenceConfig { Id = "A", OuterCol = 1, OuterRow = 0, OuterCols = 7, OuterRows = 4 }; // inner 2..6, side cols 1 & 7
+            var fB = new FenceConfig { Id = "B", OuterCol = 7, OuterRow = 0, OuterCols = 6, OuterRows = 4 }; // inner 8..11, 1 empty col (col 7)
+            var realAreas = new[] { new Rectangle(0, 0, 34, 14) };
+            bool cL, cR;
+            FenceManager.GetAdaptiveHorizontalCompact(new[] { fA, fB }, fA.Id, fA.OuterCol, fA.OuterRow, fA.OuterCols, fA.OuterRows,
+                realAreas, realMetrics, new Point[0], out cL, out cR);
+            Check(!cL && !cR, "When middle col 7 is empty, fence A must be spacious on both sides.");
+            FenceManager.GetAdaptiveHorizontalCompact(new[] { fA, fB }, fA.Id, fA.OuterCol, fA.OuterRow, fA.OuterCols, fA.OuterRows,
+                realAreas, realMetrics, new[] { new Point(7, 1) }, out cL, out cR);
+            Check(!cL && cR, "When a loose desktop icon sits in middle col 7, fence A's right edge must adapt to compact.");
+            FenceManager.GetAdaptiveHorizontalCompact(new[] { fA, fB }, fB.Id, fB.OuterCol, fB.OuterRow, fB.OuterCols, fB.OuterRows,
+                realAreas, realMetrics, new[] { new Point(7, 1) }, out cL, out cR);
+            Check(cL && !cR, "When a loose desktop icon sits in middle col 7, fence B's left edge must also adapt to compact.");
+
             int seamX = realMetrics.OriginX + 7 * realMetrics.CellWidth;
             int hhFlushA, hhFlushB, hhSandwiched;
-            Rectangle flushA = FenceChromeForm.ComputeGridBounds(1, 0, 7, 4, realMetrics, 1f, realWork, out hhFlushA);
-            Rectangle flushB = FenceChromeForm.ComputeGridBounds(6, 0, 6, 4, realMetrics, 1f, realWork, out hhFlushB);
+            Rectangle flushA = FenceChromeForm.ComputeGridBounds(1, 0, 7, 4, realMetrics, 1f, realWork, out hhFlushA, false, true);
+            Rectangle flushB = FenceChromeForm.ComputeGridBounds(6, 0, 6, 4, realMetrics, 1f, realWork, out hhFlushB, true, false);
             Check(flushA.Right == seamX && flushB.Left == seamX && !flushA.IntersectsWith(flushB) &&
-                  flushA.Width == 5 * realMetrics.CellWidth && flushB.Width == 4 * realMetrics.CellWidth,
-                "Flush side-by-side frames must meet cleanly at exact seamX with zero overlap and unchanged widths. Got A=" + flushA + " B=" + flushB);
-            Rectangle sandwiched = FenceChromeForm.ComputeGridBounds(6, 0, 3, 3, realMetrics, 1f, realWork, out hhSandwiched);
+                  flushA.Left == realMetrics.OriginX + 2 * realMetrics.CellWidth - 24 &&
+                  flushB.Right == realMetrics.OriginX + 11 * realMetrics.CellWidth + 24,
+                "Flush side-by-side frames must compact at seamX (zero overlap) while keeping empty outer sides spacious. Got A=" + flushA + " B=" + flushB);
+            Rectangle sandwiched = FenceChromeForm.ComputeGridBounds(6, 0, 3, 3, realMetrics, 1f, realWork, out hhSandwiched, true, true);
             Check(sandwiched.Left == seamX && sandwiched.Right == seamX + realMetrics.CellWidth,
-                "A 3x3 fence must always span exactly [seamL, seamR] whether alone or sandwiched. Got " + sandwiched);
+                "A 3x3 fence compacted on both sides must stay strictly within [seamL, seamR]. Got " + sandwiched);
 
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(null, null, -6, -2, 3, 3, 4, 2, areas, metrics, 1f, out found);
