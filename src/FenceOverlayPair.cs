@@ -3510,34 +3510,31 @@ namespace DeskFences
             }
             menu.Items.Add(new ToolStripSeparator());
 
-            var themeSub = Win11MenuRenderer.CreateMenuItem("液态玻璃风格", "\uE790", DpiScale);
+            string activeThemeId = _manager.GetGlobalThemeId();
+            var themeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE790", DpiScale);
             Win11MenuRenderer.StyleSubMenu(themeSub, menuLight, theme.AccentColor, DpiScale);
             foreach (var preset in FenceTheme.PresetList)
             {
                 string tid = preset.Key;
                 var mi = Win11MenuRenderer.CreateMenuItem(preset.Value, null, DpiScale, (s, e) =>
                 {
-                    Config.ThemeId = tid;
-                    _manager.SaveConfig();
-                    RefreshVisuals();
+                    _manager.ApplyThemeToAll(tid);
                 });
-                mi.Checked = string.Equals(Config.ThemeId, tid, StringComparison.OrdinalIgnoreCase);
+                mi.Checked = string.Equals(activeThemeId, tid, StringComparison.OrdinalIgnoreCase);
                 themeSub.DropDownItems.Add(mi);
             }
             menu.Items.Add(themeSub);
 
-            var accentSub = Win11MenuRenderer.CreateMenuItem("主题强调色", "\uE790", DpiScale);
+            var accentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", DpiScale);
             Win11MenuRenderer.StyleSubMenu(accentSub, menuLight, theme.AccentColor, DpiScale);
-            string curAccentNorm = FenceTheme.NormalizeAccentSetting(Config.AccentColorHex);
+            string curAccentNorm = _manager.GetGlobalAccentSetting();
             foreach (var preset in FenceTheme.AccentPresetList)
             {
                 string val = preset.Value;
                 Color swatch = preset.Swatch.IsEmpty ? NativeMethods.GetSystemAccentColor() : preset.Swatch;
                 var mi = Win11MenuRenderer.CreateMenuItem(preset.Name, null, DpiScale, (s, e) =>
                 {
-                    Config.AccentColorHex = val;
-                    _manager.SaveConfig();
-                    RefreshVisuals();
+                    _manager.ApplyAccentColorToAll(val);
                 });
                 mi.Tag = swatch;
                 mi.Checked = string.Equals(curAccentNorm, val, StringComparison.OrdinalIgnoreCase);
@@ -3545,11 +3542,10 @@ namespace DeskFences
             }
             accentSub.DropDownItems.Add(new ToolStripSeparator());
             accentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", DpiScale, (s, e) => PickCustomAccentColor()));
-            accentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("将当前颜色应用到全部卡片", "\uE8FB", DpiScale, (s, e) => _manager.ApplyAccentColorToAll(Config.AccentColorHex)));
             menu.Items.Add(accentSub);
 
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
-                string.Format("调节透明度 ({0}%)…", Config.EffectiveOpacityPercent),
+                string.Format("调节全局透明度 ({0}%)…", _manager.GetGlobalOpacityPercent(Config)),
                 "\uE706",
                 DpiScale,
                 (s, e) => OpenOpacitySliderPopup()));
@@ -3583,23 +3579,7 @@ namespace DeskFences
 
         public void PickCustomAccentColor()
         {
-            ClearDragPreWarm();
-            FenceTheme curTheme = FenceTheme.Resolve(Config);
-            using (var dlg = new ColorDialog
-            {
-                Color = curTheme.AccentColor,
-                FullOpen = true,
-                AnyColor = true
-            })
-            {
-                if (dlg.ShowDialog() == DialogResult.OK)
-                {
-                    Config.AccentColorHex = FenceTheme.ColorToHex(dlg.Color);
-                    _manager.SaveConfig();
-                    RefreshVisuals();
-                }
-            }
-            SendToDesktopBottom();
+            _manager.PickGlobalCustomAccentColor();
         }
 
         public void OpenOpacitySliderPopup()
@@ -3626,21 +3606,18 @@ namespace DeskFences
 
             var popup = new OpacitySliderPopupForm(
                 new Rectangle(px, py, popW, popH),
-                Config.EffectiveOpacityPercent,
+                _manager.GetGlobalOpacityPercent(Config),
                 theme,
                 DpiScale,
                 pct =>
                 {
-                    Config.SetOpacityPercent(pct);
-                    RefreshVisuals();
+                    _manager.ApplyOpacityPercentToAll(pct, false);
                 },
-                pct =>
-                {
-                    _manager.ApplyOpacityPercentToAll(pct);
-                },
+                null,
                 () =>
                 {
                     _manager.SaveConfig();
+                    _manager.RefreshTrayVisualsIfReady();
                     DetachInlinePopup(null);
                     SendToDesktopBottom();
                 });
@@ -4213,7 +4190,7 @@ namespace DeskFences
             using (StringFormat sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 using (Brush tb = new SolidBrush(_fgColor))
-                    g.DrawString("卡片透明度", _fTitle, tb, new Rectangle(pad, _numBoxFrame.Y, _numBoxFrame.Left - pad - 6, _numBoxFrame.Height), sfL);
+                    g.DrawString("全局透明度", _fTitle, tb, new Rectangle(pad, _numBoxFrame.Y, _numBoxFrame.Left - pad - 6, _numBoxFrame.Height), sfL);
 
                 // Rounded input pill around numeric TextBox
                 Color boxBg = _light ? Color.White : Color.FromArgb(42, 48, 62);
@@ -4274,7 +4251,7 @@ namespace DeskFences
                         g.DrawString(_presetValues[i] + "%", _fSmall, tf, _presetRects[i], sfC);
                 }
 
-                // Apply to all button
+                // Confirm / Apply-all button
                 Color allFill = _hoverApplyAll
                     ? Color.FromArgb(245, _accentColor)
                     : Color.FromArgb(215, _accentColor);
@@ -4282,7 +4259,7 @@ namespace DeskFences
                 using (Brush ab = new SolidBrush(allFill))
                     g.FillPath(ab, ap);
                 using (Brush af = new SolidBrush(Color.White))
-                    g.DrawString("应用全部", _fSmall, af, _applyAllRect, sfC);
+                    g.DrawString(_onApplyAll != null ? "应用全部" : "完成", _fSmall, af, _applyAllRect, sfC);
             }
         }
 

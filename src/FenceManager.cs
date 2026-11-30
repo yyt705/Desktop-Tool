@@ -2218,24 +2218,176 @@ namespace DeskFences
             return _controller.HasCurrentHandles() ? _controller.DesktopOwner : IntPtr.Zero;
         }
 
+        public string GetGlobalThemeId()
+        {
+            if (Config != null)
+            {
+                if (!string.IsNullOrEmpty(Config.GlobalThemeId) && Config.GlobalThemeId.StartsWith("liquid_"))
+                    return Config.GlobalThemeId;
+                if (Config.Fences != null && Config.Fences.Count > 0 &&
+                    !string.IsNullOrEmpty(Config.Fences[0].ThemeId) && Config.Fences[0].ThemeId.StartsWith("liquid_"))
+                    return Config.Fences[0].ThemeId;
+            }
+            return "liquid_clear";
+        }
+
+        public string GetGlobalAccentSetting()
+        {
+            if (Config != null)
+            {
+                if (Config.GlobalAccentColorHex != null)
+                    return FenceTheme.NormalizeAccentSetting(Config.GlobalAccentColorHex);
+                if (Config.Fences != null)
+                {
+                    foreach (var fc in Config.Fences)
+                    {
+                        string norm = FenceTheme.NormalizeAccentSetting(fc.AccentColorHex);
+                        if (!string.IsNullOrEmpty(norm)) return norm;
+                    }
+                }
+            }
+            return "";
+        }
+
+        public Color GetGlobalAccentColor()
+        {
+            return FenceTheme.ResolveAccentColor(GetGlobalThemeId(), GetGlobalAccentSetting());
+        }
+
+        public int GetGlobalOpacityPercent(FenceConfig referenceCard = null)
+        {
+            if (Config != null && Config.GlobalOpacityPercent.HasValue)
+                return Math.Max(0, Math.Min(100, Config.GlobalOpacityPercent.Value));
+            if (referenceCard != null)
+                return referenceCard.EffectiveOpacityPercent;
+            if (Config != null && Config.Fences != null && Config.Fences.Count > 0)
+                return Config.Fences[0].EffectiveOpacityPercent;
+            return 30;
+        }
+
+        internal void ApplyGlobalAppearanceToNewCard(FenceConfig fc)
+        {
+            if (fc == null) return;
+            fc.ThemeId = GetGlobalThemeId();
+            fc.AccentColorHex = GetGlobalAccentSetting();
+            if (Config != null && Config.GlobalOpacityPercent.HasValue)
+                fc.SetOpacityPercent(Config.GlobalOpacityPercent.Value);
+        }
+
+        public void ApplyThemeToAll(string themeId)
+        {
+            string norm = (!string.IsNullOrEmpty(themeId) && themeId.StartsWith("liquid_"))
+                ? themeId
+                : "liquid_clear";
+            Config.GlobalThemeId = norm;
+            if (Config.Fences != null)
+            {
+                foreach (var fc in Config.Fences)
+                    fc.ThemeId = norm;
+            }
+            if (!_exiting) SaveConfig();
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                    form.RefreshVisuals();
+            }
+            RefreshTrayVisuals();
+        }
+
         public void ApplyAccentColorToAll(string accentColorHex)
         {
             string norm = FenceTheme.NormalizeAccentSetting(accentColorHex);
-            foreach (var fc in Config.Fences)
-                fc.AccentColorHex = norm;
-            SaveConfig();
-            foreach (var form in _forms.Values)
-                form.RefreshVisuals();
+            Config.GlobalAccentColorHex = norm;
+            if (Config.Fences != null)
+            {
+                foreach (var fc in Config.Fences)
+                    fc.AccentColorHex = norm;
+            }
+            if (!_exiting) SaveConfig();
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                    form.RefreshVisuals();
+            }
+            RefreshTrayVisuals();
         }
 
-        public void ApplyOpacityPercentToAll(int percent)
+        public void ApplyOpacityPercentToAll(int percent, bool save = true)
         {
             int clamped = Math.Max(0, Math.Min(100, percent));
-            foreach (var fc in Config.Fences)
-                fc.SetOpacityPercent(clamped);
-            SaveConfig();
-            foreach (var form in _forms.Values)
-                form.RefreshVisuals();
+            Config.GlobalOpacityPercent = clamped;
+            if (Config.Fences != null)
+            {
+                foreach (var fc in Config.Fences)
+                    fc.SetOpacityPercent(clamped);
+            }
+            if (save && !_exiting) SaveConfig();
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                    form.RefreshVisuals();
+            }
+            if (save) RefreshTrayVisuals();
+        }
+
+        public void PickGlobalCustomAccentColor()
+        {
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                    form.ClearDragPreWarm();
+            }
+            using (var dlg = new ColorDialog
+            {
+                Color = GetGlobalAccentColor(),
+                FullOpen = true,
+                AnyColor = true
+            })
+            {
+                if (dlg.ShowDialog() == DialogResult.OK)
+                    ApplyAccentColorToAll(FenceTheme.ColorToHex(dlg.Color));
+            }
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                    form.SendToDesktopBottom();
+            }
+        }
+
+        public void OpenTrayOpacitySliderPopup()
+        {
+            Point cursor = Cursor.Position;
+            float dpi = NativeMethods.GetDpiScaleForPoint(cursor);
+            FenceTheme theme = FenceTheme.Resolve(GetGlobalThemeId(), GetGlobalAccentSetting());
+            int popW = (int)Math.Round(256 * dpi);
+            int popH = (int)Math.Round(134 * dpi);
+            int px = cursor.X - popW + (int)Math.Round(16 * dpi);
+            int py = cursor.Y - popH - (int)Math.Round(12 * dpi);
+            try
+            {
+                Rectangle work = Screen.FromPoint(cursor).WorkingArea;
+                if (work.Width > 0 && work.Height > 0)
+                {
+                    px = Math.Max(work.Left + 8, Math.Min(work.Right - popW - 8, px));
+                    py = Math.Max(work.Top + 8, Math.Min(work.Bottom - popH - 8, py));
+                }
+            }
+            catch { }
+
+            var popup = new OpacitySliderPopupForm(
+                new Rectangle(px, py, popW, popH),
+                GetGlobalOpacityPercent(),
+                theme,
+                dpi,
+                pct => ApplyOpacityPercentToAll(pct, false),
+                null,
+                () =>
+                {
+                    if (!_exiting) SaveConfig();
+                    RefreshTrayVisuals();
+                });
+            popup.Show();
+            popup.Activate();
         }
 
         public DesktopGridMetrics GetGridMetrics()
@@ -2256,6 +2408,41 @@ namespace DeskFences
                 widgetSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem(winfo.MenuLabel, winfo.FluentGlyph, dpiScale, (s, e) => CreateWidgetCard(kind)));
             }
             menu.Items.Add(widgetSub);
+            menu.Items.Add(new ToolStripSeparator());
+
+            string curThemeId = GetGlobalThemeId();
+            var trayThemeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE790", dpiScale);
+            Win11MenuRenderer.StyleSubMenu(trayThemeSub, sysLight, accent, dpiScale);
+            foreach (var preset in FenceTheme.PresetList)
+            {
+                string tid = preset.Key;
+                var mi = Win11MenuRenderer.CreateMenuItem(preset.Value, null, dpiScale, (s, e) => ApplyThemeToAll(tid));
+                mi.Checked = string.Equals(curThemeId, tid, StringComparison.OrdinalIgnoreCase);
+                trayThemeSub.DropDownItems.Add(mi);
+            }
+            menu.Items.Add(trayThemeSub);
+
+            string curAccentNorm = GetGlobalAccentSetting();
+            var trayAccentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", dpiScale);
+            Win11MenuRenderer.StyleSubMenu(trayAccentSub, sysLight, accent, dpiScale);
+            foreach (var preset in FenceTheme.AccentPresetList)
+            {
+                string val = preset.Value;
+                Color swatch = preset.Swatch.IsEmpty ? NativeMethods.GetSystemAccentColor() : preset.Swatch;
+                var mi = Win11MenuRenderer.CreateMenuItem(preset.Name, null, dpiScale, (s, e) => ApplyAccentColorToAll(val));
+                mi.Tag = swatch;
+                mi.Checked = string.Equals(curAccentNorm, val, StringComparison.OrdinalIgnoreCase);
+                trayAccentSub.DropDownItems.Add(mi);
+            }
+            trayAccentSub.DropDownItems.Add(new ToolStripSeparator());
+            trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", dpiScale, (s, e) => PickGlobalCustomAccentColor()));
+            menu.Items.Add(trayAccentSub);
+
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
+                string.Format("调节全局透明度 ({0}%)…", GetGlobalOpacityPercent()),
+                "\uE706",
+                dpiScale,
+                (s, e) => OpenTrayOpacitySliderPopup()));
             menu.Items.Add(new ToolStripSeparator());
 
             _miProfileInfo = Win11MenuRenderer.CreateMenuItem("屏幕方案：检测中...", "\uE7F4", dpiScale);
@@ -2305,10 +2492,10 @@ namespace DeskFences
         {
             float dpiScale = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
             bool sysLight = NativeMethods.IsSystemLightTheme();
-            Color accent = FenceTheme.DefaultAccentColor;
+            Color accent = GetGlobalAccentColor();
 
             _trayMenu = BuildTrayContextMenu(dpiScale, sysLight, accent);
-            _trayAppIcon = CreateAppIcon();
+            _trayAppIcon = CreateAppIcon(accent);
 
             string trayText = string.Format("DeskFences v{0} - 轻量液态玻璃桌面分区", GetAppVersion());
             if (trayText.Length > 63) trayText = trayText.Substring(0, 63);
@@ -2323,17 +2510,22 @@ namespace DeskFences
             return icon;
         }
 
+        internal void RefreshTrayVisualsIfReady()
+        {
+            RefreshTrayVisuals();
+        }
+
         private void RefreshTrayVisuals()
         {
             if (_trayIcon == null) return;
             float dpiScale = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
             bool sysLight = NativeMethods.IsSystemLightTheme();
-            Color accent = FenceTheme.DefaultAccentColor;
+            Color accent = GetGlobalAccentColor();
 
             var oldMenu = _trayMenu;
             var oldIcon = _trayAppIcon;
             _trayMenu = BuildTrayContextMenu(dpiScale, sysLight, accent);
-            _trayAppIcon = CreateAppIcon();
+            _trayAppIcon = CreateAppIcon(accent);
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Icon = _trayAppIcon;
             UpdateTrayStates();
@@ -2349,19 +2541,19 @@ namespace DeskFences
                 form.SetDesktopVisibility(visible);
         }
 
-        private static Icon CreateAppIcon()
+        private static Icon CreateAppIcon(Color accentColor)
         {
+            Color acc = accentColor.IsEmpty ? FenceTheme.DefaultAccentColor : accentColor;
             using (Bitmap bmp = new Bitmap(32, 32))
             using (Graphics g = Graphics.FromImage(bmp))
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 using (Brush bg = new SolidBrush(Color.FromArgb(242, 247, 253)))
                     g.FillEllipse(bg, 1, 1, 30, 30);
-                using (Pen border = new Pen(FenceTheme.DefaultAccentColor, 2f))
+                using (Pen border = new Pen(acc, 2f))
                     g.DrawEllipse(border, 2, 2, 28, 28);
 
                 // Minimalist 2x2 rounded bento-grid zone icon
-                Color acc = FenceTheme.DefaultAccentColor;
                 using (Brush b1 = new SolidBrush(acc))
                 using (Brush b2 = new SolidBrush(Color.FromArgb(145, acc)))
                 {
@@ -2424,10 +2616,10 @@ namespace DeskFences
                 OuterRow = fitted.Y,
                 OuterCols = fitted.Width,
                 OuterRows = fitted.Height,
-                ThemeId = "liquid_clear",
                 BackdropOpacity = 1.0,
                 HeaderOpacity = 1.0
             };
+            ApplyGlobalAppearanceToNewCard(fc);
             Config.Fences.Add(fc);
             ClearPostSwitchGuard();
             DisplayProfileManager.CaptureCurrentProfile(Config, MonitorGrid.GetAreas(m), null, m, true);
@@ -5126,10 +5318,10 @@ namespace DeskFences
                 OuterRow = fitted.Y,
                 OuterCols = fitted.Width,
                 OuterRows = fitted.Height,
-                ThemeId = "liquid_clear",
                 BackdropOpacity = 1.0,
                 HeaderOpacity = 1.0
             };
+            ApplyGlobalAppearanceToNewCard(fc);
             Config.Fences.Add(fc);
             ClearPostSwitchGuard();
             DisplayProfileManager.CaptureCurrentProfile(Config, MonitorGrid.GetAreas(m), icons, m, true);
@@ -5223,11 +5415,11 @@ namespace DeskFences
                 OuterRow = fitted.Y,
                 OuterCols = fitted.Width,
                 OuterRows = fitted.Height,
-                ThemeId = "liquid_clear",
                 BackdropOpacity = 1.0,
                 HeaderOpacity = 1.0,
                 WidgetData = WidgetCardData.CreateStarterData(normKind)
             };
+            ApplyGlobalAppearanceToNewCard(fc);
             Config.Fences.Add(fc);
             ClearPostSwitchGuard();
             DisplayProfileManager.CaptureCurrentProfile(Config, MonitorGrid.GetAreas(m), icons, m, true);
@@ -5291,10 +5483,10 @@ namespace DeskFences
                 OuterRow = plan.OuterRect.Y,
                 OuterCols = plan.OuterRect.Width,
                 OuterRows = plan.OuterRect.Height,
-                ThemeId = "liquid_clear",
                 BackdropOpacity = 1.0,
                 HeaderOpacity = 1.0
             };
+            ApplyGlobalAppearanceToNewCard(fc);
 
             foreach (var ic in plan.WrappedIcons)
             {
@@ -5482,7 +5674,7 @@ namespace DeskFences
             _isDrawingRegion = true;
             try
             {
-                using (var picker = new RegionDrawOverlayForm(previewMetrics, Config.Fences, previewLoose, previewOccupied))
+                using (var picker = new RegionDrawOverlayForm(previewMetrics, Config.Fences, previewLoose, previewOccupied, GetGlobalAccentColor()))
                 {
                     if (picker.ShowDialog() != DialogResult.OK) return;
                     selection = picker.SelectedRect;
@@ -5716,6 +5908,7 @@ namespace DeskFences
         private readonly List<DesktopIconInfo> _looseIcons;
         private readonly HashSet<long> _occupiedIconCells;
         private readonly Rectangle _tipMonitorBounds;
+        private readonly Color _accentColor;
         private bool _dragging;
         private Point _startPt;
         private Point _curPt;
@@ -5725,13 +5918,17 @@ namespace DeskFences
             DesktopGridMetrics metrics,
             List<FenceConfig> existingFences,
             List<DesktopIconInfo> looseIcons = null,
-            HashSet<long> occupiedIconCells = null)
+            HashSet<long> occupiedIconCells = null,
+            Color? accentColor = null)
         {
             _metrics = metrics;
             _existingFences = existingFences ?? new List<FenceConfig>();
             _looseIcons = looseIcons ?? new List<DesktopIconInfo>();
             _occupiedIconCells = occupiedIconCells ?? new HashSet<long>();
             _tipMonitorBounds = Screen.FromPoint(Cursor.Position).Bounds;
+            _accentColor = (accentColor.HasValue && !accentColor.Value.IsEmpty)
+                ? accentColor.Value
+                : FenceTheme.DefaultAccentColor;
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -5824,7 +6021,7 @@ namespace DeskFences
         {
             base.OnPaint(e);
             float tipDpi = NativeMethods.GetDpiScaleForPoint(new Point(_tipMonitorBounds.Left + _tipMonitorBounds.Width / 2, _tipMonitorBounds.Top + 40));
-            Color accent = FenceTheme.DefaultAccentColor;
+            Color accent = _accentColor;
             using (Font f = new Font("Microsoft YaHei UI", 16f * tipDpi, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Brush b = new SolidBrush(Color.FromArgb(20, 28, 40)))
             {

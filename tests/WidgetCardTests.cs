@@ -551,6 +551,48 @@ namespace DeskFences
             Check(prefLoaded.Fences[0].AccentColorHex == "#7C5CFF" && prefLoaded.Fences[0].EffectiveOpacityPercent == 42,
                 "AccentColorHex and GlassOpacityPercent must persist cleanly across Save/Load.");
 
+            // 2b. Unified global theme, accent color, and opacity apply to ALL fences/cards AND newly created cards!
+            var champagneDef = FenceTheme.Resolve("liquid_champagne", "");
+            Check(champagneDef.AccentColor == FenceTheme.DefaultAccentColor,
+                "Default accent color must stay consistently Alipay Blue across all glass themes including liquid_champagne.");
+
+            var uniCfg = new AppConfig();
+            uniCfg.Fences.Add(new FenceConfig { Id = "u1", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 4, ThemeId = "liquid_clear" });
+            uniCfg.Fences.Add(new FenceConfig { Id = "u2", CardKind = CardKinds.Calendar, OuterCol = 5, OuterRow = 0, OuterCols = 5, OuterRows = 5, ThemeId = "liquid_ice" });
+            var uniMgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(uniMgr, uniCfg);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(uniMgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(uniMgr, true); // avoid touching real config path
+
+            uniMgr.ApplyThemeToAll("liquid_obsidian");
+            uniMgr.ApplyAccentColorToAll("#10B981");
+            uniMgr.ApplyOpacityPercentToAll(55, false);
+            Check(uniCfg.GlobalThemeId == "liquid_obsidian" &&
+                  uniCfg.GlobalAccentColorHex == "#10B981" &&
+                  uniCfg.GlobalOpacityPercent == 55 &&
+                  uniCfg.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
+                "Global ApplyThemeToAll / ApplyAccentColorToAll / ApplyOpacityPercentToAll must unify every icon fence and widget card together!");
+
+            // Newly created icon fences and widget cards must inherit the active global appearance automatically
+            var uniGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 80, CellHeight = 100 };
+            var uniAreas = new[] { new Rectangle(0, 0, 20, 10) };
+            var newIconFence = uniMgr.CreateNewFence(uniGrid, uniAreas, uniAreas[0], new List<DesktopIconInfo>(), 11, 0, 4, 4, false);
+            var newWidget = uniMgr.CreateWidgetCard(CardKinds.Todo, uniGrid, uniAreas, uniAreas[0], new List<DesktopIconInfo>(), 11, 5, 4, 4, false);
+            Check(newIconFence != null && newIconFence.ThemeId == "liquid_obsidian" && newIconFence.AccentColorHex == "#10B981" && newIconFence.EffectiveOpacityPercent == 55,
+                "Newly created icon fence must automatically inherit unified global theme, accent color, and opacity!");
+            Check(newWidget != null && newWidget.ThemeId == "liquid_obsidian" && newWidget.AccentColorHex == "#10B981" && newWidget.EffectiveOpacityPercent == 55,
+                "Newly created widget card must automatically inherit unified global theme, accent color, and opacity!");
+
+            string uniPath = Path.Combine(dir, "global_appearance_persist.json");
+            uniCfg.Save(uniPath);
+            var uniLoaded = AppConfig.Load(uniPath);
+            Check(uniLoaded.GlobalThemeId == "liquid_obsidian" &&
+                  uniLoaded.GlobalAccentColorHex == "#10B981" &&
+                  uniLoaded.GlobalOpacityPercent == 55 &&
+                  uniLoaded.Fences.Count == 4 &&
+                  uniLoaded.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
+                "Unified global appearance settings must persist cleanly across Save/Load for all cards!");
+
             int lastSliderPct = -1;
             using (var slider = new OpacitySliderPopupForm(new Rectangle(120, 120, 256, 134), 30, defTheme, 1f,
                 p => lastSliderPct = p, null, null))

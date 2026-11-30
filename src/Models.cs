@@ -95,8 +95,6 @@ namespace DeskFences
             Color custom;
             if (TryParseHexColor(norm, out custom))
                 return custom;
-            if (string.Equals(themeId, "liquid_champagne", StringComparison.OrdinalIgnoreCase))
-                return Color.FromArgb(245, 185, 72);
             return DefaultAccentColor;
         }
 
@@ -678,12 +676,18 @@ namespace DeskFences
         public bool Locked { get; set; }
         public string ActiveProfileKey { get; set; }
         public Dictionary<string, DisplayProfile> DisplayProfiles { get; set; }
+        public string GlobalThemeId { get; set; }
+        public string GlobalAccentColorHex { get; set; }
+        public int? GlobalOpacityPercent { get; set; }
 
         public AppConfig()
         {
             Fences = new List<FenceConfig>();
             Locked = false;
             DisplayProfiles = new Dictionary<string, DisplayProfile>(StringComparer.OrdinalIgnoreCase);
+            GlobalThemeId = null;
+            GlobalAccentColorHex = null;
+            GlobalOpacityPercent = null;
         }
 
         public static string GetConfigPath()
@@ -738,6 +742,33 @@ namespace DeskFences
                     if (f.GlassOpacityPercent.HasValue)
                         f.GlassOpacityPercent = Math.Max(0, Math.Min(100, f.GlassOpacityPercent.Value));
                     f.HeaderOpacity = 1.0;
+                }
+                bool hasExplicitGlobalTheme = !string.IsNullOrEmpty(cfg.GlobalThemeId) && cfg.GlobalThemeId.StartsWith("liquid_");
+                bool hasExplicitGlobalAccent = cfg.GlobalAccentColorHex != null;
+                bool hasExplicitGlobalOpacity = cfg.GlobalOpacityPercent.HasValue;
+                if (hasExplicitGlobalOpacity)
+                    cfg.GlobalOpacityPercent = Math.Max(0, Math.Min(100, cfg.GlobalOpacityPercent.Value));
+                if (hasExplicitGlobalAccent)
+                    cfg.GlobalAccentColorHex = FenceTheme.NormalizeAccentSetting(cfg.GlobalAccentColorHex);
+                if (!hasExplicitGlobalTheme)
+                    cfg.GlobalThemeId = cfg.Fences.Count > 0 ? cfg.Fences[0].ThemeId : "liquid_clear";
+                if (!hasExplicitGlobalAccent)
+                {
+                    string inferredAccent = "";
+                    foreach (var f in cfg.Fences)
+                    {
+                        if (!string.IsNullOrEmpty(f.AccentColorHex)) { inferredAccent = f.AccentColorHex; break; }
+                    }
+                    cfg.GlobalAccentColorHex = inferredAccent;
+                }
+                if (hasExplicitGlobalTheme || hasExplicitGlobalAccent || hasExplicitGlobalOpacity)
+                {
+                    foreach (var f in cfg.Fences)
+                    {
+                        if (hasExplicitGlobalTheme) f.ThemeId = cfg.GlobalThemeId;
+                        if (hasExplicitGlobalAccent) f.AccentColorHex = cfg.GlobalAccentColorHex;
+                        if (hasExplicitGlobalOpacity) f.SetOpacityPercent(cfg.GlobalOpacityPercent.Value);
+                    }
                 }
                 var normalizedProfiles = new Dictionary<string, DisplayProfile>(StringComparer.OrdinalIgnoreCase);
                 if (cfg.DisplayProfiles != null)
