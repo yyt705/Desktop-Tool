@@ -4397,15 +4397,20 @@ namespace DeskFences
                 return CreateNewFence(m, areas, preferred, icons, explicitCol, explicitRow, explicitCols, explicitRows, showUi);
 
             Size defSize = CardKinds.GetDefaultGridSize(normKind);
-            Size minSize = CardKinds.GetMinGridSize(normKind);
             int idx = Config.Fences.Count;
+            var approxDesired = new Point(
+                explicitCol ?? (preferred.Left + (idx * 2 + 1) % Math.Max(1, preferred.Width - defSize.Width + 1)),
+                explicitRow ?? (preferred.Top + (idx * 2) % Math.Max(1, preferred.Height - defSize.Height + 1)));
+            float dpi = MonitorGrid.GetDpiScaleForCell(approxDesired.X, approxDesired.Y, m);
+            // Worst-case double-flush minimum protection so a newly placed widget stays readable
+            // even if neighboring cards later dock flush on both left and right sides!
+            Size minSize = CardKinds.GetEffectiveMinGridSize(normKind, m, dpi, true, true);
             var size = new Size(
                 Math.Max(minSize.Width, explicitCols ?? defSize.Width),
                 Math.Max(minSize.Height, explicitRows ?? defSize.Height));
             var desired = new Point(
                 explicitCol ?? (preferred.Left + (idx * 2 + 1) % Math.Max(1, preferred.Width - size.Width + 1)),
                 explicitRow ?? (preferred.Top + (idx * 2) % Math.Max(1, preferred.Height - size.Height + 1)));
-            float dpi = MonitorGrid.GetDpiScaleForCell(desired.X, desired.Y, m);
             var occupiedIconCells = BuildOccupiedIconCells(icons, m);
 
             Rectangle fitted = FindIconFreeFencePlacement(

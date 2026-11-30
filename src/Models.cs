@@ -151,16 +151,17 @@ namespace DeskFences
             public string FluentGlyph;
             public Size DefaultGridSize;
             public Size MinGridSize;
+            public Size MinPixelSizeDip; // Minimum readable total card pixel size at 1.0x DPI (even when double-flush!)
         }
 
         public static readonly CardKindInfo[] WidgetCatalog = new[]
         {
-            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 4) },
-            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5), MinGridSize = new Size(4, 3) },
-            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
-            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
-            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
-            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
+            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 4), MinPixelSizeDip = new Size(144, 210) },
+            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(132, 136) },
+            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(128, 136) },
+            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
+            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
+            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
         };
 
         public static string Normalize(string kind)
@@ -208,6 +209,46 @@ namespace DeskFences
             return info != null && info.MinGridSize.Width >= 3 && info.MinGridSize.Height >= 3
                 ? info.MinGridSize
                 : new Size(3, 3);
+        }
+
+        public static Size GetMinPixelSizeDip(string kind)
+        {
+            var info = FindWidgetInfo(kind);
+            return info != null && info.MinPixelSizeDip.Width > 0 && info.MinPixelSizeDip.Height > 0
+                ? info.MinPixelSizeDip
+                : Size.Empty;
+        }
+
+        /// <summary>
+        /// Computes the effective minimum outer grid size for a card taking into account BOTH
+        /// its structural MinGridSize AND its minimum readable logical pixel size under the
+        /// specified horizontal flush state (compactLeft / compactRight). When sandwiched on
+        /// both sides, sidePad disappears (width = InnerCols * CellWidth); if a narrow icon
+        /// grid would push the card below MinPixelSizeDip, this raises min OuterCols/OuterRows.
+        /// </summary>
+        public static Size GetEffectiveMinGridSize(
+            string kind, DesktopGridMetrics metrics, float dpi, bool compactLeft, bool compactRight)
+        {
+            Size minGrid = GetMinGridSize(kind);
+            Size minDip = GetMinPixelSizeDip(kind);
+            if (minDip.IsEmpty || metrics.CellWidth <= 0 || metrics.CellHeight <= 0)
+                return minGrid;
+
+            float d = Math.Max(1f, dpi);
+            int reqW = (int)Math.Ceiling(minDip.Width * d);
+            int reqH = (int)Math.Ceiling(minDip.Height * d);
+            int sidePad = Math.Max(14, (int)Math.Round(metrics.CellWidth * 0.32));
+            int extraW = (compactLeft ? 0 : sidePad) + (compactRight ? 0 : sidePad);
+            int headerH = Math.Min(Math.Max(34, metrics.CellHeight - 16), Math.Max(38, (int)Math.Round(42 * d)));
+            int bottomPad = Math.Max(10, (int)Math.Round(metrics.CellHeight * 0.16));
+            int topGap = Math.Max(8, (int)Math.Round(metrics.CellHeight * 0.18));
+            int extraH = headerH + topGap + bottomPad;
+
+            int needInnerCols = Math.Max(1, (int)Math.Ceiling(Math.Max(1, reqW - extraW) / (double)metrics.CellWidth));
+            int needInnerRows = Math.Max(1, (int)Math.Ceiling(Math.Max(1, reqH - extraH) / (double)metrics.CellHeight));
+            return new Size(
+                Math.Max(minGrid.Width, needInnerCols + 2),
+                Math.Max(minGrid.Height, needInnerRows + 2));
         }
     }
 

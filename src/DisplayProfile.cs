@@ -569,10 +569,13 @@ namespace DeskFences
             }
 
             // Keep original fence size whenever it fits comfortably on dstArea; only shrink/reshape if oversized,
-            // while respecting each card kind's minimum protected grid size whenever the monitor can fit it.
+            // while respecting each card kind's double-flush pixel-aware minimum size whenever the monitor can fit it.
             Rectangle dstFb = MonitorGrid.FenceOuterBounds(dstArea, targetAreas);
-            int minCols = Math.Min(Math.Max(3, dstFb.Width), fc.MinOuterCols);
-            int minRows = Math.Min(Math.Max(3, dstFb.Height), fc.MinOuterRows);
+            Size effMin = fc.IsWidgetCard
+                ? CardKinds.GetEffectiveMinGridSize(fc.CardKind, metrics, dpi, true, true)
+                : new Size(fc.MinOuterCols, fc.MinOuterRows);
+            int minCols = Math.Min(Math.Max(3, dstFb.Width), effMin.Width);
+            int minRows = Math.Min(Math.Max(3, dstFb.Height), effMin.Height);
             int dstCols = Math.Min(srcCols, dstFb.Width);
             int dstRows = Math.Min(srcRows, dstFb.Height);
             dstCols = Math.Max(minCols, Math.Min(dstFb.Width, dstCols));

@@ -2053,49 +2053,75 @@ namespace DeskFences
             // 4. Signature Apple Liquid Glass Directional Specular Rim
             DrawLiquidGlassRim(g, theme, w, h, cr);
 
-            // 5. Minimalist card type header icon (2x2 bento grid for icon fences, tailored vector glyph for widgets)
-            int iconSz = (int)Math.Round(14 * DpiScale);
-            int iconX = w < (int)Math.Round(120 * DpiScale)
-                ? Math.Max(5, (int)Math.Round(7 * DpiScale))
+            // 5. Minimalist card type header icon (adapts smoothly even on double-flush 3x3 ~75px narrow cards)
+            bool ultraCompactHdr = w < (int)Math.Round(110 * DpiScale);
+            bool compactHdr = !ultraCompactHdr && w < (int)Math.Round(136 * DpiScale);
+            int iconSz = ultraCompactHdr
+                ? Math.Max(10, (int)Math.Round(11.5f * DpiScale))
                 : (int)Math.Round(14 * DpiScale);
+            int iconX = ultraCompactHdr
+                ? Math.Max(4, (int)Math.Round(5 * DpiScale))
+                : (compactHdr ? Math.Max(5, (int)Math.Round(7 * DpiScale)) : (int)Math.Round(14 * DpiScale));
             int iconY = (hh - iconSz) / 2;
             if (Config.IsWidgetCard)
                 DesktopWidgetRenderer.DrawCardHeaderIcon(g, Config.CardKind, new Rectangle(iconX, iconY, iconSz, iconSz), theme, DpiScale);
             else
                 DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), theme);
 
-            // 6. Title text (guard narrow 1-col frames so text never overlaps menu dots;
+            // 6. Title text (guard narrow 1-col double-flush frames so text stays legible & never overlaps menu dots;
             // hide static title while inline rename pill is active so old text never peeks behind rounded corners)
-            int textX = iconX + iconSz + (int)Math.Round((w < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
+            int titleGap = ultraCompactHdr
+                ? Math.Max(2, (int)Math.Round(3 * DpiScale))
+                : (int)Math.Round((compactHdr ? 5 : 9) * DpiScale);
+            int textX = iconX + iconSz + titleGap;
             Rectangle menuRect = GetMenuButtonRect();
-            int availTitleW = menuRect.Left - textX - 4;
+            int availTitleW = menuRect.Left - textX - (ultraCompactHdr ? 2 : 4);
             bool hidingForRename = _isHeaderRenaming && _renamePopup != null && !_renamePopup.IsDisposed;
             if (availTitleW >= 8 && !hidingForRename)
             {
                 Rectangle titleRect = new Rectangle(textX, 0, availTitleW, hh);
                 string title = string.IsNullOrEmpty(Config.Title) ? "未命名分区" : Config.Title;
-                using (StringFormat sf = new StringFormat { Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap, LineAlignment = StringAlignment.Center })
+                Font useTitleFont = _titleFont;
+                Font compactTitleFont = null;
+                if (ultraCompactHdr)
                 {
-                    if (theme.TextShadow)
+                    compactTitleFont = new Font("Microsoft YaHei UI", Math.Max(10f, 11.5f * DpiScale), FontStyle.Regular, GraphicsUnit.Pixel);
+                    useTitleFont = compactTitleFont;
+                }
+                try
+                {
+                    using (StringFormat sf = new StringFormat(StringFormat.GenericTypographic)
                     {
-                        using (Brush sb = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
-                            g.DrawString(title, _titleFont, sb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
+                        Trimming = StringTrimming.EllipsisCharacter,
+                        FormatFlags = StringFormatFlags.NoWrap,
+                        LineAlignment = StringAlignment.Center
+                    })
+                    {
+                        if (theme.TextShadow)
+                        {
+                            using (Brush sb = new SolidBrush(Color.FromArgb(145, 0, 0, 0)))
+                                g.DrawString(title, useTitleFont, sb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
+                        }
+                        using (Brush tb = new SolidBrush(theme.TextColor))
+                            g.DrawString(title, useTitleFont, tb, titleRect, sf);
                     }
-                    using (Brush tb = new SolidBrush(theme.TextColor))
-                        g.DrawString(title, _titleFont, tb, titleRect, sf);
+                }
+                finally
+                {
+                    if (compactTitleFont != null) compactTitleFont.Dispose();
                 }
             }
 
             // 7. Rounded pill hover + 3 dots menu button
             if (_hoverMenuBtn)
             {
-                using (GraphicsPath mp = CreateRoundRectPath(menuRect, Math.Max(6, (int)(7 * DpiScale))))
+                using (GraphicsPath mp = CreateRoundRectPath(menuRect, Math.Max(5, (int)((ultraCompactHdr ? 5 : 7) * DpiScale))))
                 using (Brush hb = new SolidBrush(Color.FromArgb(theme.TextShadow ? 48 : 26, theme.TextShadow ? Color.White : Color.Black)))
                     g.FillPath(hb, mp);
             }
 
-            float dotR = Math.Max(1.15f, 1.25f * DpiScale);
-            float dotGap = 4.4f * DpiScale;
+            float dotR = ultraCompactHdr ? Math.Max(1.0f, 1.05f * DpiScale) : Math.Max(1.15f, 1.25f * DpiScale);
+            float dotGap = (ultraCompactHdr ? 3.1f : 4.4f) * DpiScale;
             float cx = menuRect.Left + menuRect.Width / 2f;
             float cy = menuRect.Top + menuRect.Height / 2f;
             using (Brush db = new SolidBrush(Color.FromArgb(_hoverMenuBtn ? 255 : 210, theme.TextColor)))
@@ -2222,10 +2248,15 @@ namespace DeskFences
 
         private Rectangle GetMenuButtonRect()
         {
-            int padR = Width < (int)Math.Round(120 * DpiScale)
-                ? Math.Max(4, (int)Math.Round(5 * DpiScale))
-                : (int)Math.Round(8 * DpiScale);
-            int btnSz = Math.Min((int)Math.Round(28 * DpiScale), Math.Max(18, Width / 3));
+            bool ultraCompact = Width < (int)Math.Round(110 * DpiScale);
+            int padR = ultraCompact
+                ? Math.Max(2, (int)Math.Round(3 * DpiScale))
+                : (Width < (int)Math.Round(136 * DpiScale)
+                    ? Math.Max(4, (int)Math.Round(5 * DpiScale))
+                    : (int)Math.Round(8 * DpiScale));
+            int btnSz = ultraCompact
+                ? Math.Min((int)Math.Round(20 * DpiScale), Math.Max(16, Width / 4))
+                : Math.Min((int)Math.Round(28 * DpiScale), Math.Max(18, Width / 3));
             return new Rectangle(Width - btnSz - padR, (HeaderHeight - btnSz) / 2, btnSz, btnSz);
         }
 
@@ -2504,14 +2535,47 @@ namespace DeskFences
                 bool moveLeft = _resizeEdge == ResizeEdge.Left || _resizeEdge == ResizeEdge.TopLeft || _resizeEdge == ResizeEdge.BottomLeft;
                 bool moveTop = _resizeEdge == ResizeEdge.Top || _resizeEdge == ResizeEdge.TopLeft || _resizeEdge == ResizeEdge.TopRight;
 
-                int minCols = Config.MinOuterCols;
-                int minRows = Config.MinOuterRows;
+                // Compute live minimum grid size taking into account BOTH structural grid floor AND
+                // real pixel width when flush-squeezed on left/right sides by neighboring cards/edges!
+                bool curCompactL = false, curCompactR = false;
+                if (Config.IsWidgetCard && _manager != null)
+                {
+                    _manager.GetAdaptiveHorizontalCompact(
+                        Config.Id, Config.OuterCol, Config.OuterRow, Config.OuterCols, Config.OuterRows,
+                        _resizeMetrics, out curCompactL, out curCompactR);
+                }
+                Size effMin = Config.IsWidgetCard
+                    ? CardKinds.GetEffectiveMinGridSize(Config.CardKind, _resizeMetrics, DpiScale, curCompactL, curCompactR)
+                    : new Size(Config.MinOuterCols, Config.MinOuterRows);
+                int minCols = effMin.Width;
+                int minRows = effMin.Height;
                 var start = new Rectangle(_resizeStartCol, _resizeStartRow, _resizeStartCols, _resizeStartRows);
                 Rectangle candidate = MonitorGrid.Resize(start, _resizeWorkArea, dCol, dRow, moveLeft, moveTop, moveRight, moveBottom, _resizeWorkAreas, minCols, minRows);
                 int candCol = candidate.X;
                 int candRow = candidate.Y;
                 int candCols = candidate.Width;
                 int candRows = candidate.Height;
+
+                // Pixel-exact candidate guard: re-evaluates adaptive flush edges at the CANDIDATE geometry
+                // so shrinking into a double-flush squeeze can NEVER drop a widget below its readable pixel floor.
+                Size minDip = Config.IsWidgetCard ? CardKinds.GetMinPixelSizeDip(Config.CardKind) : Size.Empty;
+                Func<int, int, int, int, bool> meetsWidgetMinBounds = (cCol, cRow, cCols, cRows) =>
+                {
+                    if (!Config.IsWidgetCard || minDip.IsEmpty) return true;
+                    bool cL = false, cR = false;
+                    if (_manager != null)
+                        _manager.GetAdaptiveHorizontalCompact(Config.Id, cCol, cRow, cCols, cRows, _resizeMetrics, out cL, out cR);
+                    Size reqGrid = CardKinds.GetEffectiveMinGridSize(Config.CardKind, _resizeMetrics, DpiScale, cL, cR);
+                    if (cCols < reqGrid.Width && cCols < Config.OuterCols) return false;
+                    if (cRows < reqGrid.Height && cRows < Config.OuterRows) return false;
+                    int dummyHh;
+                    Rectangle pxBounds = ComputeGridBounds(cCol, cRow, cCols, cRows, _resizeMetrics, DpiScale, null, out dummyHh, cL, cR);
+                    int reqPxW = (int)Math.Round(minDip.Width * DpiScale);
+                    int reqPxH = (int)Math.Round(minDip.Height * DpiScale);
+                    if (pxBounds.Width < reqPxW && cCols < Config.OuterCols) return false;
+                    if (pxBounds.Height < reqPxH && cRows < Config.OuterRows) return false;
+                    return true;
+                };
 
                 // Prevent resizing into any other zone, protect member capacity, and enforce widget min size.
                 // Test the combined diagonal candidate FIRST so reshaping wide-short <-> narrow-tall succeeds smoothly.
@@ -2522,6 +2586,7 @@ namespace DeskFences
                 int newRows = Config.OuterRows;
 
                 bool jointValid = candCols >= minCols && candRows >= minRows &&
+                    meetsWidgetMinBounds(candCol, candRow, candCols, candRows) &&
                     (candCols - 2) * (candRows - 2) >= memberCount &&
                     !_manager.WouldOverlapAnyOtherFence(Config.Id, candCol, candRow, candCols, candRows, _resizeMetrics, DpiScale);
                 if (jointValid)
@@ -2541,7 +2606,9 @@ namespace DeskFences
                         while (true)
                         {
                             int tryCol = moveLeft ? (rightEdge - tryCols) : candCol;
-                            bool fitsMembers = tryCols >= minCols && (tryCols - 2) * (newRows - 2) >= memberCount;
+                            bool fitsMembers = tryCols >= minCols &&
+                                meetsWidgetMinBounds(tryCol, newRow, tryCols, newRows) &&
+                                (tryCols - 2) * (newRows - 2) >= memberCount;
                             if (fitsMembers && !_manager.WouldOverlapAnyOtherFence(Config.Id, tryCol, newRow, tryCols, newRows, _resizeMetrics, DpiScale))
                             {
                                 newCol = tryCol;
@@ -2561,7 +2628,9 @@ namespace DeskFences
                         while (true)
                         {
                             int tryRow = moveTop ? (bottomEdge - tryRows) : candRow;
-                            bool fitsMembers = tryRows >= minRows && (newCols - 2) * (tryRows - 2) >= memberCount;
+                            bool fitsMembers = tryRows >= minRows &&
+                                meetsWidgetMinBounds(newCol, tryRow, newCols, tryRows) &&
+                                (newCols - 2) * (tryRows - 2) >= memberCount;
                             if (fitsMembers && !_manager.WouldOverlapAnyOtherFence(Config.Id, newCol, tryRow, newCols, tryRows, _resizeMetrics, DpiScale))
                             {
                                 newRow = tryRow;
@@ -3155,22 +3224,37 @@ namespace DeskFences
             FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
 
             // Align the rounded input pill seamlessly with the header title text & menu button
-            int iconSz = (int)Math.Round(14 * DpiScale);
-            int iconX = Width < (int)Math.Round(120 * DpiScale)
-                ? Math.Max(5, (int)Math.Round(7 * DpiScale))
-                : (int)Math.Round(14 * DpiScale);
-            int textX = iconX + iconSz + (int)Math.Round((Width < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
+            bool ultraCompactHdr = Width < (int)Math.Round(110 * DpiScale);
+            bool compactHdr = !ultraCompactHdr && Width < (int)Math.Round(136 * DpiScale);
+            int iconSz = ultraCompactHdr ? Math.Max(10, (int)Math.Round(11.5f * DpiScale)) : (int)Math.Round(14 * DpiScale);
+            int iconX = ultraCompactHdr
+                ? Math.Max(4, (int)Math.Round(5 * DpiScale))
+                : (compactHdr ? Math.Max(5, (int)Math.Round(7 * DpiScale)) : (int)Math.Round(14 * DpiScale));
+            int textX = iconX + iconSz + (ultraCompactHdr ? Math.Max(2, (int)Math.Round(3 * DpiScale)) : (int)Math.Round((compactHdr ? 5 : 9) * DpiScale));
             int padInsideX = Math.Max(8, (int)Math.Round(9 * DpiScale));
             int minLeft = iconX + iconSz + Math.Max(3, (int)Math.Round(4 * DpiScale));
             int pillLeft = Math.Max(minLeft, textX - padInsideX);
             int pillRight = GetMenuButtonRect().Left - Math.Max(4, (int)Math.Round(5 * DpiScale));
-            int pillW = Math.Max(56, pillRight - pillLeft);
+            int pillW = Math.Max((int)Math.Round(108 * DpiScale), pillRight - pillLeft);
             int maxPillH = Math.Max(22, HeaderHeight - Math.Max(6, (int)Math.Round(6 * DpiScale)));
             int pillH = InlineTextPopupForm.ComputeSingleLinePillHeight(_titleFont, DpiScale, maxPillH);
             int pillTop = (HeaderHeight - pillH) / 2;
+            Rectangle pillBounds = new Rectangle(Location.X + pillLeft, Location.Y + pillTop, pillW, pillH);
+            try
+            {
+                Rectangle work = Screen.FromPoint(new Point(Location.X + Width / 2, Location.Y + HeaderHeight / 2)).WorkingArea;
+                if (work.Width > 0 && work.Height > 0)
+                {
+                    int cw = Math.Min(pillBounds.Width, Math.Max(80, work.Width - 12));
+                    int cx = Math.Max(work.Left + 4, Math.Min(work.Right - cw - 4, pillBounds.X));
+                    int cy = Math.Max(work.Top + 4, Math.Min(work.Bottom - pillBounds.Height - 4, pillBounds.Y));
+                    pillBounds = new Rectangle(cx, cy, cw, pillBounds.Height);
+                }
+            }
+            catch { }
 
             var popup = new InlineTextPopupForm(
-                new Rectangle(Location.X + pillLeft, Location.Y + pillTop, pillW, pillH),
+                pillBounds,
                 Config.Title,
                 _titleFont,
                 theme,

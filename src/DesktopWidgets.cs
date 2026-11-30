@@ -431,9 +431,12 @@ namespace DeskFences
             if (bodyRect.Width < 36 || bodyRect.Height < 36) return;
 
             var data = cfg.EnsureWidgetData();
-            bool compactW = bodyRect.Width < (int)Math.Round(155 * dpi);
+            bool ultraCompactW = bodyRect.Width < (int)Math.Round(110 * dpi);
+            bool compactW = !ultraCompactW && bodyRect.Width < (int)Math.Round(165 * dpi);
             bool compactH = bodyRect.Height < (int)Math.Round(140 * dpi);
-            int padX = compactW ? Math.Max(5, (int)Math.Round(6 * dpi)) : Math.Max(8, (int)Math.Round(12 * dpi));
+            int padX = ultraCompactW
+                ? Math.Max(4, (int)Math.Round(4 * dpi))
+                : (compactW ? Math.Max(5, (int)Math.Round(6 * dpi)) : Math.Max(8, (int)Math.Round(12 * dpi)));
             int padY = compactH ? Math.Max(5, (int)Math.Round(6 * dpi)) : Math.Max(6, (int)Math.Round(9 * dpi));
             Rectangle content = new Rectangle(
                 bodyRect.X + padX,
@@ -485,6 +488,42 @@ namespace DeskFences
                    string.Equals(state.HoverTargetId ?? "", targetId ?? "", StringComparison.Ordinal);
         }
 
+        private static StringFormat CreateTypoFormat(StringAlignment align, StringAlignment lineAlign, bool ellipsis = false)
+        {
+            var sf = new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = align,
+                LineAlignment = lineAlign,
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+            };
+            if (ellipsis) sf.Trimming = StringTrimming.EllipsisCharacter;
+            return sf;
+        }
+
+        private static string FormatCompactUptime(string fullUptime)
+        {
+            if (string.IsNullOrWhiteSpace(fullUptime)) return "0m";
+            string s = fullUptime.Trim();
+            int idxDay = s.IndexOf('天');
+            if (idxDay > 0) return s.Substring(0, idxDay).Trim() + "d";
+            int idxHr = s.IndexOf("小时", StringComparison.Ordinal);
+            if (idxHr > 0)
+            {
+                string hrs = s.Substring(0, idxHr).Trim();
+                int hVal;
+                if (int.TryParse(hrs, out hVal) && hVal > 0)
+                    return hVal + "h";
+            }
+            int idxMin = s.IndexOf('分');
+            if (idxMin > 0)
+            {
+                int sp = s.LastIndexOf(' ', idxMin);
+                string mins = (sp >= 0 ? s.Substring(sp + 1, idxMin - sp - 1) : s.Substring(0, idxMin)).Trim();
+                if (!string.IsNullOrEmpty(mins)) return mins + "m";
+            }
+            return s.Length > 5 ? s.Substring(0, 5) : s;
+        }
+
         private static void DrawPillButton(Graphics g, Rectangle r, string text, Font font, FenceTheme theme, bool accentFill, bool hover, float dpi)
         {
             int rad = Math.Max(4, Math.Min(r.Height / 2, (int)Math.Round(7 * dpi)));
@@ -504,7 +543,7 @@ namespace DeskFences
                 }
             }
             using (Brush tb = new SolidBrush(fg))
-            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            using (StringFormat sf = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
                 g.DrawString(text, font, tb, r, sf);
         }
 
@@ -519,21 +558,22 @@ namespace DeskFences
                 state.CalendarMonth = today.Month;
             }
 
+            bool tightW = area.Width < (int)Math.Round(165 * dpi);
             bool compactW = area.Width < (int)Math.Round(195 * dpi);
-            int navH = compactW ? Math.Max(20, (int)Math.Round(23 * dpi)) : Math.Max(22, (int)Math.Round(26 * dpi));
-            int btnW = compactW ? Math.Max(18, (int)Math.Round(20 * dpi)) : Math.Max(22, (int)Math.Round(24 * dpi));
-            int todayW = compactW ? Math.Max(24, (int)Math.Round(26 * dpi)) : Math.Max(34, (int)Math.Round(40 * dpi));
-            int gap = compactW ? Math.Max(2, (int)Math.Round(3 * dpi)) : Math.Max(4, (int)Math.Round(4 * dpi));
+            int navH = compactW ? Math.Max(20, (int)Math.Round(22 * dpi)) : Math.Max(22, (int)Math.Round(26 * dpi));
+            int btnW = tightW ? Math.Max(16, (int)Math.Round(17 * dpi)) : (compactW ? Math.Max(18, (int)Math.Round(20 * dpi)) : Math.Max(22, (int)Math.Round(24 * dpi)));
+            int todayW = tightW ? Math.Max(20, (int)Math.Round(22 * dpi)) : (compactW ? Math.Max(24, (int)Math.Round(26 * dpi)) : Math.Max(34, (int)Math.Round(40 * dpi)));
+            int gap = tightW ? Math.Max(2, (int)Math.Round(2 * dpi)) : (compactW ? Math.Max(2, (int)Math.Round(3 * dpi)) : Math.Max(4, (int)Math.Round(4 * dpi)));
 
             Rectangle nextBtn = new Rectangle(area.Right - btnW, area.Y, btnW, navH);
             Rectangle todayBtn = new Rectangle(nextBtn.Left - gap - todayW, area.Y, todayW, navH);
             Rectangle prevBtn = new Rectangle(todayBtn.Left - gap - btnW, area.Y, btnW, navH);
-            Rectangle monthRect = new Rectangle(area.X, area.Y, Math.Max(32, prevBtn.Left - area.X - gap), navH);
+            Rectangle monthRect = new Rectangle(area.X, area.Y, Math.Max(30, prevBtn.Left - area.X - gap), navH);
 
-            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10.5f, (compactW ? 12f : 13.5f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.5f : 11.5f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
             using (Brush tb = new SolidBrush(theme.TextColor))
-            using (StringFormat sfLeft = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
                 string title = area.Width < (int)Math.Round(168 * dpi)
                     ? string.Format("{0}/{1:D2}", state.CalendarYear % 100, state.CalendarMonth)
@@ -561,9 +601,9 @@ namespace DeskFences
             float colW = area.Width / 7f;
             float rowH = gridH / 6f;
 
-            // Weekday header row
-            using (Font fWeek = new Font("Microsoft YaHei UI", Math.Max(9f, Math.Min(11f * dpi, colW * 0.48f)), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            // Weekday header row (GenericTypographic prevents GDI+ overhang clipping in tight double-flush 4x4 cells)
+            using (Font fWeek = new Font("Microsoft YaHei UI", Math.Max(8.8f, Math.Min(11f * dpi, colW * 0.50f)), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
             {
                 for (int c = 0; c < 7; c++)
                 {
@@ -577,12 +617,12 @@ namespace DeskFences
             int startDow = ((int)firstOfMonth.DayOfWeek + 6) % 7; // Monday = 0
             DateTime cursor = firstOfMonth.AddDays(-startDow);
             bool showSub = rowH >= 28f * dpi && colW >= 30f * dpi;
-            float dayFontPx = Math.Max(9f, Math.Min(13.5f * dpi, Math.Min(rowH * 0.48f, colW * 0.56f)));
+            float dayFontPx = Math.Max(9f, Math.Min(13.5f * dpi, Math.Min(rowH * 0.48f, colW * 0.54f)));
 
             using (Font fDay = new Font("Microsoft YaHei UI", dayFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
             using (Font fDayBold = new Font("Microsoft YaHei UI", dayFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fSub = new Font("Microsoft YaHei UI", Math.Max(8f, 8.8f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
             {
                 for (int row = 0; row < 6; row++)
                 {
@@ -977,52 +1017,65 @@ namespace DeskFences
 
             if (!isPomo)
             {
-                // Responsive digital clock: dynamically fits font size to body.Width & hides :ss on ultra-narrow 3x3 tiles
+                // Responsive digital clock: dynamically fits font size to body.Width & adapts cleanly down to double-flush 3x3 (~64px)
                 bool showSec = body.Width >= (int)Math.Round(116 * dpi);
-                float timeFontPx = Math.Max(15f, Math.Min(body.Width * (showSec ? 0.25f : 0.34f), body.Height * 0.48f));
+                bool stackedDate = body.Width < (int)Math.Round(90 * dpi);
+                float timeFontPx = Math.Max(14f, Math.Min(body.Width * (showSec ? 0.25f : 0.36f), body.Height * 0.46f));
                 string hm = now.ToString("HH:mm");
                 string sec = showSec ? now.ToString(":ss") : "";
+                string weekShort = "周" + WeekHeaders[((int)now.DayOfWeek + 6) % 7];
                 string dateStr = body.Width >= (int)Math.Round(175 * dpi)
                     ? string.Format("{0}年{1}月{2}日 · {3}", now.Year, now.Month, now.Day, WeekFullNames[(int)now.DayOfWeek])
                     : (body.Width >= (int)Math.Round(112 * dpi)
-                        ? string.Format("{0}月{1}日 · 周{2}", now.Month, now.Day, WeekHeaders[((int)now.DayOfWeek + 6) % 7])
-                        : string.Format("{0}/{1} 周{2}", now.Month, now.Day, WeekHeaders[((int)now.DayOfWeek + 6) % 7]));
+                        ? string.Format("{0}月{1}日 · {2}", now.Month, now.Day, weekShort)
+                        : (stackedDate ? string.Format("{0}/{1}", now.Month, now.Day) : string.Format("{0}/{1} {2}", now.Month, now.Day, weekShort)));
 
-                // Measure & shrink font cleanly if time string exceeds body width
+                using (StringFormat sfMeasure = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                 using (Font probeTime = new Font("Segoe UI", timeFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Font probeSec = new Font("Segoe UI", Math.Max(10f, timeFontPx * 0.42f), FontStyle.Regular, GraphicsUnit.Pixel))
                 {
-                    float wProbe = g.MeasureString(hm, probeTime).Width + (showSec ? (g.MeasureString(sec, probeSec).Width - 6f) : 0f);
+                    float wProbe = g.MeasureString(hm, probeTime, PointF.Empty, sfMeasure).Width
+                        + (showSec ? g.MeasureString(sec, probeSec, PointF.Empty, sfMeasure).Width : 0f);
                     if (wProbe > body.Width - 2 && wProbe > 1f)
-                        timeFontPx = Math.Max(13f, timeFontPx * ((body.Width - 2) / wProbe));
+                        timeFontPx = Math.Max(12f, timeFontPx * ((body.Width - 2) / wProbe));
                 }
                 float secFontPx = Math.Max(10f, timeFontPx * 0.42f);
 
                 using (Font fTime = new Font("Segoe UI", timeFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Font fSec = new Font("Segoe UI", secFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Font fDate = new Font("Microsoft YaHei UI", Math.Max(9.5f, (ultraNarrow ? 10f : 12.5f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                using (Font fDate = new Font("Microsoft YaHei UI", Math.Max(9.5f, (ultraNarrow ? 10.5f : 12.5f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat sfTypo = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+                using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
                 {
-                    SizeF szHm = g.MeasureString(hm, fTime);
-                    SizeF szSec = showSec ? g.MeasureString(sec, fSec) : SizeF.Empty;
-                    float totalW = showSec ? (szHm.Width + szSec.Width - 6f) : szHm.Width;
+                    SizeF szHm = g.MeasureString(hm, fTime, PointF.Empty, sfTypo);
+                    SizeF szSec = showSec ? g.MeasureString(sec, fSec, PointF.Empty, sfTypo) : SizeF.Empty;
+                    float totalW = showSec ? (szHm.Width + szSec.Width) : szHm.Width;
                     float startX = body.X + (body.Width - totalW) / 2f;
                     bool showDayBar = body.Height >= (int)(110 * dpi) && body.Width >= (int)(112 * dpi);
-                    float dateH = Math.Max(15f, (ultraNarrow ? 16f : 20f) * dpi);
-                    float blockH = szHm.Height + dateH + (showDayBar ? 26f * dpi : 2f * dpi);
+                    bool showStackedWeek = stackedDate && body.Height >= (int)Math.Round(66 * dpi);
+                    float dateH = Math.Max(14f, (ultraNarrow ? 15f : 20f) * dpi);
+                    float weekH = showStackedWeek ? Math.Max(13f, 14f * dpi) : 0f;
+                    float blockH = szHm.Height + dateH + weekH + (showDayBar ? 26f * dpi : 2f * dpi);
                     float timeY = body.Y + Math.Max(0f, (body.Height - blockH) / 2f);
 
                     using (Brush tb = new SolidBrush(theme.TextColor))
-                        g.DrawString(hm, fTime, tb, startX, timeY);
+                        g.DrawString(hm, fTime, tb, startX, timeY, sfTypo);
                     if (showSec)
                     {
                         using (Brush sb = new SolidBrush(MutedInk(theme, 155)))
-                            g.DrawString(sec, fSec, sb, startX + szHm.Width - 6f, timeY + (szHm.Height - szSec.Height) * 0.72f);
+                            g.DrawString(sec, fSec, sb, startX + szHm.Width, timeY + (szHm.Height - szSec.Height) * 0.72f, sfTypo);
                     }
 
                     RectangleF dateRect = new RectangleF(body.X, timeY + szHm.Height + Math.Max(1, 2 * dpi), body.Width, dateH);
                     using (Brush db = new SolidBrush(MutedInk(theme, 195)))
                         g.DrawString(dateStr, fDate, db, dateRect, sfC);
+
+                    if (showStackedWeek)
+                    {
+                        RectangleF weekRect = new RectangleF(body.X, dateRect.Bottom, body.Width, weekH);
+                        using (Brush wb = new SolidBrush(MutedInk(theme, 150)))
+                            g.DrawString(weekShort, fDate, wb, weekRect, sfC);
+                    }
 
                     if (showDayBar)
                     {
@@ -1321,33 +1374,42 @@ namespace DeskFences
                     }
                     else
                     {
-                        // Ultra-mini 3x3 iOS-style centered hero tile
-                        int titleH = Math.Max(16, (int)Math.Round(18 * dpi));
-                        int footH = heroRect.Height >= (int)Math.Round(78 * dpi) ? Math.Max(14, (int)Math.Round(16 * dpi)) : 0;
-                        using (Font fT = new Font("Microsoft YaHei UI", Math.Max(10f, 11.5f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-                        using (Brush tb = new SolidBrush(theme.TextColor))
-                            g.DrawString(heroMini.Title, fT, tb, new Rectangle(heroRect.X + mPad, heroRect.Y + Math.Max(4, (int)(5 * dpi)), Math.Max(20, heroRect.Width - mPad * 2 - (miniHov ? miniAddSz : 0)), titleH), sfC);
-
-                        string bigText = miniDays == 0 ? "TODAY" : (mNumTxt + "天");
-                        int numZoneY = heroRect.Y + titleH + Math.Max(3, (int)(4 * dpi));
-                        int numZoneH = Math.Max(20, heroRect.Bottom - numZoneY - footH - Math.Max(4, (int)(5 * dpi)));
-                        float nPx = Math.Max(15f, Math.Min(26f * dpi, numZoneH * 0.72f));
-                        using (Font probe = new Font("Segoe UI", nPx, FontStyle.Bold, GraphicsUnit.Pixel))
+                        // Ultra-mini 3x3 iOS-style centered hero tile (clean down to ~64px double-flush width!)
+                        bool ultraTight = heroRect.Width < (int)Math.Round(96 * dpi);
+                        int tightPad = ultraTight ? Math.Max(3, (int)Math.Round(4 * dpi)) : mPad;
+                        int titleH = Math.Max(15, (int)Math.Round((ultraTight ? 16 : 18) * dpi));
+                        int footH = heroRect.Height >= (int)Math.Round(76 * dpi) ? Math.Max(14, (int)Math.Round(15 * dpi)) : 0;
+                        using (StringFormat sfTypoC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
+                        using (StringFormat sfTypoM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                         {
-                            float wP = g.MeasureString(bigText, probe).Width;
-                            if (wP > heroRect.Width - 8 && wP > 1f)
-                                nPx = Math.Max(12f, nPx * ((heroRect.Width - 8) / wP));
-                        }
-                        using (Font fN = new Font("Segoe UI", nPx, FontStyle.Bold, GraphicsUnit.Pixel))
-                        using (Brush nb = new SolidBrush(mBadgeColor))
-                            g.DrawString(bigText, fN, nb, new Rectangle(heroRect.X + 4, numZoneY, heroRect.Width - 8, numZoneH), sfC);
+                            using (Font fT = new Font("Microsoft YaHei UI", Math.Max(9.5f, (ultraTight ? 10.5f : 11.5f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (Brush tb = new SolidBrush(theme.TextColor))
+                                g.DrawString(heroMini.Title, fT, tb, new Rectangle(heroRect.X + tightPad, heroRect.Y + Math.Max(4, (int)(5 * dpi)), Math.Max(20, heroRect.Width - tightPad * 2 - (miniHov ? miniAddSz : 0)), titleH), sfTypoC);
 
-                        if (footH > 0)
-                        {
-                            string shortDate = heroMini.TargetDate.Length >= 10 ? heroMini.TargetDate.Substring(5) : heroMini.TargetDate;
-                            using (Font fD = new Font("Microsoft YaHei UI", Math.Max(9f, 10f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-                            using (Brush db = new SolidBrush(MutedInk(theme, 155)))
-                                g.DrawString(mBadgeTxt + " · " + shortDate, fD, db, new Rectangle(heroRect.X + 4, heroRect.Bottom - footH - 3, heroRect.Width - 8, footH), sfC);
+                            string bigText = miniDays == 0 ? "TODAY" : (mNumTxt + "天");
+                            int numZoneY = heroRect.Y + titleH + Math.Max(2, (int)(3 * dpi));
+                            int numZoneH = Math.Max(20, heroRect.Bottom - numZoneY - footH - Math.Max(3, (int)(4 * dpi)));
+                            float nPx = Math.Max(14f, Math.Min(26f * dpi, numZoneH * 0.72f));
+                            using (Font probe = new Font("Segoe UI", nPx, FontStyle.Bold, GraphicsUnit.Pixel))
+                            {
+                                float wP = g.MeasureString(bigText, probe, PointF.Empty, sfTypoM).Width;
+                                if (wP > heroRect.Width - 6 && wP > 1f)
+                                    nPx = Math.Max(11.5f, nPx * ((heroRect.Width - 6) / wP));
+                            }
+                            using (Font fN = new Font("Segoe UI", nPx, FontStyle.Bold, GraphicsUnit.Pixel))
+                            using (Brush nb = new SolidBrush(mBadgeColor))
+                                g.DrawString(bigText, fN, nb, new Rectangle(heroRect.X + 2, numZoneY, heroRect.Width - 4, numZoneH), sfTypoC);
+
+                            if (footH > 0)
+                            {
+                                string shortDate = heroMini.TargetDate.Length >= 10 ? heroMini.TargetDate.Substring(5).Replace('-', '/') : heroMini.TargetDate;
+                                string footText = ultraTight
+                                    ? (miniDays == 0 ? "就是今天" : ((miniDays > 0 ? "剩 " : "过 ") + shortDate))
+                                    : (mBadgeTxt + " · " + shortDate);
+                                using (Font fD = new Font("Microsoft YaHei UI", Math.Max(9f, (ultraTight ? 9.5f : 10f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                                using (Brush db = new SolidBrush(MutedInk(theme, 155)))
+                                    g.DrawString(footText, fD, db, new Rectangle(heroRect.X + 2, heroRect.Bottom - footH - 3, heroRect.Width - 4, footH), sfTypoC);
+                            }
                         }
                     }
 
@@ -1576,7 +1638,7 @@ namespace DeskFences
                     : new
                     {
                         Label = ultraNarrow ? "UP" : ((mediumW || grid2x2) ? "运行" : "系统运行"),
-                        Detail = snap.UptimeText,
+                        Detail = (ultraNarrow || grid2x2) ? FormatCompactUptime(snap.UptimeText) : snap.UptimeText,
                         Pct = 100f,
                         Color = Color.FromArgb(190, 40, 178, 118)
                     }
@@ -1642,8 +1704,9 @@ namespace DeskFences
 
             using (Font fLabel = new Font("Microsoft YaHei UI", Math.Max(9f, (compactVert || ultraNarrow ? 10f : 11.5f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fVal = new Font("Microsoft YaHei UI", Math.Max(9f, (compactVert || ultraNarrow ? 9.5f : 11f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-            using (StringFormat sfL = new StringFormat { LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
-            using (StringFormat sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Near, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near, true))
+            using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Near, true))
+            using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
             {
                 int y = area.Y;
                 int barH = compactVert ? Math.Max(4, (int)Math.Round(4f * dpi)) : Math.Max(5, (int)Math.Round(5.5f * dpi));
@@ -1654,7 +1717,7 @@ namespace DeskFences
                     y += rowH + rowGap;
 
                     int textH = Math.Max(12, rowH - barH - Math.Max(2, (int)((compactVert ? 2 : 4) * dpi)));
-                    int detailW = Math.Min((int)(r.Width * 0.68f), (int)Math.Ceiling(g.MeasureString(item.Detail, fVal).Width) + 4);
+                    int detailW = Math.Min((int)(r.Width * 0.66f), (int)Math.Ceiling(g.MeasureString(item.Detail, fVal, PointF.Empty, sfM).Width) + 2);
                     int labelW = Math.Max(14, r.Width - detailW - 2);
                     Rectangle leftR = new Rectangle(r.X, r.Y, labelW, textH);
                     Rectangle rightR = new Rectangle(r.Right - detailW, r.Y, detailW, textH);

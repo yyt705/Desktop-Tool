@@ -351,14 +351,34 @@ namespace DeskFences
 
         private static void CheckMinSizeProtectionAndCompactLayouts(string dir)
         {
-            // 1. Per-widget minimum protected sizes
+            // 1. Per-widget minimum protected sizes (Note protected at 4x3 so double-flush width remains >= 128 DIP!)
             Check(CardKinds.GetMinGridSize(CardKinds.Calendar) == new Size(4, 4), "Calendar must require minimum 4x4 outer cells.");
             Check(CardKinds.GetMinGridSize(CardKinds.Todo) == new Size(4, 3), "Todo must require minimum 4x3 outer cells.");
-            Check(CardKinds.GetMinGridSize(CardKinds.Note) == new Size(3, 3), "Note must support compact 3x3.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Note) == new Size(4, 3), "Note must require minimum 4x3 outer cells so double-flush stays readable.");
             Check(CardKinds.GetMinGridSize(CardKinds.Clock) == new Size(3, 3), "Clock must support compact 3x3.");
             Check(CardKinds.GetMinGridSize(CardKinds.Countdown) == new Size(3, 3), "Countdown must support compact 3x3.");
             Check(CardKinds.GetMinGridSize(CardKinds.SysMon) == new Size(3, 3), "SysMon must support compact 3x3.");
             Check(CardKinds.GetMinGridSize(CardKinds.Icons) == new Size(3, 3), "Icons fence must remain 3x3.");
+
+            // 1b. Double-flush pixel-aware minimum size protection:
+            // When sandwiched between left & right neighbors, sidePad disappears -> width = InnerCols * CellWidth!
+            var stdGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 76, CellHeight = 100 };
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Calendar, stdGrid, 1f, true, true) == new Size(4, 4),
+                "At 76px cell width, double-flush 4x4 calendar (152px >= 144px) stays 4x4.");
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Clock, stdGrid, 1f, true, true) == new Size(3, 3),
+                "At 76px cell width, double-flush 3x3 clock (76px >= 68px) stays 3x3.");
+
+            var tightGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 66, CellHeight = 96 };
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Calendar, tightGrid, 1f, false, false) == new Size(4, 4),
+                "At 66px cell width, spacious 4x4 calendar (174px >= 144px) allows 4x4.");
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Calendar, tightGrid, 1f, true, true) == new Size(5, 4),
+                "At 66px cell width, double-flush 4x4 calendar (132px < 144px) MUST protect at 5x4!");
+
+            var ultraTightGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 60, CellHeight = 96 };
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Clock, ultraTightGrid, 1f, false, false) == new Size(3, 3),
+                "At 60px cell width, spacious 3x3 clock (98px >= 68px) allows 3x3.");
+            Check(CardKinds.GetEffectiveMinGridSize(CardKinds.Clock, ultraTightGrid, 1f, true, true) == new Size(4, 3),
+                "At 60px cell width, double-flush 3x3 clock (60px < 68px) MUST protect at 4x3!");
 
             // 2. MonitorGrid.Resize enforces minimum size on ALL edges & diagonals
             var area = new Rectangle(0, 0, 18, 9);
@@ -465,34 +485,34 @@ namespace DeskFences
                 }
             };
 
-            // 3x3 ultra-compact (80x104), 4x3 wide-short (176x104), 3x4 narrow-tall (80x204)
-            Size[] compact3x3Sizes = new[] { new Size(80, 104), new Size(176, 104), new Size(80, 204) };
+            // Double-flush 3x3 (72x104 -> 64px inner!), single-flush 3x3 (96x104), 4x3 wide-short (176x104), 3x4 narrow-tall (72x204)
+            Size[] compact3x3Sizes = new[] { new Size(72, 104), new Size(96, 104), new Size(176, 104), new Size(72, 204) };
             foreach (var sz in compact3x3Sizes)
             {
                 assertCleanRender(CardKinds.Clock, sz, d => d.ClockMode = "clock");
                 assertCleanRender(CardKinds.Clock, sz, d => d.ClockMode = "pomodoro");
                 assertCleanRender(CardKinds.Countdown, sz, null);
-                assertCleanRender(CardKinds.Note, sz, null);
                 assertCleanRender(CardKinds.SysMon, sz, null);
             }
-            // Todo at minimum 4x3 (160x104)
-            assertCleanRender(CardKinds.Todo, new Size(160, 104), null);
-            // Calendar at minimum 4x4 (156x198): verify all 42 days & non-overlapping nav buttons
+            // Note & Todo at double-flush minimum 4x3 (144x104)
+            assertCleanRender(CardKinds.Note, new Size(144, 104), null);
+            assertCleanRender(CardKinds.Todo, new Size(144, 104), null);
+            // Calendar at double-flush minimum 4x4 (144x192): verify all 42 days & non-overlapping nav buttons
             {
                 var calCfg = new FenceConfig { CardKind = CardKinds.Calendar, Title = "日历", WidgetData = new WidgetCardData() };
                 var calSt = new WidgetRuntimeState();
-                Rectangle calBody = new Rectangle(0, 0, 156, 198);
+                Rectangle calBody = new Rectangle(0, 0, 144, 192);
                 using (var bmp = new Bitmap(calBody.Width, calBody.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
                 using (var g = Graphics.FromImage(bmp))
                 {
                     DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, calBody, theme, 1f, calSt);
                 }
-                Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42, "Compact 4x4 calendar must render all 42 day cells.");
+                Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42, "Double-flush 4x4 calendar must render all 42 day cells.");
                 var prevH = calSt.HitRegions.Single(h => h.Action == "cal_prev").Bounds;
                 var todayH = calSt.HitRegions.Single(h => h.Action == "cal_today").Bounds;
                 var nextH = calSt.HitRegions.Single(h => h.Action == "cal_next").Bounds;
                 Check(prevH.Right <= todayH.Left && todayH.Right <= nextH.Left && nextH.Right <= calBody.Right,
-                    "Compact 4x4 calendar nav buttons must never overlap or clip!");
+                    "Double-flush 4x4 calendar nav buttons must never overlap or clip!");
             }
         }
 
