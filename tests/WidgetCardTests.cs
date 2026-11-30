@@ -639,6 +639,23 @@ namespace DeskFences
                                 if (smi == null) continue;
                                 Check(smi.Bounds.X == 0 && smi.Bounds.Width == subDd.ClientSize.Width,
                                     "Submenu item must span full submenu width: " + smi.Text + " bounds=" + smi.Bounds + " subW=" + subDd.ClientSize.Width);
+                                // Also verify 3rd-level nested submenus (e.g. 全局卡片风格 -> 液态玻璃 -> 7 colors)
+                                if (smi.HasDropDownItems && smi.DropDown is IWin11AcrylicMenu)
+                                {
+                                    var deepDd = (ToolStripDropDownMenu)smi.DropDown;
+                                    var deepMeta = (IWin11AcrylicMenu)smi.DropDown;
+                                    deepDd.CreateControl();
+                                    deepMeta.ApplyUnifiedLayout();
+                                    Check(deepDd.ClientSize == deepDd.Size,
+                                        "3rd-level nested Win11AcrylicDropDown must keep ClientSize == Size: " + smi.Text);
+                                    foreach (ToolStripItem deepItem in deepDd.Items)
+                                    {
+                                        var dmi = deepItem as ToolStripMenuItem;
+                                        if (dmi == null) continue;
+                                        Check(dmi.Bounds.X == 0 && dmi.Bounds.Width == deepDd.ClientSize.Width,
+                                            "3rd-level submenu item must span full width: " + dmi.Text);
+                                    }
+                                }
                             }
                         }
                     }
@@ -666,21 +683,116 @@ namespace DeskFences
             {
                 var opSub = Win11MenuRenderer.CreateOpacitySubMenu(30, true, sysAccent, 1.25f, p => lastSliderPct = p, out inlineHost);
                 hostMenu.Items.Add(opSub);
+                hostMenu.CreateControl();
+                ((IWin11AcrylicMenu)hostMenu).ApplyUnifiedLayout();
+                Rectangle initialOpBounds = opSub.Bounds;
+                Size initialMenuSize = hostMenu.Size;
                 var ctrl = inlineHost.SliderControl;
                 Check(ctrl.CurrentPercent == 30 && ctrl.InputText == "30" && opSub.Text == "全局透明度 (30%)",
                     "Inline opacity submenu must initialize slider, numeric input, and submenu title in sync.");
                 ctrl.SimulateNumericInput("78");
-                Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 && opSub.Text == "全局透明度 (78%)",
-                    "Typing numeric opacity inside Acrylic submenu must update slider, callback, and submenu label live.");
+                Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 &&
+                      opSub.LiveText == "全局透明度 (78%)" && opSub.Text == "全局透明度 (30%)",
+                    "Adjusting opacity MUST update LiveText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
+                Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
+                    "Adjusting opacity MUST NEVER alter parent menu size or item Bounds while open!");
                 ctrl.HandleCommandKey(Keys.Back);
-                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.Text == "全局透明度 (7%)",
-                    "Backspace in Acrylic submenu numeric editor must update percent live.");
+                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.LiveText == "全局透明度 (7%)",
+                    "Backspace in Acrylic submenu numeric editor must update percent and LiveText live.");
                 ctrl.SetPercent(0, true);
-                Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.Text == "全局透明度 (0%)",
-                    "Setting submenu slider to 0% must sync numeric input, callback, and title.");
+                Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.LiveText == "全局透明度 (0%)",
+                    "Setting submenu slider to 0% must sync numeric input, callback, and LiveText.");
                 ctrl.SetPercent(100, true);
-                Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.Text == "全局透明度 (100%)",
-                    "Setting submenu slider to 100% must sync numeric input, callback, and title.");
+                Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.LiveText == "全局透明度 (100%)",
+                    "Setting submenu slider to 100% must sync numeric input, callback, and LiveText.");
+                Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
+                    "Full 0%..100% opacity sweep must preserve exact parent menu item Bounds and size!");
+            }
+
+            // 2d. Hierarchical multi-style menu (Liquid Glass -> 7 colors, Win11 Acrylic, Minimal Matte, Warm Paper, Frameless) & optical engine physics!
+            string pickedStyleId = null;
+            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("liquid_rose", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
+            Check(styleMenuItem.Text == "全局卡片风格" && styleMenuItem.HasDropDownItems,
+                "Style menu must be titled '全局卡片风格' with multi-style items.");
+            var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
+            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7 && liquidGroupItem.Checked,
+                "Liquid Glass must expand into a 7-color submenu and show checked when a liquid_* variant is active.");
+            var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
+            Check(roseVariantItem != null && roseVariantItem.Checked,
+                "Active Liquid Glass color variant ('liquid_rose') must be checked inside the expanded submenu.");
+            roseVariantItem.PerformClick();
+            Check(pickedStyleId == "liquid_rose", "Clicking a nested Liquid Glass color variant must invoke callback with exact theme ID.");
+            foreach (string nonLiquidId in new[] { "acrylic_light", "acrylic_dark", "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
+            {
+                Check(FenceTheme.IsValidThemeId(nonLiquidId), "Theme ID must be recognized as valid: " + nonLiquidId);
+                uniMgr.ApplyThemeToAll(nonLiquidId);
+                Check(uniCfg.GlobalThemeId == nonLiquidId && uniCfg.Fences.All(x => x.ThemeId == nonLiquidId),
+                    "ApplyThemeToAll must support all multi-style themes, not only liquid_*: failed on " + nonLiquidId);
+            }
+            string multiStylePath = Path.Combine(dir, "multistyle_persist.json");
+            uniMgr.ApplyThemeToAll("paper_warm");
+            uniCfg.Save(multiStylePath);
+            var multiLoaded = AppConfig.Load(multiStylePath);
+            Check(multiLoaded.GlobalThemeId == "paper_warm" && multiLoaded.Fences.All(x => x.ThemeId == "paper_warm"),
+                "Non-liquid card styles (e.g. paper_warm) must persist cleanly across Save/Load without resetting to liquid_clear!");
+
+            // 2e. Real iOS 26 Liquid Glass Optical Engine physics test (Gaussian blur + curved bevel RGB chromatic dispersion + directional Fresnel rim)
+            using (var stripeWp = new Bitmap(320, 240, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                // Pure monochrome high-contrast vertical stripes (R==G==B everywhere in source!)
+                for (int y = 0; y < 240; y++)
+                    for (int x = 0; x < 320; x++)
+                    {
+                        byte v = ((x / 10) % 2 == 0) ? (byte)240 : (byte)20;
+                        stripeWp.SetPixel(x, y, Color.FromArgb(255, v, v, v));
+                    }
+                var optSurface = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(stripeWp, new Rectangle(0, 0, 320, 240));
+                Check(optSurface != null && optSurface.BlurBgr != null && optSurface.SharpBgr != null,
+                    "LiquidGlassOpticalEngine must build both refractive and 3-pass Gaussian vibrant blur layers.");
+
+                Rectangle cardRect = new Rectangle(40, 20, 220, 180);
+                var clearTheme = FenceTheme.Resolve("liquid_clear");
+                using (var glassBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                    optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, clearTheme, 30, 1.0f, false, false))
+                {
+                    Check(glassBmp != null && glassBmp.Width == 220 && glassBmp.Height == 180,
+                        "RenderCardSlice must produce exact-sized 32-bit premultiplied ARGB Liquid Glass bitmap.");
+                    // Interior Gaussian blur check: adjacent stripe peaks/valleys (10px apart) must be heavily smoothed!
+                    int minIntLuma = 255, maxIntLuma = 0;
+                    for (int x = 60; x < 160; x++)
+                    {
+                        Color c = glassBmp.GetPixel(x, 90);
+                        int luma = (c.R * 30 + c.G * 59 + c.B * 11) / 100;
+                        if (luma < minIntLuma) minIntLuma = luma;
+                        if (luma > maxIntLuma) maxIntLuma = luma;
+                    }
+                    Check((maxIntLuma - minIntLuma) < 75,
+                        "Liquid Glass interior must genuinely Gaussian-blur underlying high-contrast stripes (raw range=220, got range=" + (maxIntLuma - minIntLuma) + ").");
+
+                    // True RGB chromatic dispersion check along curved bevel edge on pure monochrome stripes!
+                    int maxChromaticSplit = 0;
+                    for (int x = 3; x <= 14; x++)
+                    {
+                        Color c = glassBmp.GetPixel(x, 90);
+                        int split = Math.Abs(c.R - c.B);
+                        if (split > maxChromaticSplit) maxChromaticSplit = split;
+                    }
+                    Check(maxChromaticSplit >= 6,
+                        "Curved Liquid Glass bevel must produce genuine RGB chromatic dispersion on monochrome contrast edges! Got max |R-B|=" + maxChromaticSplit);
+
+                    // Verify all 5 CardStyleKind styles render cleanly (and Frameless body returns null)
+                    foreach (string sid in new[] { "liquid_obsidian", "acrylic_light", "minimal_dark", "paper_warm" })
+                    {
+                        using (var sb = LiquidGlassOpticalEngine.RenderCardSlice(
+                            optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve(sid), 45, 1.0f, false, true))
+                        {
+                            Check(sb != null, "Optical engine must render style cleanly: " + sid);
+                        }
+                    }
+                    var framelessBody = LiquidGlassOpticalEngine.RenderCardSlice(
+                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("frameless_clean"), 45, 1.0f, false, true);
+                    Check(framelessBody == null, "Frameless style body must intentionally return null (borderless sheer).");
+                }
             }
 
             // 3. Win+D Z-order anchor invariant + post-Win+D drag sibling survival (OldSlotMaskForm must NEVER pull desktop above siblings!)

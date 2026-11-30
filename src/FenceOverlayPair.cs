@@ -30,6 +30,8 @@ namespace DeskFences
         public Color SwatchColor { get; set; }
         public string GlassPreviewThemeId { get; set; }
         public bool IsRadioItem { get; set; }
+        // Optional live label painted directly without triggering WinForms ToolStrip relayout on open menus
+        public string LiveText { get; set; }
 
         public Win11MenuItem(string text, string fluentGlyph, float dpiScale, EventHandler onClick = null)
             : base(text, null, onClick)
@@ -101,7 +103,10 @@ namespace DeskFences
                     if (mi != null)
                     {
                         int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, d);
-                        SizeF sz = g.MeasureString(mi.Text ?? "", strip.Font, int.MaxValue, sf);
+                        string sampleText = mi.Text ?? "";
+                        if (sampleText.StartsWith("全局透明度 ("))
+                            sampleText = "全局透明度 (100%)";
+                        SizeF sz = g.MeasureString(sampleText, strip.Font, int.MaxValue, sf);
                         int needed = textX + (int)Math.Ceiling(sz.Width) + (int)Math.Ceiling(8 * d) + rightPad;
                         if (needed > maxW) maxW = needed;
                     }
@@ -311,8 +316,9 @@ namespace DeskFences
                         b.Top,
                         Math.Max(12, w - textX - rightPad),
                         b.Height);
+                    string drawText = (wmi != null && !string.IsNullOrEmpty(wmi.LiveText)) ? wmi.LiveText : (mi.Text ?? "");
                     using (Brush tb = new SolidBrush(mi.Enabled ? textCol : disabledCol))
-                        g.DrawString(mi.Text ?? "", strip.Font, tb, textRect, sfText);
+                        g.DrawString(drawText, strip.Font, tb, textRect, sfText);
 
                     // Ultra-thin native Win11 submenu chevron '>'
                     if (mi.HasDropDownItems)
@@ -346,40 +352,89 @@ namespace DeskFences
                 sz, sz);
             int rad = Math.Max(3, (int)Math.Round(3.5f * d));
             Color topCol, botCol, rimCol;
+            bool isLiquid = themeId != null && themeId.StartsWith("liquid_");
             switch (themeId)
             {
                 case "liquid_ice":
                     topCol = Color.FromArgb(245, 245, 250, 255);
-                    botCol = Color.FromArgb(245, 214, 232, 252);
-                    rimCol = Color.FromArgb(140, 145, 175, 215);
+                    botCol = Color.FromArgb(245, 206, 228, 254);
+                    rimCol = Color.FromArgb(155, 130, 170, 220);
                     break;
                 case "liquid_obsidian":
-                    topCol = Color.FromArgb(245, 42, 48, 64);
-                    botCol = Color.FromArgb(245, 18, 22, 32);
-                    rimCol = Color.FromArgb(150, 110, 128, 160);
+                    topCol = Color.FromArgb(245, 48, 56, 76);
+                    botCol = Color.FromArgb(245, 16, 20, 30);
+                    rimCol = Color.FromArgb(165, 125, 145, 180);
                     break;
                 case "liquid_aqua":
-                    topCol = Color.FromArgb(245, 138, 210, 255);
-                    botCol = Color.FromArgb(245, 78, 166, 242);
-                    rimCol = Color.FromArgb(145, 58, 138, 216);
+                    topCol = Color.FromArgb(245, 136, 212, 255);
+                    botCol = Color.FromArgb(245, 62, 152, 238);
+                    rimCol = Color.FromArgb(155, 48, 130, 214);
                     break;
                 case "liquid_champagne":
-                    topCol = Color.FromArgb(245, 255, 238, 206);
-                    botCol = Color.FromArgb(245, 246, 206, 152);
-                    rimCol = Color.FromArgb(145, 204, 156, 94);
+                    topCol = Color.FromArgb(245, 255, 238, 204);
+                    botCol = Color.FromArgb(245, 244, 198, 142);
+                    rimCol = Color.FromArgb(155, 200, 148, 86);
+                    break;
+                case "liquid_rose":
+                    topCol = Color.FromArgb(245, 255, 224, 238);
+                    botCol = Color.FromArgb(245, 238, 154, 194);
+                    rimCol = Color.FromArgb(160, 198, 112, 154);
+                    break;
+                case "liquid_emerald":
+                    topCol = Color.FromArgb(245, 186, 248, 228);
+                    botCol = Color.FromArgb(245, 64, 186, 152);
+                    rimCol = Color.FromArgb(155, 46, 150, 122);
+                    break;
+                case "acrylic_light":
+                    topCol = Color.FromArgb(238, 248, 250, 252);
+                    botCol = Color.FromArgb(238, 234, 238, 244);
+                    rimCol = Color.FromArgb(160, 172, 178, 188);
+                    break;
+                case "acrylic_dark":
+                    topCol = Color.FromArgb(238, 58, 60, 66);
+                    botCol = Color.FromArgb(238, 38, 40, 46);
+                    rimCol = Color.FromArgb(155, 108, 112, 124);
+                    break;
+                case "minimal_light":
+                    topCol = Color.FromArgb(250, 250, 251, 252);
+                    botCol = Color.FromArgb(250, 242, 244, 247);
+                    rimCol = Color.FromArgb(165, 186, 192, 202);
+                    break;
+                case "minimal_dark":
+                    topCol = Color.FromArgb(250, 36, 40, 48);
+                    botCol = Color.FromArgb(250, 26, 29, 36);
+                    rimCol = Color.FromArgb(160, 82, 88, 104);
+                    break;
+                case "paper_warm":
+                    topCol = Color.FromArgb(252, 252, 248, 240);
+                    botCol = Color.FromArgb(252, 244, 236, 222);
+                    rimCol = Color.FromArgb(170, 196, 182, 158);
+                    break;
+                case "frameless_clean":
+                    topCol = Color.FromArgb(40, 255, 255, 255);
+                    botCol = Color.FromArgb(25, 220, 228, 240);
+                    rimCol = menuLight ? Color.FromArgb(135, 130, 140, 156) : Color.FromArgb(155, 185, 194, 210);
                     break;
                 default: // liquid_clear
-                    topCol = Color.FromArgb(230, 255, 255, 255);
-                    botCol = Color.FromArgb(220, 224, 232, 244);
-                    rimCol = menuLight ? Color.FromArgb(120, 140, 156, 178) : Color.FromArgb(150, 195, 208, 226);
+                    topCol = Color.FromArgb(235, 255, 255, 255);
+                    botCol = Color.FromArgb(220, 218, 230, 246);
+                    rimCol = menuLight ? Color.FromArgb(135, 140, 158, 182) : Color.FromArgb(165, 198, 214, 236);
                     break;
             }
             using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
             using (LinearGradientBrush lb = new LinearGradientBrush(r, topCol, botCol, LinearGradientMode.Vertical))
             using (Pen rp = new Pen(rimCol, 1f))
             {
+                if (themeId == "frameless_clean")
+                    rp.DashStyle = DashStyle.Dash;
                 g.FillPath(lb, p);
                 g.DrawPath(rp, p);
+                // Delicate top-left crystal specular glint on Liquid Glass swatches
+                if (isLiquid)
+                {
+                    using (Pen spec = new Pen(Color.FromArgb(215, 255, 255, 255), 1.1f))
+                        g.DrawLine(spec, r.Left + 3, r.Top + 2, r.Right - 4, r.Top + 2);
+                }
             }
         }
     }
@@ -676,6 +731,65 @@ namespace DeskFences
             parent.DropDown = new Win11AcrylicDropDown(isLight, accent, dpiScale, showCheckColumn);
         }
 
+        public static Win11MenuItem CreateStyleSubMenu(
+            string activeThemeId,
+            bool isLight,
+            Color accent,
+            float dpiScale,
+            Action<string> onSelectTheme)
+        {
+            string normActive = FenceTheme.NormalizeThemeId(activeThemeId);
+            var styleSub = CreateMenuItem("全局卡片风格", "\uE81E", dpiScale);
+            StyleSubMenu(styleSub, isLight, accent, dpiScale, true);
+
+            bool addedDivider = false;
+            foreach (var grp in FenceTheme.StyleCatalog)
+            {
+                bool isMulti = grp.Variants != null && grp.Variants.Length > 1;
+                if (!isMulti && !addedDivider)
+                {
+                    styleSub.DropDownItems.Add(CreateSeparator(dpiScale));
+                    addedDivider = true;
+                }
+                bool groupActive = FenceTheme.ThemeMatchesGroup(normActive, grp);
+                string previewId = groupActive ? normActive : grp.PreviewThemeId;
+                if (isMulti)
+                {
+                    var groupItem = CreateMenuItem(grp.Name, null, dpiScale);
+                    groupItem.GlassPreviewThemeId = previewId;
+                    groupItem.IsRadioItem = true;
+                    groupItem.Checked = groupActive;
+                    StyleSubMenu(groupItem, isLight, accent, dpiScale, true);
+                    foreach (var v in grp.Variants)
+                    {
+                        string tid = v.Key;
+                        var vItem = CreateMenuItem(v.Value, null, dpiScale, (s, e) =>
+                        {
+                            if (onSelectTheme != null) onSelectTheme(tid);
+                        });
+                        vItem.GlassPreviewThemeId = tid;
+                        vItem.IsRadioItem = true;
+                        vItem.Checked = string.Equals(normActive, tid, StringComparison.OrdinalIgnoreCase);
+                        groupItem.DropDownItems.Add(vItem);
+                    }
+                    styleSub.DropDownItems.Add(groupItem);
+                }
+                else
+                {
+                    string singleId = grp.Variants[0].Key;
+                    var singleItem = CreateMenuItem(grp.Name, null, dpiScale, (s, e) =>
+                    {
+                        if (onSelectTheme != null) onSelectTheme(singleId);
+                    });
+                    singleItem.GlassPreviewThemeId = singleId;
+                    singleItem.IsRadioItem = true;
+                    singleItem.Checked = groupActive;
+                    styleSub.DropDownItems.Add(singleItem);
+                }
+            }
+            return styleSub;
+        }
+
         public static Win11MenuItem CreateOpacitySubMenu(
             int initialPercent,
             bool isLight,
@@ -695,7 +809,11 @@ namespace DeskFences
                 dpiScale,
                 pct =>
                 {
-                    sub.Text = string.Format("全局透明度 ({0}%)", pct);
+                    // Update LiveText WITHOUT mutating sub.Text while the parent menu is open so WinForms
+                    // NEVER triggers PerformLayout() or corrupts open menu bounds/hover regions!
+                    sub.LiveText = string.Format("全局透明度 ({0}%)", pct);
+                    if (sub.Owner != null && !sub.Owner.IsDisposed && sub.Owner.IsHandleCreated)
+                        sub.Owner.Invalidate();
                     if (onChanged != null) onChanged(pct);
                 },
                 () =>
@@ -791,6 +909,13 @@ namespace DeskFences
         private int _lastRgnW = -1, _lastRgnH = -1, _lastRgnR = -1;
         private int _lastDstX = int.MinValue, _lastDstY = int.MinValue, _lastW = -1, _lastH = -1;
         private bool _lastVisible;
+        private Bitmap _opticalBmp;
+        private Rectangle _optCardRect;
+        private Rectangle _optBodyRect;
+        private string _optThemeId;
+        private int _optOpacityPct = -1;
+        private int _optSurfaceGen = -1;
+        private bool _useGrain = true;
 
         public FenceBackdropForm()
         {
@@ -898,34 +1023,86 @@ namespace DeskFences
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
         }
 
-        public void SyncVisuals(Rectangle screenBounds, Color bodyGlaze, Color topCaustic, Color bottomBounce, int opacityPercent, int cornerRadius)
+        internal void SyncVisuals(
+            Rectangle cardScreenRect,
+            Rectangle bodyScreenRect,
+            FenceTheme theme,
+            int opacityPercent,
+            int cornerRadius,
+            float dpiScale,
+            bool isAnimating,
+            LiquidGlassOpticalEngine.OpticalSurface opticalSurface)
         {
             if (!IsHandleCreated)
             {
                 var ensure = Handle;
             }
 
-            if (opacityPercent <= 0)
+            if (opacityPercent <= 0 || theme == null || theme.StyleKind == CardStyleKind.Frameless)
             {
                 HideBackdrop();
                 return;
             }
 
-            int w = Math.Max(4, screenBounds.Width);
-            int h = Math.Max(4, screenBounds.Height);
+            int w = Math.Max(4, bodyScreenRect.Width);
+            int h = Math.Max(4, bodyScreenRect.Height);
             int cr = Math.Max(4, cornerRadius);
+            bool hasOptical = opticalSurface != null && !opticalSurface.IsLiveWallpaper && opticalSurface.BlurBgr != null;
+            _useGrain = theme.StyleKind == CardStyleKind.LiquidGlass || theme.StyleKind == CardStyleKind.Win11Acrylic;
 
-            // Smooth 0%..100% Liquid Glass body opacity (30% ~= classic 75 alpha frosted glaze, 100% ~= 250 rich glass)
-            int targetAlpha = Math.Max(4, Math.Min(250, (int)Math.Round(opacityPercent * 2.50)));
-            byte alphaByte = (byte)targetAlpha;
+            // When optical Liquid Glass / Acrylic / Matte renders the pre-blurred & refracted wallpaper directly,
+            // present at high LWA_ALPHA (~252) so real optical blur & lens refraction replace the sharp wallpaper
+            // underneath cleanly! For live video wallpapers (hasOptical == false), use classic translucent LWA_ALPHA.
+            byte alphaByte = hasOptical
+                ? (byte)Math.Max(28, Math.Min(252, opacityPercent <= 4 ? opacityPercent * 55 : 252))
+                : (byte)Math.Max(4, Math.Min(250, (int)Math.Round(opacityPercent * 2.50)));
 
-            Color newTop = Color.FromArgb(255, topCaustic.R, topCaustic.G, topCaustic.B);
-            Color newMid = Color.FromArgb(255, bodyGlaze.R, bodyGlaze.G, bodyGlaze.B);
-            Color newBot = Color.FromArgb(255, bottomBounce.R, bottomBounce.G, bottomBounce.B);
+            Color newTop = Color.FromArgb(255, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
+            Color newMid = Color.FromArgb(255, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
+            Color newBot = Color.FromArgb(255, theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
             bool colorChanged = (newTop != _topColor || newMid != _midColor || newBot != _botColor);
             _topColor = newTop;
             _midColor = newMid;
             _botColor = newBot;
+
+            bool opticalUpdated = false;
+            if (hasOptical)
+            {
+                bool cacheValid = _opticalBmp != null &&
+                    _optCardRect == cardScreenRect &&
+                    _optBodyRect == bodyScreenRect &&
+                    _optThemeId == theme.Id &&
+                    _optOpacityPct == opacityPercent &&
+                    _optSurfaceGen == opticalSurface.Generation;
+                // During active neighbor edge-shrink animation, reuse & smoothly stretch cached _opticalBmp
+                // (<0.15ms!) and re-render crisp SDF optics once when the spring settles!
+                if (!cacheValid && (!isAnimating || _opticalBmp == null || _optThemeId != theme.Id || _optOpacityPct != opacityPercent))
+                {
+                    Rectangle localSlice = new Rectangle(
+                        bodyScreenRect.X - cardScreenRect.X,
+                        bodyScreenRect.Y - cardScreenRect.Y,
+                        w, h);
+                    Bitmap nextBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                        opticalSurface, cardScreenRect, localSlice, cr + 2, theme, opacityPercent, dpiScale, false, true);
+                    if (nextBmp != null)
+                    {
+                        if (_opticalBmp != null) _opticalBmp.Dispose();
+                        _opticalBmp = nextBmp;
+                        _optCardRect = cardScreenRect;
+                        _optBodyRect = bodyScreenRect;
+                        _optThemeId = theme.Id;
+                        _optOpacityPct = opacityPercent;
+                        _optSurfaceGen = opticalSurface.Generation;
+                        opticalUpdated = true;
+                    }
+                }
+            }
+            else if (_opticalBmp != null)
+            {
+                _opticalBmp.Dispose();
+                _opticalBmp = null;
+                opticalUpdated = true;
+            }
 
             if (alphaByte != _lastAlpha)
             {
@@ -933,11 +1110,11 @@ namespace DeskFences
                 NativeMethods.SetLayeredWindowAttributes(Handle, 0, alphaByte, NativeMethods.LWA_ALPHA);
             }
 
-            int dstX = screenBounds.X;
-            int dstY = screenBounds.Y;
+            int dstX = bodyScreenRect.X;
+            int dstY = bodyScreenRect.Y;
             if (_isEmbeddedInInterlayer && _interlayerParent != IntPtr.Zero)
             {
-                var pt = new NativeMethods.POINT { X = screenBounds.X, Y = screenBounds.Y };
+                var pt = new NativeMethods.POINT { X = bodyScreenRect.X, Y = bodyScreenRect.Y };
                 NativeMethods.ScreenToClient(_interlayerParent, ref pt);
                 dstX = pt.X;
                 dstY = pt.Y;
@@ -948,10 +1125,7 @@ namespace DeskFences
             bool sizeChanged = w != _lastW || h != _lastH;
             if (needShow || posChanged || sizeChanged)
             {
-                // Avoid re-linking Progman's child Z-order on every 10ms glide frame!
-                // Re-specifying hwndInsertAfter without SWP_NOZORDER 100x/sec floods Explorer's
-                // desktop UI thread during overlap auto-relocation glides.
-                uint swpFlags = NativeMethods.SWP_NOACTIVATE;
+                uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
                 if (needShow)
                     swpFlags |= NativeMethods.SWP_SHOWWINDOW;
                 else
@@ -979,15 +1153,14 @@ namespace DeskFences
                 NativeMethods.CombineRgn(res, full, clip, NativeMethods.RGN_AND);
                 NativeMethods.DeleteObject(full);
                 NativeMethods.DeleteObject(clip);
-                if (NativeMethods.SetWindowRgn(Handle, res, true) == 0)
+                // bRedraw=false avoids synchronous cross-process Progman/SHELLDLL_DefView stalls during neighbor edge-shrink!
+                if (NativeMethods.SetWindowRgn(Handle, res, false) == 0)
                     NativeMethods.DeleteObject(res);
                 Invalidate();
-                Update();
             }
-            else if (colorChanged)
+            else if (colorChanged || opticalUpdated)
             {
                 Invalidate();
-                Update();
             }
         }
 
@@ -995,6 +1168,13 @@ namespace DeskFences
         {
             if (Width <= 0 || Height <= 0) return;
             Rectangle r = new Rectangle(0, 0, Width, Height);
+            if (_opticalBmp != null)
+            {
+                e.Graphics.InterpolationMode = InterpolationMode.Bilinear;
+                e.Graphics.CompositingMode = CompositingMode.SourceCopy;
+                e.Graphics.DrawImage(_opticalBmp, r, new Rectangle(0, 0, _opticalBmp.Width, _opticalBmp.Height), GraphicsUnit.Pixel);
+                return;
+            }
             using (LinearGradientBrush b = new LinearGradientBrush(r, _topColor, _botColor, 90f))
             {
                 b.InterpolationColors = new ColorBlend(3)
@@ -1004,21 +1184,29 @@ namespace DeskFences
                 };
                 e.Graphics.FillRectangle(b, r);
             }
-            // Delicate frosted glass micro-grain texture
-            e.Graphics.FillRectangle(FrostedGlassTexture.GetBrush(), r);
+            if (_useGrain)
+                e.Graphics.FillRectangle(FrostedGlassTexture.GetBrush(), r);
         }
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing && _isEmbeddedInInterlayer && IsHandleCreated)
+            if (disposing)
             {
-                try
+                if (_opticalBmp != null)
                 {
-                    NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
-                    NativeMethods.SetParent(Handle, IntPtr.Zero);
+                    _opticalBmp.Dispose();
+                    _opticalBmp = null;
                 }
-                catch { }
-                _isEmbeddedInInterlayer = false;
+                if (_isEmbeddedInInterlayer && IsHandleCreated)
+                {
+                    try
+                    {
+                        NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
+                        NativeMethods.SetParent(Handle, IntPtr.Zero);
+                    }
+                    catch { }
+                    _isEmbeddedInInterlayer = false;
+                }
             }
             base.Dispose(disposing);
         }
@@ -1303,6 +1491,13 @@ namespace DeskFences
         private Rectangle _animTargetBounds;
         private bool _releasePending;
         private bool _completingInteraction;
+        private Bitmap _widgetOpticalBmp;
+        private Rectangle _widgetOptCardRect;
+        private Rectangle _widgetOptBodyRect;
+        private string _widgetOptThemeId;
+        private int _widgetOptOpacityPct = -1;
+        private int _widgetOptSurfaceGen;
+        internal bool IsAnimating { get { return _animTimer != null && _animTimer.Enabled; } }
         internal bool CompletingInteraction { get { return _startingInteraction || _completingInteraction; } }
         internal bool IsInteracting
         {
@@ -1419,6 +1614,12 @@ namespace DeskFences
         }
 
         private bool _applyingZOrderAnchor;
+        private bool _hidingIntentionally;
+
+        internal void SetApplyingZOrderAnchor(bool active)
+        {
+            _applyingZOrderAnchor = active;
+        }
 
         public void SendToDesktopBottom()
         {
@@ -1468,6 +1669,11 @@ namespace DeskFences
             else if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
             {
                 var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                if (_desktopVisible && !_hidingIntentionally && (wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
+                {
+                    // Prevent Windows Win+D Show-Desktop transitions from momentarily hiding visible fence chrome.
+                    wp.flags &= ~NativeMethods.SWP_HIDEWINDOW;
+                }
                 if (_applyingZOrderAnchor)
                 {
                     wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
@@ -1647,7 +1853,9 @@ namespace DeskFences
             if (IsDisposed || !IsHandleCreated || IsInteracting || m.CellWidth <= 0 || m.CellHeight <= 0)
                 return;
             Rectangle target = ComputeGridBounds(m);
-            if (Bounds == target && (!_animTimer.Enabled || _animTargetBounds == target))
+            if (_animTimer.Enabled && _animTargetBounds == target)
+                return;
+            if (Bounds == target && !_animTimer.Enabled)
                 return;
             ClearDragPreWarm();
             AnimateToBounds(target);
@@ -1692,7 +1900,8 @@ namespace DeskFences
             {
                 CloseRenamePopup();
                 ClearDragPreWarm();
-                Hide();
+                _hidingIntentionally = true;
+                try { Hide(); } finally { _hidingIntentionally = false; }
                 if (Backdrop != null && !Backdrop.IsDisposed) Backdrop.HideBackdrop();
             }
             else
@@ -1772,8 +1981,8 @@ namespace DeskFences
         private void StepAnimation(double dt)
         {
             // Natural Apple-style critically damped spring:
-            // omega=22.0 for active resize frame, omega=20.0 for drag, omega=18.0 for gentle release cushion.
-            double omega = _resizeEdge != ResizeEdge.None ? 22.0 : (_isDragging ? 20.0 : 18.0);
+            // omega=25.0 for crisp responsive neighbor adaptive shrink, omega=22.0 for active resize, omega=20.0 for drag.
+            double omega = _resizeEdge != ResizeEdge.None ? 22.0 : (_isDragging ? 20.0 : 25.0);
             StepCriticallyDampedSpring(ref _curX, ref _velX, _animTargetBounds.X, omega, dt);
             StepCriticallyDampedSpring(ref _curY, ref _velY, _animTargetBounds.Y, omega, dt);
             StepCriticallyDampedSpring(ref _curW, ref _velW, _animTargetBounds.Width, omega, dt);
@@ -1804,11 +2013,12 @@ namespace DeskFences
 
             if (posChanged || sizeChanged || iconOffsetChanged)
             {
+                bool fastAnim = !settled;
                 if (sizeChanged || iconOffsetChanged)
                 {
                     if (posChanged || sizeChanged)
                         Bounds = new Rectangle(x, y, w, h);
-                    RedrawLayeredSurface();
+                    RedrawLayeredSurface(fastAnim);
                 }
                 else
                 {
@@ -1816,7 +2026,7 @@ namespace DeskFences
                 }
 
                 if (!_oldSlotMaskActive && Config.EffectiveOpacityPercent > 0)
-                    SyncBackdrop();
+                    SyncBackdrop(fastAnim);
             }
 
             if (settled) FinishAnimation();
@@ -1949,7 +2159,21 @@ namespace DeskFences
             else if (_releasePending)
                 CompleteResize(true, true, true);
             else
+            {
                 StepResizeIconSprings(1.0);
+                // Final crisp pixel-perfect optical Liquid Glass pass once neighbor glide settles
+                if (_desktopVisible && !IsDisposed && IsHandleCreated && !_isDragSurfaceActive)
+                {
+                    RedrawLayeredSurface(false);
+                    if (!_oldSlotMaskActive) SyncBackdrop(false);
+                }
+            }
+        }
+
+        internal void PumpAnimationIfDueFromPeer()
+        {
+            if (IsDisposed || !IsHandleCreated || IsInteracting || !_animTimer.Enabled) return;
+            PumpAnimationIfDue(false);
         }
 
         private void PumpAnimationIfDue(bool forceResizeLaunch = false)
@@ -2000,16 +2224,22 @@ namespace DeskFences
             }
         }
 
-        public void SyncBackdrop()
+        private LiquidGlassOpticalEngine.OpticalSurface GetOpticalSurface()
+        {
+            if (_manager == null || !_manager.IsOutOfProcessDesktopHost()) return null;
+            return _manager.GetOpticalWallpaperSurface(Bounds);
+        }
+
+        public void SyncBackdrop(bool isAnimating = false)
         {
             if (Backdrop == null || Backdrop.IsDisposed) return;
             int opacityPct = Config.EffectiveOpacityPercent;
-            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0)
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0 || theme.StyleKind == CardStyleKind.Frameless)
             {
                 Backdrop.HideBackdrop();
                 return;
             }
-            FenceTheme theme = FenceTheme.Resolve(Config);
             int inset = 2;
             int hh = HeaderHeight;
             Rectangle bodyRect = new Rectangle(
@@ -2017,7 +2247,15 @@ namespace DeskFences
                 Location.Y + hh,
                 Math.Max(4, Width - inset * 2),
                 Math.Max(4, Height - hh - inset));
-            Backdrop.SyncVisuals(bodyRect, theme.BodyGlaze, theme.TopCaustic, theme.BottomBounce, opacityPct, Math.Max(6, CornerRadius - inset));
+            Backdrop.SyncVisuals(
+                Bounds,
+                bodyRect,
+                theme,
+                opacityPct,
+                Math.Max(6, CornerRadius - inset),
+                DpiScale,
+                isAnimating,
+                GetOpticalSurface());
         }
 
         internal void ClearDragPreWarm()
@@ -2547,17 +2785,17 @@ namespace DeskFences
         /// bitmap and presents it via UpdateLayeredWindow.
         /// At rest, interior pixels remain strictly Alpha==0 -> 100% native Windows desktop click-through!
         /// </summary>
-        public void RedrawLayeredSurface()
+        public void RedrawLayeredSurface(bool fastAnim = false)
         {
             if (!IsHandleCreated || Width <= 4 || Height <= 4) return;
             using (var bitmap = new Bitmap(Width, Height, PixelFormat.Format32bppPArgb))
             {
-                using (var g = Graphics.FromImage(bitmap)) DrawLayeredSurface(g);
+                using (var g = Graphics.FromImage(bitmap)) DrawLayeredSurface(g, fastAnim);
                 NativeMethods.PresentLayeredBitmap(Handle, bitmap, Left, Top);
             }
         }
 
-        internal void DrawLayeredSurface(Graphics g)
+        internal void DrawLayeredSurface(Graphics g, bool fastAnim = false)
         {
             FenceTheme theme = FenceTheme.Resolve(Config);
             int opacityPct = Config.EffectiveOpacityPercent;
@@ -2566,48 +2804,110 @@ namespace DeskFences
             int hh = HeaderHeight;
             int cr = CornerRadius;
             int bt = RegionBorderThickness;
+            var opticalSurface = (!_isDragSurfaceActive && opacityPct > 0) ? GetOpticalSurface() : null;
 
             g.Clear(Color.FromArgb(0, 0, 0, 0));
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            // 1. Header bar: scales smoothly across 0%..100% (at 0%: ultra-sheer clickable glaze Alpha=18;
-            //    at 30%: classic Liquid Glass HeaderGlaze.A ~168; at 100%: rich opaque 250)
-            int hdrAlpha;
-            if (opacityPct <= 0)
-                hdrAlpha = 18;
-            else if (opacityPct <= 30)
-                hdrAlpha = (int)Math.Round(18.0 + (theme.HeaderGlaze.A - 18.0) * (opacityPct / 30.0));
-            else
-                hdrAlpha = (int)Math.Round(theme.HeaderGlaze.A + (250.0 - theme.HeaderGlaze.A) * ((opacityPct - 30.0) / 70.0));
-            hdrAlpha = Math.Max(14, Math.Min(250, hdrAlpha));
-
-            using (GraphicsPath hdrPath = CreateTopRoundedPath(new Rectangle(1, 1, w - 2, hh - 1), Math.Max(6, cr - 1)))
+            // 1. Header bar: uses seamless full-card optical Liquid Glass / Acrylic / Matte / Paper slice when available
+            //    (header is ~40px tall -> <0.3ms even during fastAnim, keeping zero visual pop during neighbor shrink!).
+            Rectangle hdrRect = new Rectangle(1, 1, Math.Max(4, w - 2), Math.Max(4, hh - 1));
+            bool drewOpticalHeader = false;
+            if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
             {
-                Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
-                using (Brush hb = new SolidBrush(hdrGlaze))
-                    g.FillPath(hb, hdrPath);
-
-                if (opacityPct > 0)
+                using (Bitmap hdrBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                    opticalSurface, Bounds, hdrRect, cr, theme, opacityPct, DpiScale, true, false))
                 {
-                    int causticAlpha = Math.Max(4, (int)Math.Round(theme.TopCaustic.A * Math.Min(1.0, opacityPct / 30.0)));
-                    Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
-                    using (LinearGradientBrush caustic = new LinearGradientBrush(
-                        new Rectangle(1, 1, w - 2, hh),
-                        topCaustic,
-                        Color.FromArgb(0, 255, 255, 255),
-                        90f))
+                    if (hdrBmp != null)
                     {
-                        g.FillPath(caustic, hdrPath);
+                        using (GraphicsPath hdrPath = CreateTopRoundedPath(hdrRect, Math.Max(6, cr - 1)))
+                        {
+                            GraphicsState saved = g.Save();
+                            g.SetClip(hdrPath, CombineMode.Intersect);
+                            g.DrawImageUnscaled(hdrBmp, hdrRect.X, hdrRect.Y);
+                            g.Restore(saved);
+                        }
+                        drewOpticalHeader = true;
                     }
-                    g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
+                }
+            }
+            if (!drewOpticalHeader)
+            {
+                int hdrAlpha;
+                if (opacityPct <= 0)
+                    hdrAlpha = 18;
+                else if (opacityPct <= 30)
+                    hdrAlpha = (int)Math.Round(18.0 + (theme.HeaderGlaze.A - 18.0) * (opacityPct / 30.0));
+                else
+                    hdrAlpha = (int)Math.Round(theme.HeaderGlaze.A + (250.0 - theme.HeaderGlaze.A) * ((opacityPct - 30.0) / 70.0));
+                hdrAlpha = Math.Max(14, Math.Min(250, hdrAlpha));
+
+                using (GraphicsPath hdrPath = theme.StyleKind == CardStyleKind.Frameless
+                    ? CreateRoundRectPath(new Rectangle(2, 2, Math.Max(4, w - 4), Math.Max(4, hh - 4)), Math.Max(6, (hh - 4) / 2))
+                    : CreateTopRoundedPath(hdrRect, Math.Max(6, cr - 1)))
+                {
+                    Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
+                    using (Brush hb = new SolidBrush(hdrGlaze))
+                        g.FillPath(hb, hdrPath);
+
+                    if (opacityPct > 0 && theme.StyleKind == CardStyleKind.LiquidGlass)
+                    {
+                        int causticAlpha = Math.Max(4, (int)Math.Round(theme.TopCaustic.A * Math.Min(1.0, opacityPct / 30.0)));
+                        Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
+                        using (LinearGradientBrush caustic = new LinearGradientBrush(
+                            new Rectangle(1, 1, Math.Max(4, w - 2), hh),
+                            topCaustic,
+                            Color.FromArgb(0, 255, 255, 255),
+                            90f))
+                        {
+                            g.FillPath(caustic, hdrPath);
+                        }
+                        g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
+                    }
+                    else if (opacityPct > 0 && theme.StyleKind == CardStyleKind.Win11Acrylic)
+                    {
+                        g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
+                    }
                 }
             }
 
             if (Config.IsWidgetCard)
             {
                 Rectangle widgetBody = new Rectangle(1, hh, Math.Max(4, w - 2), Math.Max(4, h - hh - 1));
-                DesktopWidgetRenderer.DrawWidgetGlassBody(g, Config, theme, widgetBody, Math.Max(6, cr - 1));
+                Bitmap cachedWidgetSlice = null;
+                if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                {
+                    bool wCacheValid = _widgetOpticalBmp != null &&
+                        _widgetOptCardRect == Bounds &&
+                        _widgetOptBodyRect == widgetBody &&
+                        _widgetOptThemeId == theme.Id &&
+                        _widgetOptOpacityPct == opacityPct &&
+                        _widgetOptSurfaceGen == opticalSurface.Generation;
+                    if (!wCacheValid && (!fastAnim || _widgetOpticalBmp == null || _widgetOptThemeId != theme.Id || _widgetOptOpacityPct != opacityPct))
+                    {
+                        Bitmap nextWidgetOpt = LiquidGlassOpticalEngine.RenderCardSlice(
+                            opticalSurface, Bounds, widgetBody, Math.Max(6, cr - 1) + 1, theme, opacityPct, DpiScale, false, false);
+                        if (nextWidgetOpt != null)
+                        {
+                            if (_widgetOpticalBmp != null) _widgetOpticalBmp.Dispose();
+                            _widgetOpticalBmp = nextWidgetOpt;
+                            _widgetOptCardRect = Bounds;
+                            _widgetOptBodyRect = widgetBody;
+                            _widgetOptThemeId = theme.Id;
+                            _widgetOptOpacityPct = opacityPct;
+                            _widgetOptSurfaceGen = opticalSurface.Generation;
+                        }
+                    }
+                    cachedWidgetSlice = _widgetOpticalBmp;
+                }
+                else if (_widgetOpticalBmp != null)
+                {
+                    _widgetOpticalBmp.Dispose();
+                    _widgetOpticalBmp = null;
+                }
+                DesktopWidgetRenderer.DrawWidgetGlassBody(
+                    g, Config, theme, widgetBody, Math.Max(6, cr - 1), Bounds, DpiScale, opticalSurface, cachedWidgetSlice);
                 DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, theme, DpiScale, _widgetState);
             }
             else if (_isDragSurfaceActive)
@@ -2615,7 +2915,7 @@ namespace DeskFences
                 // When OldSlotMaskForm covers the stationary originals above SysListView32, FenceBackdropForm
                 // hides during drag and FenceChromeForm renders the exact 1x frosted glass body directly
                 // underneath the captured 32-bit ARGB icons (zero seam across overlap, zero double-glass!).
-                if (_oldSlotMaskActive && opacityPct > 0)
+                if (_oldSlotMaskActive && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
                 {
                     int inset = 2;
                     Rectangle glassRect = new Rectangle(inset, hh, Math.Max(4, w - inset * 2), Math.Max(4, h - hh - inset));
@@ -2789,32 +3089,82 @@ namespace DeskFences
             Rectangle outerR = new Rectangle(0, 0, w - 1, h - 1);
             if (outerR.Width <= 4 || outerR.Height <= 4) return;
 
+            Rectangle rimR = new Rectangle(1, 1, w - 3, h - 3);
+            if (_isDragOverlapping)
+            {
+                using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
+                using (Pen warnPen = new Pen(Color.FromArgb(235, 255, 162, 92), Math.Max(2.0f, 2.2f * DpiScale)))
+                    g.DrawPath(warnPen, rimPath);
+                return;
+            }
+
+            // Frameless style: no outer frame — just a refined glowing accent hairline beneath header
+            if (theme.StyleKind == CardStyleKind.Frameless)
+                return;
+
+            // Win11 Acrylic / Minimal Matte / Warm Paper: clean architectural 1px border (no exaggerated glass glare)
+            if (theme.StyleKind != CardStyleKind.LiquidGlass)
+            {
+                using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
+                using (Pen softEdge = new Pen(Color.FromArgb(theme.IsLightMenu ? 26 : 52, 0, 0, 0), 1f))
+                    g.DrawPath(softEdge, shadowPath);
+                using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
+                using (Pen flatPen = new Pen(theme.RimTopLeft, Math.Max(1.0f, 1.05f * DpiScale)))
+                    g.DrawPath(flatPen, rimPath);
+                return;
+            }
+
+            // Authentic Apple iOS 26 Liquid Glass layered Fresnel specular rim:
+            // 1. Subtle outer depth contact hairline so the glass lens floats in 3D over wallpaper
             using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
-            using (Pen darkEdge = new Pen(Color.FromArgb(46, 0, 0, 0), Math.Max(1f, 1.0f * DpiScale)))
+            using (Pen darkEdge = new Pen(Color.FromArgb(theme.IsLightMenu ? 42 : 68, 0, 0, 0), Math.Max(1f, 1.0f * DpiScale)))
                 g.DrawPath(darkEdge, shadowPath);
 
-            Rectangle rimR = new Rectangle(1, 1, w - 3, h - 3);
-            float strokeW = Math.Max(1.3f, 1.55f * DpiScale);
+            // 2. Primary directional studio specular glass rim (135° bright key light + 315° bounce light,
+            //    whispering soft in the opposing corners for unmistakable convex molten glass curvature)
+            float strokeW = Math.Max(1.35f, 1.6f * DpiScale);
             using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
+            using (LinearGradientBrush rimGrad = new LinearGradientBrush(rimR, theme.RimTopLeft, theme.RimBottomRight, 42f))
             {
-                if (_isDragOverlapping)
+                rimGrad.InterpolationColors = new ColorBlend(5)
                 {
-                    // Soft warm amber-coral rim indicates overlap (will auto-relocate to nearest free spot on release)
-                    using (Pen warnPen = new Pen(Color.FromArgb(235, 255, 162, 92), Math.Max(2.0f, 2.2f * DpiScale)))
-                        g.DrawPath(warnPen, rimPath);
-                }
-                else
-                {
-                    using (LinearGradientBrush rimGrad = new LinearGradientBrush(rimR, theme.RimTopLeft, theme.RimBottomRight, 42f))
+                    Colors = new[]
                     {
-                        rimGrad.InterpolationColors = new ColorBlend(3)
+                        theme.RimTopLeft,
+                        theme.RimMid,
+                        Color.FromArgb(Math.Max(30, theme.RimMid.A / 2), theme.RimMid.R, theme.RimMid.G, theme.RimMid.B),
+                        theme.RimMid,
+                        theme.RimBottomRight
+                    },
+                    Positions = new[] { 0.0f, 0.24f, 0.50f, 0.78f, 1.0f }
+                };
+                using (Pen rimPen = new Pen(rimGrad, strokeW))
+                    g.DrawPath(rimPen, rimPath);
+            }
+
+            // 3. Delicate inner chromatic-specular caustic highlight inset 2px inside the curved rim
+            Rectangle innerR = new Rectangle(2, 2, w - 5, h - 5);
+            if (innerR.Width > 8 && innerR.Height > 8)
+            {
+                using (GraphicsPath innerPath = CreateRoundRectPath(innerR, Math.Max(3, cr - 2)))
+                using (LinearGradientBrush innerGrad = new LinearGradientBrush(
+                    innerR,
+                    Color.FromArgb(theme.IsLightMenu ? 105 : 75, 255, 255, 255),
+                    Color.FromArgb(theme.IsLightMenu ? 65 : 50, 210, 232, 255),
+                    42f))
+                {
+                    innerGrad.InterpolationColors = new ColorBlend(3)
+                    {
+                        Colors = new[]
                         {
-                            Colors = new[] { theme.RimTopLeft, theme.RimMid, theme.RimBottomRight },
-                            Positions = new[] { 0.0f, 0.48f, 1.0f }
-                        };
-                        using (Pen rimPen = new Pen(rimGrad, strokeW))
-                            g.DrawPath(rimPen, rimPath);
-                    }
+                            Color.FromArgb(theme.IsLightMenu ? 105 : 75, 255, 248, 252),
+                            Color.FromArgb(14, 255, 255, 255),
+                            Color.FromArgb(theme.IsLightMenu ? 72 : 54, 206, 232, 255)
+                        },
+                        Positions = new[] { 0.0f, 0.52f, 1.0f }
+                    };
+                    using (Pen innerPen = new Pen(innerGrad, 1f))
+                        g.DrawPath(innerPen, innerPath);
                 }
             }
         }
@@ -3307,6 +3657,7 @@ namespace DeskFences
                 else
                 {
                     PumpAnimationIfDue();
+                    _manager.PumpActiveSiblingAnimations(Config.Id);
                 }
                 return;
             }
@@ -3402,6 +3753,7 @@ namespace DeskFences
             if (_lastDragCandidate == target)
             {
                 PumpAnimationIfDue();
+                _manager.PumpActiveSiblingAnimations(Config.Id);
                 return;
             }
             _lastDragCandidate = target;
@@ -4036,21 +4388,12 @@ namespace DeskFences
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
 
             string activeThemeId = _manager.GetGlobalThemeId();
-            var themeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE81E", DpiScale);
-            Win11MenuRenderer.StyleSubMenu(themeSub, menuLight, theme.AccentColor, DpiScale, true);
-            foreach (var preset in FenceTheme.PresetList)
-            {
-                string tid = preset.Key;
-                var mi = Win11MenuRenderer.CreateMenuItem(preset.Value, null, DpiScale, (s, e) =>
-                {
-                    _manager.ApplyThemeToAll(tid);
-                });
-                mi.GlassPreviewThemeId = tid;
-                mi.IsRadioItem = true;
-                mi.Checked = string.Equals(activeThemeId, tid, StringComparison.OrdinalIgnoreCase);
-                themeSub.DropDownItems.Add(mi);
-            }
-            menu.Items.Add(themeSub);
+            menu.Items.Add(Win11MenuRenderer.CreateStyleSubMenu(
+                activeThemeId,
+                menuLight,
+                theme.AccentColor,
+                DpiScale,
+                tid => _manager.ApplyThemeToAll(tid)));
 
             var accentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", DpiScale);
             Win11MenuRenderer.StyleSubMenu(accentSub, menuLight, theme.AccentColor, DpiScale, true);
@@ -4149,6 +4492,11 @@ namespace DeskFences
                     _renamePopup = null;
                 }
                 if (_titleFont != null) _titleFont.Dispose();
+                if (_widgetOpticalBmp != null)
+                {
+                    _widgetOpticalBmp.Dispose();
+                    _widgetOpticalBmp = null;
+                }
                 if (_oldSlotMask != null && !_oldSlotMask.IsDisposed)
                 {
                     _oldSlotMask.HideMask();
@@ -4381,6 +4729,9 @@ namespace DeskFences
         private readonly Rectangle[] _presetRects;
         private readonly int[] _presetValues = new[] { 0, 30, 60, 100 };
         private readonly Timer _caretTimer;
+        private readonly Stopwatch _notifyThrottle = Stopwatch.StartNew();
+        private long _lastNotifyMs = -1000;
+        private bool _hasDeferredNotify;
 
         private int _percent;
         private string _editBuffer;
@@ -4639,12 +4990,28 @@ namespace DeskFences
             return Rectangle.Inflate(_trackRect, (int)Math.Round(10 * _dpi), (int)Math.Round(11 * _dpi));
         }
 
-        private void UpdateFromSliderX(int x)
+        private void UpdateFromSliderX(int x, bool forceNotify = false)
         {
             double frac = (_trackRect.Width > 0) ? (x - _trackRect.X) / (double)_trackRect.Width : 0.0;
             int pct = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, frac)) * 100.0);
-            if (pct != _percent)
-                SetPercent(pct, true);
+            if (pct == _percent && !forceNotify) return;
+            _percent = pct;
+            _editBuffer = _percent.ToString();
+            _selectAllNumeric = false;
+            // Repaint slider thumb & numeric readout FIRST so the submenu stays 120fps responsive
+            Invalidate();
+            Update();
+            long nowMs = _notifyThrottle.ElapsedMilliseconds;
+            if (forceNotify || pct == 0 || pct == 100 || (nowMs - _lastNotifyMs) >= 24)
+            {
+                _lastNotifyMs = nowMs;
+                _hasDeferredNotify = false;
+                if (_onChanged != null) _onChanged(_percent);
+            }
+            else
+            {
+                _hasDeferredNotify = true;
+            }
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -4714,6 +5081,12 @@ namespace DeskFences
             {
                 _draggingSlider = false;
                 if (Capture) Capture = false;
+                if (_hasDeferredNotify)
+                {
+                    _hasDeferredNotify = false;
+                    _lastNotifyMs = _notifyThrottle.ElapsedMilliseconds;
+                    if (_onChanged != null) _onChanged(_percent);
+                }
             }
         }
 

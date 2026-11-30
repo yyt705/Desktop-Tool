@@ -393,10 +393,67 @@ namespace DeskFences
 
         public static void DrawWidgetGlassBody(Graphics g, FenceConfig cfg, FenceTheme theme, Rectangle bodyRect, int cornerRadius)
         {
+            DrawWidgetGlassBody(g, cfg, theme, bodyRect, cornerRadius, Rectangle.Empty, 1f, null);
+        }
+
+        internal static void DrawWidgetGlassBody(
+            Graphics g,
+            FenceConfig cfg,
+            FenceTheme theme,
+            Rectangle bodyRect,
+            int cornerRadius,
+            Rectangle cardScreenRect,
+            float dpiScale,
+            LiquidGlassOpticalEngine.OpticalSurface opticalSurface,
+            Bitmap cachedOpticalSlice = null)
+        {
             if (bodyRect.Width <= 4 || bodyRect.Height <= 4) return;
-            // Smooth 0%..100% glass opacity while keeping Alpha >= 12 so layered hit-testing
-            // ALWAYS receives mouse clicks inside widget cards even at 0% transparent glass.
             int pct = cfg.EffectiveOpacityPercent;
+
+            // Frameless style: ultra-minimal sheer clickable zone (Alpha=14) letting wallpaper breathe
+            if (theme.StyleKind == CardStyleKind.Frameless)
+            {
+                int framelessA = pct <= 0 ? 12 : Math.Max(14, Math.Min(110, (int)Math.Round(14 + pct * 0.72)));
+                using (GraphicsPath fp = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                using (Brush fb = new SolidBrush(Color.FromArgb(framelessA, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
+                    g.FillPath(fb, fp);
+                return;
+            }
+
+            if (pct > 0 && cachedOpticalSlice != null)
+            {
+                using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                {
+                    GraphicsState saved = g.Save();
+                    g.SetClip(glassPath, CombineMode.Intersect);
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                    g.DrawImage(cachedOpticalSlice, bodyRect, new Rectangle(0, 0, cachedOpticalSlice.Width, cachedOpticalSlice.Height), GraphicsUnit.Pixel);
+                    g.Restore(saved);
+                }
+                return;
+            }
+
+            // Real optical iOS 26 Liquid Glass / Win11 Acrylic / Matte / Paper surface when calibrated wallpaper is available
+            if (pct > 0 && opticalSurface != null && !cardScreenRect.IsEmpty)
+            {
+                using (Bitmap slice = LiquidGlassOpticalEngine.RenderCardSlice(
+                    opticalSurface, cardScreenRect, bodyRect, cornerRadius + 1, theme, pct, dpiScale, false, false))
+                {
+                    if (slice != null)
+                    {
+                        using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                        {
+                            GraphicsState saved = g.Save();
+                            g.SetClip(glassPath, CombineMode.Intersect);
+                            g.DrawImageUnscaled(slice, bodyRect.X, bodyRect.Y);
+                            g.Restore(saved);
+                        }
+                        return;
+                    }
+                }
+            }
+
+            // Fallback (live animated video wallpaper or 0% sheer clickable glass): keep Alpha >= 12 for hit-testing
             int targetAlpha = pct <= 0
                 ? 12
                 : Math.Max(16, Math.Min(250, (int)Math.Round(16 + pct * 2.34)));
@@ -414,7 +471,8 @@ namespace DeskFences
                     Positions = new[] { 0.0f, 0.40f, 1.0f }
                 };
                 g.FillPath(gb, glassPath);
-                g.FillPath(FrostedGlassTexture.GetBrush(), glassPath);
+                if (theme.StyleKind == CardStyleKind.LiquidGlass || theme.StyleKind == CardStyleKind.Win11Acrylic)
+                    g.FillPath(FrostedGlassTexture.GetBrush(), glassPath);
             }
         }
 

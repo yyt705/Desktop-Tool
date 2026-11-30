@@ -6,22 +6,73 @@ using System.Web.Script.Serialization;
 
 namespace DeskFences
 {
+    public enum CardStyleKind
+    {
+        LiquidGlass,   // Apple iOS 26 optical Liquid Glass (blur + vibrancy + SDF curved lens refraction + RGB dispersion + Fresnel rim)
+        Win11Acrylic,  // Windows 11 Fluent Acrylic matte frosted surface + neutral 1px elevation rim
+        MinimalMatte,  // Clean calm matte card + refined hairline border (zero gloss/refraction)
+        WarmPaper,     // Warm editorial ivory paper card + soft sepia-charcoal ink
+        Frameless      // Ultra-minimal borderless floating title bar + subtle accent underline
+    }
+
     public class FenceTheme
     {
         public string Id;
         public string Name;
-        public Color BodyGlaze;       // Ultra-sheer liquid glass glaze on body
-        public Color HeaderGlaze;     // Slightly brighter sheer glaze on header
+        public CardStyleKind StyleKind;
+        public Color BodyGlaze;       // Base surface glaze tint on body
+        public Color HeaderGlaze;     // Slightly brighter glaze on header
         public Color TopCaustic;      // Curved glass top light reflection
         public Color BottomBounce;    // Soft bottom inner rim bounce light
-        public Color RimTopLeft;      // Bright liquid-glass specular rim (top-left)
+        public Color RimTopLeft;      // Bright directional specular rim (top-left)
         public Color RimMid;          // Subtle mid-rim refraction
         public Color RimBottomRight;  // Secondary specular reflection (bottom-right)
-        public Color DividerColor;    // Whisper-thin glass divider
+        public Color DividerColor;    // Whisper-thin header/body divider
         public Color TextColor;
-        public bool TextShadow;       // Crisp subtle shadow for light text on clear glass
+        public bool TextShadow;       // Crisp subtle shadow for light text on dark/vivid glass
         public Color AccentColor;
         public bool IsLightMenu;
+
+        public sealed class StyleGroup
+        {
+            public string Key;
+            public string Name;
+            public string PreviewThemeId;
+            public CardStyleKind Kind;
+            public KeyValuePair<string, string>[] Variants;
+        }
+
+        public static readonly KeyValuePair<string, string>[] LiquidGlassColors = new[]
+        {
+            new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
+            new KeyValuePair<string, string>("liquid_ice",       "冰晶蓝白"),
+            new KeyValuePair<string, string>("liquid_obsidian",  "深曜黑曜"),
+            new KeyValuePair<string, string>("liquid_aqua",      "晴海蔚蓝"),
+            new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
+            new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
+            new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
+        };
+
+        public static readonly KeyValuePair<string, string>[] AcrylicVariants = new[]
+        {
+            new KeyValuePair<string, string>("acrylic_light", "浅色亚克力"),
+            new KeyValuePair<string, string>("acrylic_dark",  "深色亚克力"),
+        };
+
+        public static readonly KeyValuePair<string, string>[] MinimalVariants = new[]
+        {
+            new KeyValuePair<string, string>("minimal_light", "极简浅白"),
+            new KeyValuePair<string, string>("minimal_dark",  "极简深空"),
+        };
+
+        public static readonly StyleGroup[] StyleCatalog = new[]
+        {
+            new StyleGroup { Key = "liquid",    Name = "液态玻璃",     PreviewThemeId = "liquid_clear",    Kind = CardStyleKind.LiquidGlass,  Variants = LiquidGlassColors },
+            new StyleGroup { Key = "acrylic",   Name = "Win11 亚克力", PreviewThemeId = "acrylic_light",   Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
+            new StyleGroup { Key = "minimal",   Name = "极简磨砂",     PreviewThemeId = "minimal_light",   Kind = CardStyleKind.MinimalMatte, Variants = MinimalVariants },
+            new StyleGroup { Key = "paper",     Name = "暖白纸感",     PreviewThemeId = "paper_warm",      Kind = CardStyleKind.WarmPaper,    Variants = new[] { new KeyValuePair<string, string>("paper_warm", "暖白纸感") } },
+            new StyleGroup { Key = "frameless", Name = "极简无框",     PreviewThemeId = "frameless_clean", Kind = CardStyleKind.Frameless,    Variants = new[] { new KeyValuePair<string, string>("frameless_clean", "极简无框") } },
+        };
 
         // Fallback accent color if system DWM accent cannot be read
         public static readonly Color DefaultAccentColor = Color.FromArgb(0, 120, 212);
@@ -50,12 +101,49 @@ namespace DeskFences
 
         public static readonly KeyValuePair<string, string>[] PresetList = new[]
         {
-            new KeyValuePair<string, string>("liquid_clear",    "液态透明玻璃（默认）"),
-            new KeyValuePair<string, string>("liquid_ice",      "液态冰晶（浅色壁纸适配）"),
-            new KeyValuePair<string, string>("liquid_obsidian", "液态深曜玻璃"),
-            new KeyValuePair<string, string>("liquid_aqua",     "液态晴蓝玻璃"),
-            new KeyValuePair<string, string>("liquid_champagne","液态晨曦玻璃"),
+            new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
+            new KeyValuePair<string, string>("liquid_ice",       "冰晶蓝白"),
+            new KeyValuePair<string, string>("liquid_obsidian",  "深曜黑曜"),
+            new KeyValuePair<string, string>("liquid_aqua",      "晴海蔚蓝"),
+            new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
+            new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
+            new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
+            new KeyValuePair<string, string>("acrylic_light",    "浅色亚克力"),
+            new KeyValuePair<string, string>("acrylic_dark",     "深色亚克力"),
+            new KeyValuePair<string, string>("minimal_light",    "极简浅白"),
+            new KeyValuePair<string, string>("minimal_dark",     "极简深空"),
+            new KeyValuePair<string, string>("paper_warm",       "暖白纸感"),
+            new KeyValuePair<string, string>("frameless_clean",  "极简无框"),
         };
+
+        public static bool IsValidThemeId(string themeId)
+        {
+            if (string.IsNullOrWhiteSpace(themeId)) return false;
+            foreach (var kv in PresetList)
+                if (string.Equals(kv.Key, themeId.Trim(), StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        public static string NormalizeThemeId(string themeId)
+        {
+            if (string.IsNullOrWhiteSpace(themeId)) return "liquid_clear";
+            string t = themeId.Trim();
+            foreach (var kv in PresetList)
+                if (string.Equals(kv.Key, t, StringComparison.OrdinalIgnoreCase))
+                    return kv.Key;
+            return "liquid_clear";
+        }
+
+        public static bool ThemeMatchesGroup(string themeId, StyleGroup group)
+        {
+            if (group == null || group.Variants == null) return false;
+            string norm = NormalizeThemeId(themeId);
+            foreach (var v in group.Variants)
+                if (string.Equals(v.Key, norm, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
 
         public static string ColorToHex(Color c)
         {
@@ -107,22 +195,24 @@ namespace DeskFences
         public static FenceTheme Resolve(string themeId, string accentColorHex = null)
         {
             Color accent = ResolveAccentColor(themeId, accentColorHex);
-            switch (themeId)
+            string norm = NormalizeThemeId(themeId);
+            switch (norm)
             {
                 case "liquid_ice":
                     return new FenceTheme
                     {
                         Id = "liquid_ice",
-                        Name = "液态冰晶",
-                        BodyGlaze = Color.FromArgb(64, 245, 250, 255),
-                        HeaderGlaze = Color.FromArgb(178, 246, 250, 255),
-                        TopCaustic = Color.FromArgb(115, 255, 255, 255),
-                        BottomBounce = Color.FromArgb(48, 255, 255, 255),
-                        RimTopLeft = Color.FromArgb(235, 255, 255, 255),
-                        RimMid = Color.FromArgb(120, 225, 238, 255),
-                        RimBottomRight = Color.FromArgb(180, 255, 255, 255),
-                        DividerColor = Color.FromArgb(95, 255, 255, 255),
-                        TextColor = Color.FromArgb(20, 26, 36),
+                        Name = "冰晶蓝白",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(62, 236, 246, 255),
+                        HeaderGlaze = Color.FromArgb(148, 242, 249, 255),
+                        TopCaustic = Color.FromArgb(130, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(58, 224, 240, 255),
+                        RimTopLeft = Color.FromArgb(245, 255, 255, 255),
+                        RimMid = Color.FromArgb(125, 215, 236, 255),
+                        RimBottomRight = Color.FromArgb(195, 255, 255, 255),
+                        DividerColor = Color.FromArgb(88, 255, 255, 255),
+                        TextColor = Color.FromArgb(18, 26, 38),
                         TextShadow = false,
                         AccentColor = accent,
                         IsLightMenu = true
@@ -131,14 +221,15 @@ namespace DeskFences
                     return new FenceTheme
                     {
                         Id = "liquid_obsidian",
-                        Name = "液态深曜玻璃",
-                        BodyGlaze = Color.FromArgb(72, 16, 20, 30),
-                        HeaderGlaze = Color.FromArgb(168, 22, 26, 38),
-                        TopCaustic = Color.FromArgb(70, 255, 255, 255),
-                        BottomBounce = Color.FromArgb(34, 210, 228, 255),
-                        RimTopLeft = Color.FromArgb(200, 255, 255, 255),
-                        RimMid = Color.FromArgb(72, 200, 220, 255),
-                        RimBottomRight = Color.FromArgb(140, 220, 236, 255),
+                        Name = "深曜黑曜",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(92, 16, 20, 30),
+                        HeaderGlaze = Color.FromArgb(158, 20, 24, 36),
+                        TopCaustic = Color.FromArgb(84, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(44, 195, 220, 255),
+                        RimTopLeft = Color.FromArgb(215, 255, 255, 255),
+                        RimMid = Color.FromArgb(82, 190, 214, 255),
+                        RimBottomRight = Color.FromArgb(155, 215, 232, 255),
                         DividerColor = Color.FromArgb(62, 255, 255, 255),
                         TextColor = Color.FromArgb(248, 250, 255),
                         TextShadow = true,
@@ -149,15 +240,16 @@ namespace DeskFences
                     return new FenceTheme
                     {
                         Id = "liquid_aqua",
-                        Name = "液态晴蓝玻璃",
-                        BodyGlaze = Color.FromArgb(56, 128, 198, 255),
-                        HeaderGlaze = Color.FromArgb(164, 34, 88, 148),
-                        TopCaustic = Color.FromArgb(85, 235, 248, 255),
-                        BottomBounce = Color.FromArgb(40, 180, 230, 255),
-                        RimTopLeft = Color.FromArgb(225, 235, 248, 255),
-                        RimMid = Color.FromArgb(92, 165, 220, 255),
-                        RimBottomRight = Color.FromArgb(160, 210, 240, 255),
-                        DividerColor = Color.FromArgb(72, 220, 242, 255),
+                        Name = "晴海蔚蓝",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(64, 96, 182, 255),
+                        HeaderGlaze = Color.FromArgb(152, 30, 96, 168),
+                        TopCaustic = Color.FromArgb(108, 232, 248, 255),
+                        BottomBounce = Color.FromArgb(52, 164, 224, 255),
+                        RimTopLeft = Color.FromArgb(238, 236, 250, 255),
+                        RimMid = Color.FromArgb(105, 160, 220, 255),
+                        RimBottomRight = Color.FromArgb(180, 212, 244, 255),
+                        DividerColor = Color.FromArgb(78, 222, 244, 255),
                         TextColor = Color.FromArgb(250, 253, 255),
                         TextShadow = true,
                         AccentColor = accent,
@@ -167,36 +259,190 @@ namespace DeskFences
                     return new FenceTheme
                     {
                         Id = "liquid_champagne",
-                        Name = "液态晨曦玻璃",
-                        BodyGlaze = Color.FromArgb(56, 255, 224, 190),
-                        HeaderGlaze = Color.FromArgb(162, 118, 86, 58),
-                        TopCaustic = Color.FromArgb(88, 255, 248, 238),
-                        BottomBounce = Color.FromArgb(38, 255, 232, 205),
-                        RimTopLeft = Color.FromArgb(225, 255, 248, 238),
-                        RimMid = Color.FromArgb(90, 255, 226, 194),
-                        RimBottomRight = Color.FromArgb(160, 255, 240, 220),
-                        DividerColor = Color.FromArgb(72, 255, 242, 226),
+                        Name = "晨曦香槟",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(62, 255, 218, 176),
+                        HeaderGlaze = Color.FromArgb(152, 122, 86, 54),
+                        TopCaustic = Color.FromArgb(108, 255, 248, 236),
+                        BottomBounce = Color.FromArgb(48, 255, 226, 192),
+                        RimTopLeft = Color.FromArgb(238, 255, 248, 236),
+                        RimMid = Color.FromArgb(102, 255, 224, 188),
+                        RimBottomRight = Color.FromArgb(178, 255, 238, 214),
+                        DividerColor = Color.FromArgb(76, 255, 242, 224),
                         TextColor = Color.FromArgb(255, 252, 246),
                         TextShadow = true,
                         AccentColor = accent,
                         IsLightMenu = false
                     };
+                case "liquid_rose":
+                    return new FenceTheme
+                    {
+                        Id = "liquid_rose",
+                        Name = "樱绯粉晶",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(62, 255, 206, 226),
+                        HeaderGlaze = Color.FromArgb(148, 158, 72, 108),
+                        TopCaustic = Color.FromArgb(110, 255, 242, 248),
+                        BottomBounce = Color.FromArgb(50, 255, 214, 232),
+                        RimTopLeft = Color.FromArgb(240, 255, 245, 250),
+                        RimMid = Color.FromArgb(108, 255, 208, 228),
+                        RimBottomRight = Color.FromArgb(182, 255, 232, 242),
+                        DividerColor = Color.FromArgb(76, 255, 236, 244),
+                        TextColor = Color.FromArgb(255, 250, 253),
+                        TextShadow = true,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
+                case "liquid_emerald":
+                    return new FenceTheme
+                    {
+                        Id = "liquid_emerald",
+                        Name = "翠岚玉绿",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(60, 148, 234, 206),
+                        HeaderGlaze = Color.FromArgb(148, 24, 112, 88),
+                        TopCaustic = Color.FromArgb(106, 236, 255, 248),
+                        BottomBounce = Color.FromArgb(48, 176, 242, 220),
+                        RimTopLeft = Color.FromArgb(236, 240, 255, 250),
+                        RimMid = Color.FromArgb(100, 172, 236, 216),
+                        RimBottomRight = Color.FromArgb(176, 218, 248, 238),
+                        DividerColor = Color.FromArgb(74, 226, 250, 242),
+                        TextColor = Color.FromArgb(248, 255, 252),
+                        TextShadow = true,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
+                case "acrylic_light":
+                    return new FenceTheme
+                    {
+                        Id = "acrylic_light",
+                        Name = "浅色亚克力",
+                        StyleKind = CardStyleKind.Win11Acrylic,
+                        BodyGlaze = Color.FromArgb(172, 248, 249, 251),
+                        HeaderGlaze = Color.FromArgb(206, 251, 251, 252),
+                        TopCaustic = Color.FromArgb(32, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(18, 240, 242, 246),
+                        RimTopLeft = Color.FromArgb(155, 214, 218, 224),
+                        RimMid = Color.FromArgb(135, 206, 210, 218),
+                        RimBottomRight = Color.FromArgb(145, 204, 208, 216),
+                        DividerColor = Color.FromArgb(34, 0, 0, 0),
+                        TextColor = Color.FromArgb(25, 25, 27),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "acrylic_dark":
+                    return new FenceTheme
+                    {
+                        Id = "acrylic_dark",
+                        Name = "深色亚克力",
+                        StyleKind = CardStyleKind.Win11Acrylic,
+                        BodyGlaze = Color.FromArgb(178, 38, 39, 43),
+                        HeaderGlaze = Color.FromArgb(212, 44, 45, 50),
+                        TopCaustic = Color.FromArgb(22, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(14, 28, 30, 34),
+                        RimTopLeft = Color.FromArgb(118, 92, 96, 106),
+                        RimMid = Color.FromArgb(95, 76, 80, 90),
+                        RimBottomRight = Color.FromArgb(105, 82, 86, 96),
+                        DividerColor = Color.FromArgb(32, 255, 255, 255),
+                        TextColor = Color.FromArgb(245, 246, 248),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
+                case "minimal_light":
+                    return new FenceTheme
+                    {
+                        Id = "minimal_light",
+                        Name = "极简浅白",
+                        StyleKind = CardStyleKind.MinimalMatte,
+                        BodyGlaze = Color.FromArgb(218, 247, 248, 250),
+                        HeaderGlaze = Color.FromArgb(236, 252, 252, 254),
+                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(0, 255, 255, 255),
+                        RimTopLeft = Color.FromArgb(170, 212, 216, 224),
+                        RimMid = Color.FromArgb(170, 212, 216, 224),
+                        RimBottomRight = Color.FromArgb(170, 212, 216, 224),
+                        DividerColor = Color.FromArgb(28, 0, 0, 0),
+                        TextColor = Color.FromArgb(24, 28, 34),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "minimal_dark":
+                    return new FenceTheme
+                    {
+                        Id = "minimal_dark",
+                        Name = "极简深空",
+                        StyleKind = CardStyleKind.MinimalMatte,
+                        BodyGlaze = Color.FromArgb(220, 28, 31, 38),
+                        HeaderGlaze = Color.FromArgb(238, 34, 38, 46),
+                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(0, 255, 255, 255),
+                        RimTopLeft = Color.FromArgb(135, 68, 74, 88),
+                        RimMid = Color.FromArgb(135, 68, 74, 88),
+                        RimBottomRight = Color.FromArgb(135, 68, 74, 88),
+                        DividerColor = Color.FromArgb(30, 255, 255, 255),
+                        TextColor = Color.FromArgb(242, 244, 248),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
+                case "paper_warm":
+                    return new FenceTheme
+                    {
+                        Id = "paper_warm",
+                        Name = "暖白纸感",
+                        StyleKind = CardStyleKind.WarmPaper,
+                        BodyGlaze = Color.FromArgb(228, 250, 246, 238),
+                        HeaderGlaze = Color.FromArgb(244, 253, 250, 244),
+                        TopCaustic = Color.FromArgb(18, 255, 252, 245),
+                        BottomBounce = Color.FromArgb(18, 236, 228, 214),
+                        RimTopLeft = Color.FromArgb(180, 222, 212, 196),
+                        RimMid = Color.FromArgb(170, 214, 204, 188),
+                        RimBottomRight = Color.FromArgb(175, 210, 198, 182),
+                        DividerColor = Color.FromArgb(38, 110, 92, 68),
+                        TextColor = Color.FromArgb(46, 38, 30),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "frameless_clean":
+                    return new FenceTheme
+                    {
+                        Id = "frameless_clean",
+                        Name = "极简无框",
+                        StyleKind = CardStyleKind.Frameless,
+                        BodyGlaze = Color.FromArgb(22, 255, 255, 255),
+                        HeaderGlaze = Color.FromArgb(128, 248, 250, 254),
+                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(0, 255, 255, 255),
+                        RimTopLeft = Color.FromArgb(0, 255, 255, 255),
+                        RimMid = Color.FromArgb(0, 255, 255, 255),
+                        RimBottomRight = Color.FromArgb(0, 255, 255, 255),
+                        DividerColor = Color.FromArgb(110, accent.R, accent.G, accent.B),
+                        TextColor = Color.FromArgb(24, 28, 36),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
                 case "liquid_clear":
                 default:
-                    // Sheer frosted Liquid Glass body (~28%) + clearly legible frosted glass title bar (~65%)
+                    // Signature Apple iOS 26 Clear Liquid Glass: optical lens refraction + vibrant crystal frost
                     return new FenceTheme
                     {
                         Id = "liquid_clear",
-                        Name = "液态透明玻璃",
-                        BodyGlaze = Color.FromArgb(52, 246, 249, 255),
-                        HeaderGlaze = Color.FromArgb(168, 244, 248, 254),
-                        TopCaustic = Color.FromArgb(98, 255, 255, 255),
-                        BottomBounce = Color.FromArgb(42, 255, 255, 255),
-                        RimTopLeft = Color.FromArgb(228, 255, 255, 255),
-                        RimMid = Color.FromArgb(88, 255, 255, 255),
-                        RimBottomRight = Color.FromArgb(162, 255, 255, 255),
-                        DividerColor = Color.FromArgb(86, 255, 255, 255),
-                        TextColor = Color.FromArgb(22, 28, 38),
+                        Name = "清透玻璃",
+                        StyleKind = CardStyleKind.LiquidGlass,
+                        BodyGlaze = Color.FromArgb(48, 244, 248, 255),
+                        HeaderGlaze = Color.FromArgb(132, 246, 250, 255),
+                        TopCaustic = Color.FromArgb(126, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(52, 255, 255, 255),
+                        RimTopLeft = Color.FromArgb(242, 255, 255, 255),
+                        RimMid = Color.FromArgb(98, 240, 248, 255),
+                        RimBottomRight = Color.FromArgb(192, 255, 255, 255),
+                        DividerColor = Color.FromArgb(84, 255, 255, 255),
+                        TextColor = Color.FromArgb(20, 26, 36),
                         TextShadow = false,
                         AccentColor = accent,
                         IsLightMenu = true
@@ -735,15 +981,16 @@ namespace DeskFences
                         f.MemberIconNames.RemoveAll(string.IsNullOrWhiteSpace);
                         if (f.MemberIconNames.Count > 0) cfg._loadedLegacyMembers = true;
                     }
-                    if (string.IsNullOrEmpty(f.ThemeId) || !f.ThemeId.StartsWith("liquid_"))
-                        f.ThemeId = "liquid_clear";
+                    f.ThemeId = FenceTheme.NormalizeThemeId(f.ThemeId);
                     f.AccentColorHex = FenceTheme.NormalizeAccentSetting(f.AccentColorHex);
                     if (f.BackdropOpacity < 0.0 || f.BackdropOpacity > 1.6) f.BackdropOpacity = 1.0;
                     if (f.GlassOpacityPercent.HasValue)
                         f.GlassOpacityPercent = Math.Max(0, Math.Min(100, f.GlassOpacityPercent.Value));
                     f.HeaderOpacity = 1.0;
                 }
-                bool hasExplicitGlobalTheme = !string.IsNullOrEmpty(cfg.GlobalThemeId) && cfg.GlobalThemeId.StartsWith("liquid_");
+                bool hasExplicitGlobalTheme = FenceTheme.IsValidThemeId(cfg.GlobalThemeId);
+                if (hasExplicitGlobalTheme)
+                    cfg.GlobalThemeId = FenceTheme.NormalizeThemeId(cfg.GlobalThemeId);
                 bool hasExplicitGlobalAccent = cfg.GlobalAccentColorHex != null;
                 bool hasExplicitGlobalOpacity = cfg.GlobalOpacityPercent.HasValue;
                 if (hasExplicitGlobalOpacity)

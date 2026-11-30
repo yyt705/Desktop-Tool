@@ -302,6 +302,10 @@ namespace DeskFences
         private IntPtr _winEventHook = IntPtr.Zero;
         private NativeMethods.WinEventDelegate _fgWinEventProc;
         private IntPtr _fgWinEventHook = IntPtr.Zero;
+        private NativeMethods.WinEventDelegate _reorderWinEventProc;
+        private IntPtr _reorderWinEventHook = IntPtr.Zero;
+        private NativeMethods.WinEventDelegate _minWinEventProc;
+        private IntPtr _minWinEventHook = IntPtr.Zero;
         private Timer _zOrderRepairTimer;
         private FileSystemWatcher _desktopWatcher;
         private FileSystemWatcher _commonDesktopWatcher;
@@ -438,7 +442,7 @@ namespace DeskFences
             _watchTimer.Tick += OnWatchTimerTick;
             RefreshDesktopHostHandles(false);
             if (DesktopReady && _controller.IsOutOfProcessHost())
-                DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty));
+                DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), () => PostDesktopUpdate(RefreshAllOpticalVisuals));
             _watchTimer.Start();
             SyncWidgetTimerState();
 
@@ -513,7 +517,15 @@ namespace DeskFences
                 {
                     if (_uiInvoker != null && _uiInvoker.IsHandleCreated && !_exiting)
                     {
-                        try { _uiInvoker.BeginInvoke((Action)(() => ScheduleZOrderRepairFollowUp(true))); }
+                        try
+                        {
+                            _uiInvoker.BeginInvoke((Action)(() =>
+                            {
+                                if (DesktopReady && !_isMutatingFence && !_isDrawingRegion)
+                                    EnsureChromeAboveDesktop(false);
+                                ScheduleZOrderRepairFollowUp(true);
+                            }));
+                        }
                         catch { }
                     }
                 }
@@ -1486,6 +1498,28 @@ namespace DeskFences
                     0,
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+                // Desktop shell reorder hook: fires within the same frame when Explorer reorders Progman/WorkerW on Win+D!
+                _reorderWinEventProc = OnDesktopReorderWinEvent;
+                _reorderWinEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_OBJECT_REORDER,
+                    NativeMethods.EVENT_OBJECT_REORDER,
+                    IntPtr.Zero,
+                    _reorderWinEventProc,
+                    pid,
+                    0,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+                // Minimize start/end hook: catches Win+D / Win+M transitions before Explorer finishes raising DesktopOwner!
+                _minWinEventProc = OnMinimizeWinEvent;
+                _minWinEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_SYSTEM_MINIMIZESTART,
+                    NativeMethods.EVENT_SYSTEM_MINIMIZEEND,
+                    IntPtr.Zero,
+                    _minWinEventProc,
+                    0,
+                    0,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
             }
             catch { _winEventHook = IntPtr.Zero; }
         }
@@ -1502,11 +1536,56 @@ namespace DeskFences
                 try { NativeMethods.UnhookWinEvent(_fgWinEventHook); } catch { }
                 _fgWinEventHook = IntPtr.Zero;
             }
+            if (_reorderWinEventHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWinEvent(_reorderWinEventHook); } catch { }
+                _reorderWinEventHook = IntPtr.Zero;
+            }
+            if (_minWinEventHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWinEvent(_minWinEventHook); } catch { }
+                _minWinEventHook = IntPtr.Zero;
+            }
             if (_zOrderRepairTimer != null)
             {
                 try { _zOrderRepairTimer.Stop(); _zOrderRepairTimer.Dispose(); } catch { }
                 _zOrderRepairTimer = null;
             }
+        }
+
+        private void OnDesktopReorderWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            if (hWinEventHook != _reorderWinEventHook || _exiting || !DesktopReady || _forms.Count == 0)
+                return;
+            if (_isMutatingFence || _isDrawingRegion) return;
+            // React only to top-level desktop window reorders (ignore ListView child item reorders)
+            if (idObject != 0) return;
+            if (hwnd != IntPtr.Zero && hwnd != _controller.DesktopOwner && hwnd != _controller.DefView)
+                return;
+            EnsureChromeAboveDesktop(false);
+        }
+
+        private void OnMinimizeWinEvent(
+            IntPtr hWinEventHook,
+            uint eventType,
+            IntPtr hwnd,
+            int idObject,
+            int idChild,
+            uint dwEventThread,
+            uint dwmsEventTime)
+        {
+            if (hWinEventHook != _minWinEventHook || _exiting || !DesktopReady || _forms.Count == 0)
+                return;
+            if (_isMutatingFence || _isDrawingRegion) return;
+            EnsureChromeAboveDesktop(false);
+            ScheduleZOrderRepairFollowUp(false);
         }
 
         private void OnForegroundWinEvent(
@@ -1545,7 +1624,7 @@ namespace DeskFences
             _zOrderRepairPassesRemaining = Math.Max(_zOrderRepairPassesRemaining, multiPass ? 3 : 1);
             if (_zOrderRepairTimer == null)
             {
-                _zOrderRepairTimer = new Timer { Interval = 70 };
+                _zOrderRepairTimer = new Timer { Interval = 12 };
                 _zOrderRepairTimer.Tick += (s, e) =>
                 {
                     if (_zOrderRepairTimer != null) _zOrderRepairTimer.Stop();
@@ -1554,13 +1633,13 @@ namespace DeskFences
                         EnsureChromeAboveDesktop(false);
                     if (--_zOrderRepairPassesRemaining > 0 && _zOrderRepairTimer != null)
                     {
-                        _zOrderRepairTimer.Interval = _zOrderRepairPassesRemaining == 1 ? 180 : 90;
+                        _zOrderRepairTimer.Interval = _zOrderRepairPassesRemaining == 1 ? 90 : 36;
                         _zOrderRepairTimer.Start();
                     }
                 };
             }
             _zOrderRepairTimer.Stop();
-            _zOrderRepairTimer.Interval = multiPass ? 55 : 90;
+            _zOrderRepairTimer.Interval = multiPass ? 12 : 36;
             _zOrderRepairTimer.Start();
         }
 
@@ -1686,6 +1765,7 @@ namespace DeskFences
             if (owner == IntPtr.Zero || !NativeMethods.IsWindow(owner))
                 return;
 
+            List<FenceChromeForm> batchLift = null;
             foreach (var form in _forms.Values)
             {
                 if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting)
@@ -1697,13 +1777,67 @@ namespace DeskFences
                     NativeMethods.ShowWindow(form.Handle, NativeMethods.SW_SHOWNOACTIVATE);
                     form.RedrawLayeredSurface();
                     form.SyncBackdrop();
-                    form.SendToDesktopBottom();
+                    if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
+                    batchLift.Add(form);
                     continue;
                 }
                 if (force || IsWindowMisplacedRelativeToDesktop(form.Handle, owner, IsOwnOverlayWindow))
                 {
-                    form.SendToDesktopBottom();
+                    if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
+                    batchLift.Add(form);
                 }
+            }
+
+            if (batchLift == null || batchLift.Count == 0)
+                return;
+
+            // Lift ALL misplaced fence headers atomically in ONE DWM transaction via BeginDeferWindowPos
+            // so Win+D transitions never flash individual headers sequentially across frames!
+            IntPtr after = ComputeChromeInsertAfterForOwner(owner, IntPtr.Zero, IsOwnOverlayWindow);
+            const uint swpFlags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                                  NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+
+            for (int i = 0; i < batchLift.Count; i++)
+                batchLift[i].SetApplyingZOrderAnchor(true);
+            try
+            {
+                IntPtr hdwp = NativeMethods.BeginDeferWindowPos(batchLift.Count);
+                if (hdwp != IntPtr.Zero)
+                {
+                    IntPtr prevAnchor = after;
+                    for (int i = 0; i < batchLift.Count; i++)
+                    {
+                        var f = batchLift[i];
+                        if (f.IsDisposed || !f.IsHandleCreated) continue;
+                        hdwp = NativeMethods.DeferWindowPos(hdwp, f.Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
+                        if (hdwp == IntPtr.Zero) break;
+                        prevAnchor = f.Handle;
+                    }
+                    if (hdwp != IntPtr.Zero)
+                        NativeMethods.EndDeferWindowPos(hdwp);
+                }
+
+                // Fallback verification: if any window is still behind DesktopOwner (e.g. transient anchor vanished),
+                // lift it directly to HWND_TOP without altering owner Z-order.
+                for (int i = 0; i < batchLift.Count; i++)
+                {
+                    var f = batchLift[i];
+                    if (f.IsDisposed || !f.IsHandleCreated) continue;
+                    if (IsWindowBehindDesktop(f.Handle, owner))
+                        NativeMethods.SetWindowPos(f.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, swpFlags);
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < batchLift.Count; i++)
+                    batchLift[i].SetApplyingZOrderAnchor(false);
+            }
+
+            for (int i = 0; i < batchLift.Count; i++)
+            {
+                var f = batchLift[i];
+                if (!f.IsDisposed && f.Backdrop != null && !f.Backdrop.IsDisposed)
+                    f.Backdrop.SendToDesktopBottom();
             }
         }
 
@@ -2201,6 +2335,8 @@ namespace DeskFences
             if (e.Category == UserPreferenceCategory.Desktop)
             {
                 DesktopWallpaperCache.Invalidate();
+                if (DesktopReady && _controller.IsOutOfProcessHost())
+                    DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), () => PostDesktopUpdate(RefreshAllOpticalVisuals));
                 PostDesktopUpdate(ScheduleDebouncedDisplaySwitch);
             }
             else if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Color)
@@ -2211,6 +2347,31 @@ namespace DeskFences
                     foreach (var form in _forms.Values) form.RefreshVisuals();
                 });
             }
+        }
+
+        private void RefreshAllOpticalVisuals()
+        {
+            if (_exiting || _forms == null) return;
+            foreach (var form in _forms.Values)
+            {
+                if (form != null && !form.IsDisposed && form.IsHandleCreated && !form.IsInteracting)
+                    form.RefreshVisuals();
+            }
+        }
+
+        internal LiquidGlassOpticalEngine.OpticalSurface GetOpticalWallpaperSurface(Rectangle cardScreenRect)
+        {
+            if (!DesktopReady || !_controller.IsOutOfProcessHost()) return null;
+            bool isCached;
+            var surface = LiquidGlassOpticalEngine.TryGetCachedSurfaceForRect(cardScreenRect, out isCached);
+            if (isCached) return surface;
+            // Never block UI thread decoding/blurring wallpaper: build once off-thread & repaint when ready!
+            LiquidGlassOpticalEngine.EnsureSurfaceAsync(
+                cardScreenRect,
+                NativeMethods.FindDesktopWallpaperWorker(),
+                CaptureWallpaperCalibrationContext(cardScreenRect),
+                () => PostDesktopUpdate(RefreshAllOpticalVisuals));
+            return null;
         }
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
@@ -2238,11 +2399,11 @@ namespace DeskFences
         {
             if (Config != null)
             {
-                if (!string.IsNullOrEmpty(Config.GlobalThemeId) && Config.GlobalThemeId.StartsWith("liquid_"))
-                    return Config.GlobalThemeId;
+                if (FenceTheme.IsValidThemeId(Config.GlobalThemeId))
+                    return FenceTheme.NormalizeThemeId(Config.GlobalThemeId);
                 if (Config.Fences != null && Config.Fences.Count > 0 &&
-                    !string.IsNullOrEmpty(Config.Fences[0].ThemeId) && Config.Fences[0].ThemeId.StartsWith("liquid_"))
-                    return Config.Fences[0].ThemeId;
+                    FenceTheme.IsValidThemeId(Config.Fences[0].ThemeId))
+                    return FenceTheme.NormalizeThemeId(Config.Fences[0].ThemeId);
             }
             return "liquid_clear";
         }
@@ -2292,9 +2453,7 @@ namespace DeskFences
 
         public void ApplyThemeToAll(string themeId)
         {
-            string norm = (!string.IsNullOrEmpty(themeId) && themeId.StartsWith("liquid_"))
-                ? themeId
-                : "liquid_clear";
+            string norm = FenceTheme.NormalizeThemeId(themeId);
             Config.GlobalThemeId = norm;
             if (Config.Fences != null)
             {
@@ -2393,18 +2552,12 @@ namespace DeskFences
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
             string curThemeId = GetGlobalThemeId();
-            var trayThemeSub = Win11MenuRenderer.CreateMenuItem("全局液态玻璃风格", "\uE81E", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(trayThemeSub, sysLight, accent, dpiScale, true);
-            foreach (var preset in FenceTheme.PresetList)
-            {
-                string tid = preset.Key;
-                var mi = Win11MenuRenderer.CreateMenuItem(preset.Value, null, dpiScale, (s, e) => ApplyThemeToAll(tid));
-                mi.GlassPreviewThemeId = tid;
-                mi.IsRadioItem = true;
-                mi.Checked = string.Equals(curThemeId, tid, StringComparison.OrdinalIgnoreCase);
-                trayThemeSub.DropDownItems.Add(mi);
-            }
-            menu.Items.Add(trayThemeSub);
+            menu.Items.Add(Win11MenuRenderer.CreateStyleSubMenu(
+                curThemeId,
+                sysLight,
+                accent,
+                dpiScale,
+                tid => ApplyThemeToAll(tid)));
 
             string curAccentNorm = GetGlobalAccentSetting();
             var trayAccentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", dpiScale);
@@ -2440,7 +2593,9 @@ namespace DeskFences
             menu.Opening += (s, e) =>
             {
                 int latestPct = GetGlobalOpacityPercent();
-                trayOpacitySub.Text = string.Format("全局透明度 ({0}%)", latestPct);
+                string lbl = string.Format("全局透明度 ({0}%)", latestPct);
+                trayOpacitySub.LiveText = lbl;
+                trayOpacitySub.Text = lbl;
                 if (trayOpacityHost != null && !trayOpacityHost.IsDisposed)
                     trayOpacityHost.SliderControl.SetPercent(latestPct, false);
             };
@@ -2538,7 +2693,13 @@ namespace DeskFences
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Icon = _trayAppIcon;
             UpdateTrayStates();
-            if (oldMenu != null) oldMenu.Dispose();
+            if (oldMenu != null)
+            {
+                if (_uiInvoker != null && _uiInvoker.IsHandleCreated && !_exiting)
+                    PostDesktopUpdate(() => { try { if (!oldMenu.IsDisposed) oldMenu.Dispose(); } catch { } });
+                else
+                    try { oldMenu.Dispose(); } catch { }
+            }
             if (oldIcon != null) oldIcon.Dispose();
         }
 
@@ -2943,7 +3104,7 @@ namespace DeskFences
         internal int CurrentHostGeneration { get { return _controller.HostGeneration; } }
         internal long SessionElapsedMs { get { return _sessionClock.ElapsedMilliseconds; } }
         internal int GetDesktopItemCount() { return _controller.GetDesktopItemCount(); }
-        internal bool IsOutOfProcessDesktopHost() { return _controller.IsOutOfProcessHost(); }
+        internal bool IsOutOfProcessDesktopHost() { return _controller != null && _controller.IsOutOfProcessHost(); }
         internal int ControllerFullScanCount { get { return _controller.FullScanCount; } }
 
         internal bool IsDesktopListViewForeground()
@@ -4748,6 +4909,19 @@ namespace DeskFences
                         }
                     }
                 }
+            }
+        }
+
+        internal void PumpActiveSiblingAnimations(string excludeFenceId)
+        {
+            if (_forms == null || _forms.Count <= 1 || _exiting) return;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(kv.Key, excludeFenceId, StringComparison.Ordinal))
+                    continue;
+                var sibling = kv.Value;
+                if (sibling != null && sibling.IsAnimating && !sibling.IsInteracting)
+                    sibling.PumpAnimationIfDueFromPeer();
             }
         }
 
