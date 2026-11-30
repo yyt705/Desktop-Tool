@@ -307,10 +307,53 @@ namespace DeskFences
             });
         }
 
+        private static void CheckInlineTextPopupGeometryAndStyle()
+        {
+            var lightTheme = FenceTheme.Resolve("liquid_clear");
+            var darkTheme = FenceTheme.Resolve("liquid_obsidian");
+
+            // Single-line rename pill requested at short height (26px, well below Win32 SM_CYMIN ~39-48px):
+            // WM_GETMINMAXINFO override MUST preserve exact height (zero dangling bottom blank strip!)
+            using (var font = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var popup = new InlineTextPopupForm(new Rectangle(120, 120, 260, 26), "工具", font, lightTheme, 1f, false))
+            {
+                popup.Show();
+                Application.DoEvents();
+                Check(popup.Height == 26 && popup.ClientSize.Height == 26,
+                    "Single-line InlineTextPopupForm must keep exact requested height (26px) without Win32 SM_CYMIN inflation! Got H=" +
+                    popup.Height + " ClientH=" + popup.ClientSize.Height);
+                Check(popup.InputBox.BorderStyle == BorderStyle.None,
+                    "InlineTextPopupForm InputBox must be borderless (no harsh black FixedSingle box).");
+                Check(popup.InputBox.BackColor == popup.BackColor,
+                    "InputBox BackColor must match pill fill seamlessly.");
+                int centerErr = Math.Abs((popup.InputBox.Top + popup.InputBox.Bottom) - popup.ClientSize.Height);
+                Check(popup.InputBox.Top >= 2 && popup.InputBox.Bottom <= popup.ClientSize.Height - 1 && centerErr <= 2,
+                    "InputBox must be vertically centered inside the pill without leaving a bottom blank bar! Box=" +
+                    popup.InputBox.Bounds + " Client=" + popup.ClientSize);
+                Check(popup.InputBox.Left >= 8 && (popup.ClientSize.Width - popup.InputBox.Right) >= 8,
+                    "InputBox must have comfortable horizontal inner padding inside the pill! Box=" + popup.InputBox.Bounds);
+                popup.Close();
+            }
+
+            // Dark-theme multiline note popup
+            using (var font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var notePopup = new InlineTextPopupForm(new Rectangle(140, 140, 240, 96), "多行便签", font, darkTheme, 1f, true))
+            {
+                notePopup.Show();
+                Application.DoEvents();
+                Check(notePopup.Height == 96 && notePopup.InputBox.Multiline && notePopup.InputBox.BorderStyle == BorderStyle.None,
+                    "Multiline InlineTextPopupForm must preserve exact height and borderless styling.");
+                Check(notePopup.InputBox.ForeColor.R > 200 && notePopup.BackColor.R < 60,
+                    "Dark theme inline popup must render high-contrast light text on dark frosted pill.");
+                notePopup.Close();
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
+            CheckInlineTextPopupGeometryAndStyle();
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
         }
     }

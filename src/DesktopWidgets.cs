@@ -1643,30 +1643,19 @@ namespace DeskFences
             FenceTheme theme = FenceTheme.Resolve(form.Config.ThemeId);
             float dpi = form.DpiScale;
             int padX = Math.Max(10, (int)Math.Round(12 * dpi));
-            int boxH = Math.Max(28, (int)Math.Round(30 * dpi));
             int popupW = Math.Max(140, form.Width - padX * 2);
 
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,
-                ShowInTaskbar = false,
-                TopMost = true,
-                StartPosition = FormStartPosition.Manual,
-                BackColor = theme.IsLightMenu ? Color.FromArgb(248, 250, 253) : Color.FromArgb(36, 40, 50),
-                Bounds = new Rectangle(form.Left + padX, form.Top + form.HeaderHeight + Math.Max(8, (int)(9 * dpi)), popupW, boxH)
-            };
-            popup.HandleCreated += (s, e) => NativeMethods.ApplyWin11RoundedCorners(popup.Handle);
-
             Font boxFont = new Font("Microsoft YaHei UI", 12.5f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
-            var box = new TextBox
-            {
-                Text = existing != null ? existing.Text : "",
-                Font = boxFont,
-                BackColor = popup.BackColor,
-                ForeColor = theme.IsLightMenu ? Color.FromArgb(22, 28, 38) : Color.White,
-                Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle
-            };
+            int boxH = InlineTextPopupForm.ComputeSingleLinePillHeight(boxFont, dpi, Math.Max(30, (int)Math.Round(34 * dpi)));
+
+            var popup = new InlineTextPopupForm(
+                new Rectangle(form.Left + padX, form.Top + form.HeaderHeight + Math.Max(8, (int)(9 * dpi)), popupW, boxH),
+                existing != null ? existing.Text : "",
+                boxFont,
+                theme,
+                dpi,
+                multiline: false);
+            TextBox box = popup.InputBox;
             popup.Disposed += (s, ev) => boxFont.Dispose();
 
             bool closed = false;
@@ -1701,9 +1690,8 @@ namespace DeskFences
                 if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; commit(true, existing == null); }
                 else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; commit(false, false); }
             };
-            box.LostFocus += (s, ev) => commit(true, false);
+            popup.Deactivate += (s, ev) => commit(true, false);
 
-            popup.Controls.Add(box);
             form.AttachInlinePopup(popup);
             popup.Show();
             popup.Activate();
@@ -1721,35 +1709,19 @@ namespace DeskFences
             int footH = Math.Max(28, (int)Math.Round(30 * dpi));
             var data = form.Config.EnsureWidgetData();
 
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,
-                ShowInTaskbar = false,
-                TopMost = true,
-                StartPosition = FormStartPosition.Manual,
-                BackColor = theme.IsLightMenu ? Color.FromArgb(248, 250, 253) : Color.FromArgb(34, 38, 48),
-                Bounds = new Rectangle(
+            Font boxFont = new Font("Microsoft YaHei UI", 12.5f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            var popup = new InlineTextPopupForm(
+                new Rectangle(
                     form.Left + padX,
                     form.Top + form.HeaderHeight + padY,
                     Math.Max(140, form.Width - padX * 2),
-                    Math.Max(70, form.Height - form.HeaderHeight - padY * 2 - footH))
-            };
-            popup.HandleCreated += (s, e) => NativeMethods.ApplyWin11RoundedCorners(popup.Handle);
-
-            Font boxFont = new Font("Microsoft YaHei UI", 12.5f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
-            var box = new TextBox
-            {
-                Multiline = true,
-                AcceptsReturn = true,
-                WordWrap = true,
-                ScrollBars = ScrollBars.Vertical,
-                Text = data.NoteText ?? "",
-                Font = boxFont,
-                BackColor = popup.BackColor,
-                ForeColor = theme.IsLightMenu ? Color.FromArgb(22, 28, 38) : Color.White,
-                Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle
-            };
+                    Math.Max(70, form.Height - form.HeaderHeight - padY * 2 - footH)),
+                data.NoteText ?? "",
+                boxFont,
+                theme,
+                dpi,
+                multiline: true);
+            TextBox box = popup.InputBox;
             popup.Disposed += (s, ev) => boxFont.Dispose();
 
             bool closed = false;
@@ -1773,9 +1745,8 @@ namespace DeskFences
                 if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; finish(false); }
                 else if (ev.Control && ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; finish(true); }
             };
-            box.LostFocus += (s, ev) => finish(true);
+            popup.Deactivate += (s, ev) => finish(true);
 
-            popup.Controls.Add(box);
             form.AttachInlinePopup(popup);
             popup.Show();
             popup.Activate();
@@ -1793,30 +1764,18 @@ namespace DeskFences
             data.CalendarNotes.TryGetValue(dateKey, out cur);
 
             int padX = Math.Max(10, (int)Math.Round(12 * dpi));
-            int boxH = Math.Max(28, (int)Math.Round(30 * dpi));
+            Font boxFont = new Font("Microsoft YaHei UI", 12f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            int boxH = InlineTextPopupForm.ComputeSingleLinePillHeight(boxFont, dpi, Math.Max(30, (int)Math.Round(34 * dpi)));
             int popupY = Math.Max(form.Top + form.HeaderHeight + 6, form.Bottom - boxH - Math.Max(10, (int)(12 * dpi)));
 
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,
-                ShowInTaskbar = false,
-                TopMost = true,
-                StartPosition = FormStartPosition.Manual,
-                BackColor = theme.IsLightMenu ? Color.FromArgb(248, 250, 253) : Color.FromArgb(34, 38, 48),
-                Bounds = new Rectangle(form.Left + padX, popupY, Math.Max(140, form.Width - padX * 2), boxH)
-            };
-            popup.HandleCreated += (s, e) => NativeMethods.ApplyWin11RoundedCorners(popup.Handle);
-
-            Font boxFont = new Font("Microsoft YaHei UI", 12f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
-            var box = new TextBox
-            {
-                Text = cur ?? "",
-                Font = boxFont,
-                BackColor = popup.BackColor,
-                ForeColor = theme.IsLightMenu ? Color.FromArgb(22, 28, 38) : Color.White,
-                Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle
-            };
+            var popup = new InlineTextPopupForm(
+                new Rectangle(form.Left + padX, popupY, Math.Max(140, form.Width - padX * 2), boxH),
+                cur ?? "",
+                boxFont,
+                theme,
+                dpi,
+                multiline: false);
+            TextBox box = popup.InputBox;
             popup.Disposed += (s, ev) => boxFont.Dispose();
 
             bool closed = false;
@@ -1844,9 +1803,8 @@ namespace DeskFences
                 if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; finish(true); }
                 else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; finish(false); }
             };
-            box.LostFocus += (s, ev) => finish(true);
+            popup.Deactivate += (s, ev) => finish(true);
 
-            popup.Controls.Add(box);
             form.AttachInlinePopup(popup);
             popup.Show();
             popup.Activate();

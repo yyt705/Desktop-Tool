@@ -87,9 +87,13 @@ namespace DeskFences
         public const int RGN_OR = 2;
         public const int RGN_DIFF = 4;
 
-        // DWM Rounded Corners
+        // DWM Rounded Corners & Border Color
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+        public const int DWMWA_BORDER_COLOR = 34;
         public const int DWMWCP_ROUND = 2;
+        public const int DWMWCP_ROUNDSMALL = 3;
+        public const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
+        public const int WM_GETMINMAXINFO = 0x0024;
 
         // DPI Awareness Context
         public static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
@@ -272,6 +276,16 @@ namespace DeskFences
         {
             public int X;
             public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MINMAXINFO
+        {
+            public POINT ptReserved;
+            public POINT ptMaxSize;
+            public POINT ptMaxPosition;
+            public POINT ptMinTrackSize;
+            public POINT ptMaxTrackSize;
         }
 
         [StructLayout(LayoutKind.Sequential)]
@@ -1320,12 +1334,22 @@ namespace DeskFences
             return Color.FromArgb(0, 103, 192); // Win11 default Fluent Blue
         }
 
-        public static void ApplyWin11RoundedCorners(IntPtr hwnd)
+        public static bool ApplyWin11RoundedCorners(IntPtr hwnd, bool small = false)
         {
             try
             {
-                int pref = DWMWCP_ROUND;
-                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int));
+                int pref = small ? DWMWCP_ROUNDSMALL : DWMWCP_ROUND;
+                return DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref pref, sizeof(int)) == 0;
+            }
+            catch { return false; }
+        }
+
+        public static void SetWin11WindowBorderNone(IntPtr hwnd)
+        {
+            try
+            {
+                int color = DWMWA_COLOR_NONE;
+                DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref color, sizeof(int));
             }
             catch { }
         }

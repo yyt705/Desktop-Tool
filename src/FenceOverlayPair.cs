@@ -729,6 +729,7 @@ namespace DeskFences
         private List<ResizeMemberTrack> _resizeTracks;
 
         private Form _renamePopup;
+        private bool _isHeaderRenaming;
         private Font _titleFont;
         private readonly WidgetRuntimeState _widgetState = new WidgetRuntimeState();
         internal WidgetRuntimeState WidgetState { get { return _widgetState; } }
@@ -1120,12 +1121,16 @@ namespace DeskFences
 
         private void CloseRenamePopup()
         {
+            bool wasHeaderRenaming = _isHeaderRenaming;
+            _isHeaderRenaming = false;
             if (_renamePopup != null)
             {
                 var p = _renamePopup;
                 _renamePopup = null;
                 try { p.Close(); p.Dispose(); } catch { }
             }
+            if (wasHeaderRenaming && _desktopVisible && !IsDisposed && IsHandleCreated)
+                RedrawLayeredSurface();
         }
 
         public void RefreshVisuals()
@@ -2059,11 +2064,13 @@ namespace DeskFences
             else
                 DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), theme);
 
-            // 6. Title text (guard narrow 1-col frames so text never overlaps menu dots)
+            // 6. Title text (guard narrow 1-col frames so text never overlaps menu dots;
+            // hide static title while inline rename pill is active so old text never peeks behind rounded corners)
             int textX = iconX + iconSz + (int)Math.Round((w < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
             Rectangle menuRect = GetMenuButtonRect();
             int availTitleW = menuRect.Left - textX - 4;
-            if (availTitleW >= 8)
+            bool hidingForRename = _isHeaderRenaming && _renamePopup != null && !_renamePopup.IsDisposed;
+            if (availTitleW >= 8 && !hidingForRename)
             {
                 Rectangle titleRect = new Rectangle(textX, 0, availTitleW, hh);
                 string title = string.IsNullOrEmpty(Config.Title) ? "未命名分区" : Config.Title;
@@ -3143,27 +3150,30 @@ namespace DeskFences
             if (!_manager.PrepareFenceInteraction()) return;
             if (_renamePopup != null) return;
             FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
-            int padL = (int)Math.Round(38 * DpiScale);
-            int boxH = (int)Math.Round(26 * DpiScale);
-            int boxW = Math.Max(80, GetMenuButtonRect().Left - padL - 6);
 
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,
-                ShowInTaskbar = false,
-                TopMost = true,
-                StartPosition = FormStartPosition.Manual,
-                Bounds = new Rectangle(Location.X + padL, Location.Y + (HeaderHeight - boxH) / 2, boxW, boxH)
-            };
-            var box = new TextBox
-            {
-                Text = Config.Title,
-                Font = _titleFont,
-                BackColor = theme.IsLightMenu ? Color.FromArgb(245, 248, 252) : Color.FromArgb(36, 42, 54),
-                ForeColor = theme.IsLightMenu ? Color.FromArgb(24, 30, 40) : Color.White,
-                Dock = DockStyle.Fill,
-                BorderStyle = BorderStyle.FixedSingle
-            };
+            // Align the rounded input pill seamlessly with the header title text & menu button
+            int iconSz = (int)Math.Round(14 * DpiScale);
+            int iconX = Width < (int)Math.Round(120 * DpiScale)
+                ? Math.Max(5, (int)Math.Round(7 * DpiScale))
+                : (int)Math.Round(14 * DpiScale);
+            int textX = iconX + iconSz + (int)Math.Round((Width < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
+            int padInsideX = Math.Max(8, (int)Math.Round(9 * DpiScale));
+            int minLeft = iconX + iconSz + Math.Max(3, (int)Math.Round(4 * DpiScale));
+            int pillLeft = Math.Max(minLeft, textX - padInsideX);
+            int pillRight = GetMenuButtonRect().Left - Math.Max(4, (int)Math.Round(5 * DpiScale));
+            int pillW = Math.Max(56, pillRight - pillLeft);
+            int maxPillH = Math.Max(22, HeaderHeight - Math.Max(6, (int)Math.Round(6 * DpiScale)));
+            int pillH = InlineTextPopupForm.ComputeSingleLinePillHeight(_titleFont, DpiScale, maxPillH);
+            int pillTop = (HeaderHeight - pillH) / 2;
+
+            var popup = new InlineTextPopupForm(
+                new Rectangle(Location.X + pillLeft, Location.Y + pillTop, pillW, pillH),
+                Config.Title,
+                _titleFont,
+                theme,
+                DpiScale,
+                multiline: false);
+            TextBox box = popup.InputBox;
 
             bool committed = false;
             Action<bool> finish = save =>
@@ -3179,7 +3189,8 @@ namespace DeskFences
                         _manager.SaveConfig();
                     }
                 }
-                _renamePopup = null;
+                _isHeaderRenaming = false;
+                if (_renamePopup == popup) _renamePopup = null;
                 try { popup.Close(); popup.Dispose(); } catch { }
                 RedrawLayeredSurface();
                 SendToDesktopBottom();
@@ -3190,10 +3201,11 @@ namespace DeskFences
                 if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; finish(true); }
                 else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; finish(false); }
             };
-            box.LostFocus += (s, ev) => finish(true);
+            popup.Deactivate += (s, ev) => finish(true);
 
-            popup.Controls.Add(box);
             _renamePopup = popup;
+            _isHeaderRenaming = true;
+            RedrawLayeredSurface();
             popup.Show();
             popup.Activate();
             box.Focus();
@@ -3390,6 +3402,199 @@ namespace DeskFences
                 }
             }
             base.Dispose(disposing);
+        }
+    }
+
+    /// <summary>
+    /// Borderless Apple Liquid Glass / Win11 Fluent inline text input pill.
+    /// Overrides WM_GETMINMAXINFO (ptMinTrackSize = 1x1) so Windows NEVER inflates
+    /// single-line popups to SM_CYMIN (~39-48px), completely eliminating the blank
+    /// gray/white strip beneath single-line TextBoxes on High-DPI Windows 11.
+    /// </summary>
+    internal sealed class InlineTextPopupForm : Form
+    {
+        private readonly Rectangle _requestedBounds;
+        private readonly Color _fillColor;
+        private readonly Color _accentColor;
+        private readonly Color _innerRimColor;
+        private readonly float _dpi;
+        private readonly bool _multiline;
+        private readonly int _padX;
+        private readonly int _padY;
+        private readonly bool _useSmallRadius;
+        private bool _dwmRounded;
+
+        public TextBox InputBox { get; private set; }
+
+        public InlineTextPopupForm(
+            Rectangle bounds,
+            string initialText,
+            Font font,
+            FenceTheme theme,
+            float dpi,
+            bool multiline = false,
+            bool useSmallRadius = false)
+        {
+            _requestedBounds = bounds;
+            _dpi = Math.Max(1f, dpi);
+            _multiline = multiline;
+            _useSmallRadius = useSmallRadius;
+            _padX = Math.Max(8, (int)Math.Round((multiline ? 11 : 9) * _dpi));
+            _padY = Math.Max(4, (int)Math.Round((multiline ? 9 : 4) * _dpi));
+
+            bool light = theme != null && theme.IsLightMenu;
+            _fillColor = light ? Color.FromArgb(252, 253, 255) : Color.FromArgb(30, 35, 46);
+            _accentColor = theme != null ? theme.AccentColor : Color.FromArgb(0, 103, 192);
+            _innerRimColor = light ? Color.FromArgb(190, 255, 255, 255) : Color.FromArgb(34, 255, 255, 255);
+
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ControlBox = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            ShowIcon = false;
+            Text = string.Empty;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            MinimumSize = new Size(1, 1);
+            BackColor = _fillColor;
+            Padding = Padding.Empty;
+
+            InputBox = new TextBox
+            {
+                Text = initialText ?? string.Empty,
+                Font = font,
+                BackColor = _fillColor,
+                ForeColor = light ? Color.FromArgb(22, 28, 38) : Color.FromArgb(245, 248, 255),
+                BorderStyle = BorderStyle.None,
+                Multiline = multiline,
+                AcceptsReturn = multiline,
+                WordWrap = multiline,
+                ScrollBars = multiline ? ScrollBars.Vertical : ScrollBars.None
+            };
+
+            Controls.Add(InputBox);
+            Bounds = bounds;
+            LayoutInputBox();
+
+            MouseDown += (s, ev) =>
+            {
+                if (InputBox != null && !InputBox.IsDisposed)
+                    InputBox.Focus();
+            };
+        }
+
+        public static int ComputeSingleLinePillHeight(Font font, float dpi, int maxHeight)
+        {
+            float d = Math.Max(1f, dpi);
+            int textH = font != null ? Math.Max(14, font.Height) : (int)Math.Round(18 * d);
+            int padV = Math.Max(4, (int)Math.Round(5 * d));
+            int desired = textH + padV * 2;
+            int ceiling = Math.Max(textH + 4, maxHeight);
+            return Math.Min(ceiling, Math.Max((int)Math.Round(26 * d), desired));
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == NativeMethods.WM_GETMINMAXINFO && m.LParam != IntPtr.Zero)
+            {
+                var mmi = (NativeMethods.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.MINMAXINFO));
+                mmi.ptMinTrackSize.X = 1;
+                mmi.ptMinTrackSize.Y = 1;
+                Marshal.StructureToPtr(mmi, m.LParam, false);
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (Bounds != _requestedBounds)
+                Bounds = _requestedBounds;
+            _dwmRounded = NativeMethods.ApplyWin11RoundedCorners(Handle, _useSmallRadius);
+            if (_dwmRounded)
+                NativeMethods.SetWin11WindowBorderNone(Handle);
+            else
+                ApplyFallbackRoundRegion();
+            LayoutInputBox();
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            if (!_dwmRounded && IsHandleCreated)
+                ApplyFallbackRoundRegion();
+            LayoutInputBox();
+        }
+
+        private void ApplyFallbackRoundRegion()
+        {
+            if (Width <= 4 || Height <= 4) return;
+            int r = _useSmallRadius
+                ? Math.Max(4, (int)Math.Round(4f * _dpi))
+                : Math.Min(Height / 2, Math.Max(6, (int)Math.Round(8f * _dpi)));
+            using (GraphicsPath gp = FenceChromeForm.CreateRoundRectPath(new Rectangle(0, 0, Width, Height), r))
+            {
+                Region old = Region;
+                Region = new Region(gp);
+                if (old != null) old.Dispose();
+            }
+        }
+
+        private void LayoutInputBox()
+        {
+            if (InputBox == null || InputBox.IsDisposed) return;
+            int availW = Math.Max(16, ClientSize.Width - _padX * 2);
+            if (_multiline)
+            {
+                int availH = Math.Max(16, ClientSize.Height - _padY * 2);
+                InputBox.Bounds = new Rectangle(_padX, _padY, availW, availH);
+            }
+            else
+            {
+                int prefH = Math.Max(12, InputBox.PreferredHeight);
+                int top = Math.Max(2, (ClientSize.Height - prefH) / 2);
+                int h = Math.Min(prefH, Math.Max(12, ClientSize.Height - top - 1));
+                InputBox.Bounds = new Rectangle(_padX, top, availW, h);
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.Clear(_fillColor);
+
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            if (w <= 6 || h <= 6) return;
+
+            float stroke = Math.Max(1.25f, 1.5f * _dpi);
+            int cornerR = _useSmallRadius
+                ? Math.Max(4, (int)Math.Round(4f * _dpi))
+                : Math.Min((h - 3) / 2, Math.Max(5, (int)Math.Round(7.5f * _dpi)));
+
+            Rectangle innerRect = new Rectangle(2, 2, w - 5, h - 5);
+            if (innerRect.Width > 4 && innerRect.Height > 4)
+            {
+                using (GraphicsPath innerPath = FenceChromeForm.CreateRoundRectPath(innerRect, Math.Max(2, cornerR - 1)))
+                using (Pen innerPen = new Pen(_innerRimColor, 1f))
+                    g.DrawPath(innerPen, innerPath);
+            }
+
+            Rectangle borderRect = new Rectangle(1, 1, w - 3, h - 3);
+            using (GraphicsPath borderPath = FenceChromeForm.CreateRoundRectPath(borderRect, cornerR))
+            using (Pen accentPen = new Pen(Color.FromArgb(215, _accentColor), stroke))
+                g.DrawPath(accentPen, borderPath);
         }
     }
 }
