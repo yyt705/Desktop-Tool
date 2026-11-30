@@ -795,6 +795,55 @@ namespace DeskFences
                 }
             }
 
+            // 2f. World-coordinate lock & zero-stretch verification during animated neighbor squeeze/expand (v1.9.1 regression gate)
+            using (var gradWp = new Bitmap(400, 240, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                for (int y = 0; y < 240; y++)
+                    for (int x = 0; x < 400; x++)
+                    {
+                        byte r = (byte)Math.Max(0, Math.Min(255, (x * 255) / 399));
+                        byte b = (byte)(255 - r);
+                        gradWp.SetPixel(x, y, Color.FromArgb(255, r, 110, b));
+                    }
+                var gradSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(gradWp, new Rectangle(0, 0, 400, 240));
+                var clearTh = FenceTheme.Resolve("liquid_clear");
+
+                // Compare settled full-width card (X=40, W=260) vs right-edge-squeezed animating card (X=40, W=190, downscale=2)
+                // and left-edge-squeezed animating card (X=100, W=200, downscale=2) at fixed screen point (screenX=150, screenY=120)!
+                Rectangle fullCard = new Rectangle(40, 20, 260, 180);
+                Rectangle rightSqCard = new Rectangle(40, 20, 190, 180);
+                Rectangle leftSqCard = new Rectangle(100, 20, 200, 180);
+                using (var fullBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, fullCard, new Rectangle(0, 40, 260, 140), 18, clearTh, 30, 1.0f, false, true, 1))
+                using (var rSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, rightSqCard, new Rectangle(0, 40, 190, 140), 18, clearTh, 30, 1.0f, false, true, 2))
+                using (var lSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, leftSqCard, new Rectangle(0, 40, 200, 140), 18, clearTh, 30, 1.0f, false, true, 2))
+                {
+                    Check(rSqBmp.Width == 95 && rSqBmp.Height == 70, "Downscale=2 animated slice must render at 1/2 resolution for <0.4ms frames.");
+                    // Sample fixed world coordinate (screenX=150, screenY=120 -> bodyY=60):
+                    Color cFull = fullBmp.GetPixel(150 - 40, 60);
+                    Color cRightSq = rSqBmp.GetPixel((150 - 40) / 2, 60 / 2);
+                    Color cLeftSq = lSqBmp.GetPixel((150 - 100) / 2, 60 / 2);
+                    int diffR = Math.Abs(cFull.R - cRightSq.R) + Math.Abs(cFull.B - cRightSq.B);
+                    int diffL = Math.Abs(cFull.R - cLeftSq.R) + Math.Abs(cFull.B - cLeftSq.B);
+                    Check(diffR <= 8 && diffL <= 8,
+                        "Animated squeeze/expand MUST keep interior wallpaper locked to exact world coordinates (zero rubber-stretch!). diffR=" + diffR + " diffL=" + diffL);
+                }
+
+                // Exercise FenceBackdropForm animated shrink -> expand -> settle lifecycle & verify final upgrade to full 1:1 resolution
+                using (var bd = new FenceBackdropForm())
+                {
+                    bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
+                    int dsAnim = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
+                    Check(dsAnim == 2, "Animating FenceBackdropForm must use fast 1/2-scale world-locked optical render.");
+                    bd.SyncVisuals(rightSqCard, new Rectangle(42, 60, 186, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
+                    bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, false, gradSurf);
+                    int dsSettled = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
+                    bool needsRgn = (bool)typeof(FenceBackdropForm).GetField("_rgnNeedsSettleRedraw", Instance).GetValue(bd);
+                    Check(dsSettled == 1 && !needsRgn,
+                        "Settled FenceBackdropForm must upgrade to crisp 1:1 optical render and clear settle-redraw flag.");
+                    bd.HideBackdrop();
+                }
+            }
+
             // 3. Win+D Z-order anchor invariant + post-Win+D drag sibling survival (OldSlotMaskForm must NEVER pull desktop above siblings!)
             using (var mockDesktop = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 80, 80) })
             using (var mockApp = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20, 20, 80, 80) })

@@ -1734,7 +1734,8 @@ namespace DeskFences
             int opacityPct,
             float dpiScale,
             bool isHeaderSlice,
-            bool opaqueOutput)
+            bool opaqueOutput,
+            int renderDownscale = 1)
         {
             if (surface == null || surface.IsLiveWallpaper || surface.BlurBgr == null ||
                 sliceLocalRect.Width <= 0 || sliceLocalRect.Height <= 0 ||
@@ -1745,6 +1746,11 @@ namespace DeskFences
 
             int sw = sliceLocalRect.Width;
             int sh = sliceLocalRect.Height;
+            int step = renderDownscale >= 2 ? 2 : 1;
+            int outW = step == 1 ? sw : Math.Max(2, (sw + 1) / 2);
+            int outH = step == 1 ? sh : Math.Max(2, (sh + 1) / 2);
+            float stepScaleX = (float)sw / outW;
+            float stepScaleY = (float)sh / outH;
             float d = Math.Max(1f, dpiScale);
             float cardW = cardScreenRect.Width;
             float cardH = cardScreenRect.Height;
@@ -1802,18 +1808,18 @@ namespace DeskFences
                 ? Math.Min(1f, opFrac <= 0.15f ? (0.35f + opFrac * 4.3f) : 1f)
                 : Math.Min(1f, opFrac <= 0.10f ? (opFrac * 10f) : 1f);
 
-            var bmp = new Bitmap(sw, sh, PixelFormat.Format32bppPArgb);
-            var bd = bmp.LockBits(new Rectangle(0, 0, sw, sh), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
+            var bmp = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb);
+            var bd = bmp.LockBits(new Rectangle(0, 0, outW, outH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
             try
             {
                 int stride = Math.Abs(bd.Stride);
-                byte[] dst = new byte[stride * sh];
+                byte[] dst = new byte[stride * outH];
                 float innerBoxX = halfW - cr;
                 float innerBoxY = halfH - cr;
 
-                for (int y = 0; y < sh; y++)
+                for (int y = 0; y < outH; y++)
                 {
-                    float cy = sliceLocalRect.Y + y + 0.5f;
+                    float cy = sliceLocalRect.Y + (step == 1 ? (y + 0.5f) : ((y + 0.5f) * stepScaleY));
                     float dy = cy - halfH;
                     float ady = dy < 0f ? -dy : dy;
                     float qy = ady - innerBoxY;
@@ -1831,9 +1837,9 @@ namespace DeskFences
                         ? ((normYFrac - 0.78f) / 0.22f) * (isDark ? 0.08f : 0.12f)
                         : 0f;
 
-                    for (int x = 0; x < sw; x++)
+                    for (int x = 0; x < outW; x++)
                     {
-                        float cx = sliceLocalRect.X + x + 0.5f;
+                        float cx = sliceLocalRect.X + (step == 1 ? (x + 0.5f) : ((x + 0.5f) * stepScaleX));
                         float dx = cx - halfW;
                         float adx = dx < 0f ? -dx : dx;
                         float qx = adx - innerBoxX;

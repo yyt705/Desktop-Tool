@@ -426,8 +426,20 @@ namespace DeskFences
                 {
                     GraphicsState saved = g.Save();
                     g.SetClip(glassPath, CombineMode.Intersect);
-                    g.InterpolationMode = InterpolationMode.Bilinear;
-                    g.DrawImage(cachedOpticalSlice, bodyRect, new Rectangle(0, 0, cachedOpticalSlice.Width, cachedOpticalSlice.Height), GraphicsUnit.Pixel);
+                    if (cachedOpticalSlice.Width == bodyRect.Width && cachedOpticalSlice.Height == bodyRect.Height)
+                    {
+                        g.DrawImageUnscaled(cachedOpticalSlice, bodyRect.X, bodyRect.Y);
+                    }
+                    else
+                    {
+                        g.InterpolationMode = InterpolationMode.Bilinear;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        using (var ia = new System.Drawing.Imaging.ImageAttributes())
+                        {
+                            ia.SetWrapMode(WrapMode.TileFlipXY);
+                            g.DrawImage(cachedOpticalSlice, bodyRect, 0, 0, cachedOpticalSlice.Width, cachedOpticalSlice.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
                     g.Restore(saved);
                 }
                 return;

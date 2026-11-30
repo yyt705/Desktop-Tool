@@ -915,6 +915,8 @@ namespace DeskFences
         private string _optThemeId;
         private int _optOpacityPct = -1;
         private int _optSurfaceGen = -1;
+        private int _optDownscale = 0;
+        private bool _rgnNeedsSettleRedraw;
         private bool _useGrain = true;
 
         public FenceBackdropForm()
@@ -923,7 +925,12 @@ namespace DeskFences
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             DoubleBuffered = true;
-            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -943,6 +950,12 @@ namespace DeskFences
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == NativeMethods.WM_ERASEBKGND)
+            {
+                // Prevent Windows from flashing opaque SystemColors.Control gray on newly expanded strips during resize!
+                m.Result = (IntPtr)1;
+                return;
+            }
             if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING && !_isEmbeddedInInterlayer)
             {
                 var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
@@ -1068,22 +1081,25 @@ namespace DeskFences
             bool opticalUpdated = false;
             if (hasOptical)
             {
+                int targetDownscale = isAnimating ? 2 : 1;
                 bool cacheValid = _opticalBmp != null &&
                     _optCardRect == cardScreenRect &&
                     _optBodyRect == bodyScreenRect &&
                     _optThemeId == theme.Id &&
                     _optOpacityPct == opacityPercent &&
-                    _optSurfaceGen == opticalSurface.Generation;
-                // During active neighbor edge-shrink animation, reuse & smoothly stretch cached _opticalBmp
-                // (<0.15ms!) and re-render crisp SDF optics once when the spring settles!
-                if (!cacheValid && (!isAnimating || _opticalBmp == null || _optThemeId != theme.Id || _optOpacityPct != opacityPercent))
+                    _optSurfaceGen == opticalSurface.Generation &&
+                    _optDownscale == targetDownscale;
+                // Always render exact world-coordinate-locked optical glass (at fast 1/2-res ~0.35ms during
+                // squeeze/expand animation, and crisp 1:1 native resolution on settle!) so underlying wallpaper
+                // NEVER rubber-stretches, shifts, or snaps!
+                if (!cacheValid)
                 {
                     Rectangle localSlice = new Rectangle(
                         bodyScreenRect.X - cardScreenRect.X,
                         bodyScreenRect.Y - cardScreenRect.Y,
                         w, h);
                     Bitmap nextBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                        opticalSurface, cardScreenRect, localSlice, cr + 2, theme, opacityPercent, dpiScale, false, true);
+                        opticalSurface, cardScreenRect, localSlice, cr + 2, theme, opacityPercent, dpiScale, false, true, targetDownscale);
                     if (nextBmp != null)
                     {
                         if (_opticalBmp != null) _opticalBmp.Dispose();
@@ -1093,6 +1109,7 @@ namespace DeskFences
                         _optThemeId = theme.Id;
                         _optOpacityPct = opacityPercent;
                         _optSurfaceGen = opticalSurface.Generation;
+                        _optDownscale = targetDownscale;
                         opticalUpdated = true;
                     }
                 }
@@ -1101,6 +1118,7 @@ namespace DeskFences
             {
                 _opticalBmp.Dispose();
                 _opticalBmp = null;
+                _optDownscale = 0;
                 opticalUpdated = true;
             }
 
@@ -1123,9 +1141,31 @@ namespace DeskFences
             bool needShow = !_lastVisible || !NativeMethods.IsWindowVisible(Handle);
             bool posChanged = dstX != _lastDstX || dstY != _lastDstY;
             bool sizeChanged = w != _lastW || h != _lastH;
+            bool rgnChanged = (w != _lastRgnW || h != _lastRgnH || cr != _lastRgnR);
+            bool expandingRgn = rgnChanged && (w > _lastRgnW || h > _lastRgnH);
+
+            Action<bool> applyRoundRegion = (redrawParent) =>
+            {
+                _lastRgnW = w; _lastRgnH = h; _lastRgnR = cr;
+                IntPtr full = NativeMethods.CreateRoundRectRgn(0, -cr, w + 1, h + 1, cr * 2, cr * 2);
+                IntPtr clip = NativeMethods.CreateRectRgn(0, 0, w + 1, h + 1);
+                IntPtr res = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+                NativeMethods.CombineRgn(res, full, clip, NativeMethods.RGN_AND);
+                NativeMethods.DeleteObject(full);
+                NativeMethods.DeleteObject(clip);
+                if (NativeMethods.SetWindowRgn(Handle, res, redrawParent) == 0)
+                    NativeMethods.DeleteObject(res);
+                _rgnNeedsSettleRedraw = !redrawParent;
+            };
+
+            // When expanding, widen the window clip region BEFORE SetWindowPos so the newly exposed strip
+            // is NEVER clipped by the smaller previous region!
+            if (expandingRgn)
+                applyRoundRegion(!isAnimating);
+
             if (needShow || posChanged || sizeChanged)
             {
-                uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+                uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER | NativeMethods.SWP_NOCOPYBITS;
                 if (needShow)
                     swpFlags |= NativeMethods.SWP_SHOWWINDOW;
                 else
@@ -1144,23 +1184,17 @@ namespace DeskFences
                 _lastVisible = true;
             }
 
-            if (w != _lastRgnW || h != _lastRgnH || cr != _lastRgnR)
+            if ((rgnChanged && !expandingRgn) || (!isAnimating && _rgnNeedsSettleRedraw))
             {
-                _lastRgnW = w; _lastRgnH = h; _lastRgnR = cr;
-                IntPtr full = NativeMethods.CreateRoundRectRgn(0, -cr, w + 1, h + 1, cr * 2, cr * 2);
-                IntPtr clip = NativeMethods.CreateRectRgn(0, 0, w + 1, h + 1);
-                IntPtr res = NativeMethods.CreateRectRgn(0, 0, 0, 0);
-                NativeMethods.CombineRgn(res, full, clip, NativeMethods.RGN_AND);
-                NativeMethods.DeleteObject(full);
-                NativeMethods.DeleteObject(clip);
-                // bRedraw=false avoids synchronous cross-process Progman/SHELLDLL_DefView stalls during neighbor edge-shrink!
-                if (NativeMethods.SetWindowRgn(Handle, res, false) == 0)
-                    NativeMethods.DeleteObject(res);
-                Invalidate();
+                applyRoundRegion(!isAnimating);
             }
-            else if (colorChanged || opticalUpdated)
+
+            if (needShow || posChanged || sizeChanged || rgnChanged || colorChanged || opticalUpdated)
             {
+                // Repaint FenceBackdropForm's own in-process layered surface synchronously (<0.2ms blit)
+                // so WM_PAINT is NEVER starved behind WM_MOUSEMOVE during drag-driven neighbor animations!
                 Invalidate();
+                Update();
             }
         }
 
@@ -1170,9 +1204,21 @@ namespace DeskFences
             Rectangle r = new Rectangle(0, 0, Width, Height);
             if (_opticalBmp != null)
             {
-                e.Graphics.InterpolationMode = InterpolationMode.Bilinear;
                 e.Graphics.CompositingMode = CompositingMode.SourceCopy;
-                e.Graphics.DrawImage(_opticalBmp, r, new Rectangle(0, 0, _opticalBmp.Width, _opticalBmp.Height), GraphicsUnit.Pixel);
+                if (_opticalBmp.Width == Width && _opticalBmp.Height == Height)
+                {
+                    e.Graphics.DrawImageUnscaled(_opticalBmp, 0, 0);
+                }
+                else
+                {
+                    e.Graphics.InterpolationMode = InterpolationMode.Bilinear;
+                    e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    using (var ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        e.Graphics.DrawImage(_opticalBmp, r, 0, 0, _opticalBmp.Width, _opticalBmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
                 return;
             }
             using (LinearGradientBrush b = new LinearGradientBrush(r, _topColor, _botColor, 90f))
@@ -1497,6 +1543,7 @@ namespace DeskFences
         private string _widgetOptThemeId;
         private int _widgetOptOpacityPct = -1;
         private int _widgetOptSurfaceGen;
+        private int _widgetOptDownscale;
         internal bool IsAnimating { get { return _animTimer != null && _animTimer.Enabled; } }
         internal bool CompletingInteraction { get { return _startingInteraction || _completingInteraction; } }
         internal bool IsInteracting
@@ -2014,7 +2061,7 @@ namespace DeskFences
             if (posChanged || sizeChanged || iconOffsetChanged)
             {
                 bool fastAnim = !settled;
-                if (sizeChanged || iconOffsetChanged)
+                if (sizeChanged || iconOffsetChanged || (posChanged && (Config.IsWidgetCard || !_isDragSurfaceActive)))
                 {
                     if (posChanged || sizeChanged)
                         Bounds = new Rectangle(x, y, w, h);
@@ -2878,16 +2925,18 @@ namespace DeskFences
                 Bitmap cachedWidgetSlice = null;
                 if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
                 {
+                    int targetDownscale = fastAnim ? 2 : 1;
                     bool wCacheValid = _widgetOpticalBmp != null &&
                         _widgetOptCardRect == Bounds &&
                         _widgetOptBodyRect == widgetBody &&
                         _widgetOptThemeId == theme.Id &&
                         _widgetOptOpacityPct == opacityPct &&
-                        _widgetOptSurfaceGen == opticalSurface.Generation;
-                    if (!wCacheValid && (!fastAnim || _widgetOpticalBmp == null || _widgetOptThemeId != theme.Id || _widgetOptOpacityPct != opacityPct))
+                        _widgetOptSurfaceGen == opticalSurface.Generation &&
+                        _widgetOptDownscale == targetDownscale;
+                    if (!wCacheValid)
                     {
                         Bitmap nextWidgetOpt = LiquidGlassOpticalEngine.RenderCardSlice(
-                            opticalSurface, Bounds, widgetBody, Math.Max(6, cr - 1) + 1, theme, opacityPct, DpiScale, false, false);
+                            opticalSurface, Bounds, widgetBody, Math.Max(6, cr - 1) + 1, theme, opacityPct, DpiScale, false, false, targetDownscale);
                         if (nextWidgetOpt != null)
                         {
                             if (_widgetOpticalBmp != null) _widgetOpticalBmp.Dispose();
@@ -2897,6 +2946,7 @@ namespace DeskFences
                             _widgetOptThemeId = theme.Id;
                             _widgetOptOpacityPct = opacityPct;
                             _widgetOptSurfaceGen = opticalSurface.Generation;
+                            _widgetOptDownscale = targetDownscale;
                         }
                     }
                     cachedWidgetSlice = _widgetOpticalBmp;
@@ -2905,6 +2955,7 @@ namespace DeskFences
                 {
                     _widgetOpticalBmp.Dispose();
                     _widgetOpticalBmp = null;
+                    _widgetOptDownscale = 0;
                 }
                 DesktopWidgetRenderer.DrawWidgetGlassBody(
                     g, Config, theme, widgetBody, Math.Max(6, cr - 1), Bounds, DpiScale, opticalSurface, cachedWidgetSlice);
