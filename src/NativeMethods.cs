@@ -2134,7 +2134,16 @@ namespace DeskFences
 
         internal bool VerifyMemberIndices(List<DesktopIconInfo> members)
         {
-            return HasCurrentHandles() && _shellView.VerifyItemIndices(members);
+            if (!HasCurrentHandles()) return false;
+            Func<string, string> resolveId = parsingName =>
+            {
+                string cached;
+                if (_identityCache.TryGetValue(parsingName, out cached)) return cached;
+                string computed = DesktopItemIdentity.ForParsingName(parsingName);
+                _identityCache[parsingName] = computed;
+                return computed;
+            };
+            return _shellView.VerifyItemIndices(members, resolveId);
         }
 
         internal bool TryGetLiveIconPosition(string identity, out Point position, bool verifyIdentity = false)

@@ -334,6 +334,7 @@ namespace DeskFences
         private bool _warnedAutoArrange;
         private bool _isMutatingFence;
         private bool _canMoveMembers;
+        private bool _resizeIndicesValid;
         private List<DesktopIconInfo> _dragDesktop;
         private bool _isEnforcing;
         private bool _isDrawingRegion;
@@ -2027,6 +2028,73 @@ namespace DeskFences
                 _controller.MoveIconsBatch(moves);
         }
 
+        /// <summary>
+        /// Ultra-fast live animation frame move for squeezed resize members: uses direct LVM_SETITEMPOSITION32
+        /// (~0.15ms per icon vs ~20-40ms out-of-process COM SelectAndPositionItems) when indices are verified,
+        /// keeping live resize icon glides locked at 60-120 FPS; final settlement commits once via MoveIconsBatch.
+        /// </summary>
+        internal void MoveResizeIconsLiveFrame(
+            List<KeyValuePair<int, Point>> directMoves,
+            List<KeyValuePair<string, Point>> pidlMoves)
+        {
+            if (!_canMoveMembers || _attachedGeneration != _controller.HostGeneration || !_controller.HasCurrentHandles())
+                return;
+            if (_resizeIndicesValid && directMoves != null && directMoves.Count > 0 &&
+                _controller.GetDesktopItemCount() == _lastItemCount)
+            {
+                _controller.MoveIconsDirectByIndex(directMoves);
+                return;
+            }
+            if (pidlMoves != null && pidlMoves.Count > 0)
+                _controller.MoveIconsBatch(pidlMoves);
+        }
+
+        internal void CommitResizeIconsFinal(
+            List<KeyValuePair<int, Point>> directMoves,
+            List<KeyValuePair<string, Point>> pidlMoves,
+            Dictionary<string, Point> finalCells)
+        {
+            if (!_canMoveMembers || _attachedGeneration != _controller.HostGeneration || !_controller.HasCurrentHandles())
+                return;
+            if (_resizeIndicesValid && directMoves != null && directMoves.Count > 0 &&
+                _controller.GetDesktopItemCount() == _lastItemCount)
+            {
+                _controller.MoveIconsDirectByIndex(directMoves);
+            }
+            if (pidlMoves != null && pidlMoves.Count > 0)
+            {
+                _controller.MoveIconsBatch(pidlMoves);
+                var movedPos = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in pidlMoves) movedPos[kv.Key] = kv.Value;
+                if (_inputSnapshot != null && _inputSnapshot.Count > 0)
+                {
+                    for (int i = 0; i < _inputSnapshot.Count; i++)
+                    {
+                        var ic = _inputSnapshot[i];
+                        Point targetPt;
+                        if (!string.IsNullOrEmpty(ic.Identity) && movedPos.TryGetValue(ic.Identity, out targetPt))
+                        {
+                            int dx = targetPt.X - ic.ClientPosition.X;
+                            int dy = targetPt.Y - ic.ClientPosition.Y;
+                            if (dx != 0 || dy != 0)
+                            {
+                                ic.ClientPosition = targetPt;
+                                ic.ScreenBounds.Offset(dx, dy);
+                                ic.IconBounds.Offset(dx, dy);
+                                ic.LabelBounds.Offset(dx, dy);
+                                _inputSnapshot[i] = ic;
+                            }
+                        }
+                    }
+                }
+            }
+            if (finalCells != null)
+            {
+                foreach (var kv in finalCells)
+                    _knownIconCells[kv.Key] = kv.Value;
+            }
+        }
+
         internal bool IsBusy
         {
             get { return _isMutatingFence || _isEnforcing || _isAnimatingIcons || _isDrawingRegion || _rebindingDesktop; }
@@ -2144,64 +2212,70 @@ namespace DeskFences
                 var memberSet = new HashSet<string>(form.Config.MemberIconIds, StringComparer.OrdinalIgnoreCase);
                 LastBeginDragUsedFastPath = false;
                 LastBeginDragNote = "full";
+                _resizeIndicesValid = false;
 
-                // Fast member-only live path on drag pickup: skips scanning all 100+ non-member desktop icons
-                // while reading live ClientPosition / Selected (and bounds/PIDL when needed). Works even if
-                // _desktopDirty was set by a prior drop/animation as long as desktop item count & spacing match
-                // and every member verifies live!
-                if (dragging)
+                // Fast member-only live path on BOTH drag AND resize pickup: skips scanning all 100+ non-member
+                // desktop icons while reading live ClientPosition / Selected (~2-3ms vs ~150ms full scan!).
+                if (_inputSnapshot == null || _inputSnapshot.Count == 0) LastBeginDragNote = "noSnap";
+                else if (_lastGridMetrics.CellWidth <= 0 || _lastGridMetrics.CellHeight <= 0) LastBeginDragNote = "noGrid";
+                else if (form.Config.MemberIconNames.Count != 0) LastBeginDragNote = "legacyNames";
+                else if (_controller.GetDesktopItemCount() != _inputSnapshot.Count) LastBeginDragNote = "lvCount";
+                else if (!_controller.HasShellItemCount(_inputSnapshot.Count)) LastBeginDragNote = "shellCount";
+                else if (_controller.GetRawItemSpacing() != _lastRawItemSpacing) LastBeginDragNote = "spacing";
+                else
                 {
-                    if (_inputSnapshot == null || _inputSnapshot.Count == 0) LastBeginDragNote = "noSnap";
-                    else if (_lastGridMetrics.CellWidth <= 0 || _lastGridMetrics.CellHeight <= 0) LastBeginDragNote = "noGrid";
-                    else if (form.Config.MemberIconNames.Count != 0) LastBeginDragNote = "legacyNames";
-                    else if (_controller.GetDesktopItemCount() != _inputSnapshot.Count) LastBeginDragNote = "lvCount";
-                    else if (!_controller.HasShellItemCount(_inputSnapshot.Count)) LastBeginDragNote = "shellCount";
-                    else if (_controller.GetRawItemSpacing() != _lastRawItemSpacing) LastBeginDragNote = "spacing";
+                    metrics = _controller.GetLiveStyleMetrics(_lastGridMetrics);
+                    if (metrics.AutoArrangeEnabled)
+                    {
+                        if (!_warnedAutoArrange)
+                        {
+                            _warnedAutoArrange = true;
+                            _trayIcon.ShowBalloonTip(
+                                5000,
+                                "检测到 Windows 开启了“自动排列图标”",
+                                "请在桌面空白处右键 → 查看 → 取消勾选“自动排列图标”，分区才能正常带动图标与自动避让。",
+                                ToolTipIcon.Warning);
+                        }
+                        if (dragging) return null;
+                    }
+
+                    var candidates = _inputSnapshot.FindAll(item => memberSet.Contains(item.Identity));
+                    if (_desktopDirty && candidates.Count < memberSet.Count)
+                    {
+                        LastBeginDragNote = "missingMember";
+                    }
                     else
                     {
-                        metrics = _controller.GetLiveStyleMetrics(_lastGridMetrics);
-                        if (metrics.AutoArrangeEnabled)
+                        List<DesktopIconInfo> freshMembers;
+                        bool verifyPidlOnFastPath = !dragging || !trustedRecentPreWarm;
+                        if (_controller.TryRefreshIconsLive(candidates, out freshMembers, verifyPidlOnFastPath) &&
+                            DesktopReady && _controller.HostGeneration == generation && _controller.ListView == view)
                         {
-                            if (!_warnedAutoArrange)
-                            {
-                                _warnedAutoArrange = true;
-                                _trayIcon.ShowBalloonTip(
-                                    5000,
-                                    "检测到 Windows 开启了“自动排列图标”",
-                                    "请在桌面空白处右键 → 查看 → 取消勾选“自动排列图标”，分区才能正常带动图标与自动避让。",
-                                    ToolTipIcon.Warning);
-                            }
-                            return null;
-                        }
-
-                        var candidates = _inputSnapshot.FindAll(item => memberSet.Contains(item.Identity));
-                        if (_desktopDirty && candidates.Count < memberSet.Count)
-                        {
-                            LastBeginDragNote = "missingMember";
-                        }
-                        else
-                        {
-                            List<DesktopIconInfo> freshMembers;
-                            if (_controller.TryRefreshIconsLive(candidates, out freshMembers, !trustedRecentPreWarm) &&
-                                DesktopReady && _controller.HostGeneration == generation && _controller.ListView == view)
-                            {
-                                UpdateInputSnapshotSubset(freshMembers);
-                                var fastGrid = metrics;
-                                var fastCaptured = freshMembers.FindAll(item =>
-                                    form.Config.IsInInnerRect(item.GridCol(fastGrid), item.GridRow(fastGrid)));
+                            UpdateInputSnapshotSubset(freshMembers);
+                            var fastGrid = metrics;
+                            var fastCaptured = dragging
+                                ? freshMembers.FindAll(item => form.Config.IsInInnerRect(item.GridCol(fastGrid), item.GridRow(fastGrid)))
+                                : freshMembers;
+                            if (dragging)
                                 _dragDesktop = _inputSnapshot;
-                                _canMoveMembers = true;
-                                LastBeginDragUsedFastPath = true;
-                                LastBeginDragNote = trustedRecentPreWarm ? "fastWarm" : "fast";
-                                started = true;
-                                return fastCaptured;
+                            _canMoveMembers = !metrics.AutoArrangeEnabled;
+                            if (!dragging && _canMoveMembers && fastCaptured.Count > 0)
+                            {
+                                AcquireFreeIconMoveMode(metrics.SnapToGridEnabled);
+                                // TryRefreshIconsLive with verifyPidl=true ALREADY verified every member's
+                                // live ListView index + PIDL identity via _identityCache in a single pass!
+                                _resizeIndicesValid = true;
                             }
-                            LastBeginDragNote = "verifyFail";
+                            LastBeginDragUsedFastPath = true;
+                            LastBeginDragNote = trustedRecentPreWarm ? "fastWarm" : "fast";
+                            started = true;
+                            return fastCaptured;
                         }
+                        LastBeginDragNote = "verifyFail";
                     }
                 }
 
-                // Full live scan fallback (used for resize, dirty desktop, item-count/spacing change, or index shift)
+                // Full live scan fallback (dirty desktop, item-count/spacing change, or index shift)
                 var all = _controller.GetAllIcons(false);
                 metrics = _controller.GetGridMetrics(all);
                 if (!_controller.SnapshotComplete || !DesktopReady ||
@@ -2243,7 +2317,10 @@ namespace DeskFences
                     _dragDesktop = all;
                 _canMoveMembers = !metrics.AutoArrangeEnabled;
                 if (!dragging && _canMoveMembers && captured.Count > 0)
+                {
                     AcquireFreeIconMoveMode(metrics.SnapToGridEnabled);
+                    _resizeIndicesValid = _controller.VerifyMemberIndices(captured);
+                }
                 started = true;
                 return captured;
             }
@@ -2653,6 +2730,7 @@ namespace DeskFences
             {
                 _dragDesktop = null;
                 _canMoveMembers = false;
+                _resizeIndicesValid = false;
                 _isMutatingFence = false;
                 bool cleanDrop = _lastDropClean && !enforce;
                 _lastDropClean = false;

@@ -706,17 +706,25 @@ namespace DeskFences
         private ResizeEdge _resizeEdge = ResizeEdge.None;
         private Point _resizeStartMouse;
         private int _resizeStartCol, _resizeStartRow, _resizeStartCols, _resizeStartRows;
+        private int _resizeStepCol, _resizeStepRow;
         private DesktopGridMetrics _resizeMetrics;
         private Rectangle _resizeWorkArea;
         private Rectangle[] _resizeWorkAreas;
 
         private class ResizeMemberTrack
         {
+            public int Index;
             public string Identity;
             public int Col;
             public int Row;
+            public Point StartClientPos;
             public Point CurrentClientPos;
             public Point AnimTargetClientPos;
+            public double CurX;
+            public double CurY;
+            public double VelX;
+            public double VelY;
+            public bool EverMoved;
         }
         private List<ResizeMemberTrack> _resizeTracks;
 
@@ -1158,9 +1166,8 @@ namespace DeskFences
         private void StepAnimation(double dt)
         {
             // Natural Apple-style critically damped spring:
-            // omega=20.0 (~240ms smooth cell-to-cell S-curve with gentle velocity carryover across cells),
-            // omega=18.0 for slightly softer landing / overlap relocation / resize cushion.
-            double omega = _isDragging ? 20.0 : 18.0;
+            // omega=22.0 for active resize frame, omega=20.0 for drag, omega=18.0 for gentle release cushion.
+            double omega = _resizeEdge != ResizeEdge.None ? 22.0 : (_isDragging ? 20.0 : 18.0);
             StepCriticallyDampedSpring(ref _curX, ref _velX, _animTargetBounds.X, omega, dt);
             StepCriticallyDampedSpring(ref _curY, ref _velY, _animTargetBounds.Y, omega, dt);
             StepCriticallyDampedSpring(ref _curW, ref _velW, _animTargetBounds.Width, omega, dt);
@@ -1169,12 +1176,15 @@ namespace DeskFences
             StepCriticallyDampedSpring(ref _curDragIconOffsetX, ref _velDragIconOffsetX, _targetDragIconOffsetX, omega, dt);
             int nextIconOffX = (int)Math.Round(_curDragIconOffsetX);
 
+            bool resizeIconsSettled = StepResizeIconSprings(dt);
+
             bool settled =
                 Math.Abs(_animTargetBounds.X - _curX) < 0.5 && Math.Abs(_velX) < 12.0 &&
                 Math.Abs(_animTargetBounds.Y - _curY) < 0.5 && Math.Abs(_velY) < 12.0 &&
                 Math.Abs(_animTargetBounds.Width - _curW) < 0.5 && Math.Abs(_velW) < 12.0 &&
                 Math.Abs(_animTargetBounds.Height - _curH) < 0.5 && Math.Abs(_velH) < 12.0 &&
-                Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5 && Math.Abs(_velDragIconOffsetX) < 12.0;
+                Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5 && Math.Abs(_velDragIconOffsetX) < 12.0 &&
+                resizeIconsSettled;
 
             int x = settled ? _animTargetBounds.X : (int)Math.Round(_curX);
             int y = settled ? _animTargetBounds.Y : (int)Math.Round(_curY);
@@ -1204,27 +1214,123 @@ namespace DeskFences
             }
 
             if (settled) FinishAnimation();
-            else ApplyResizeFrame(1.0 - Math.Exp(-dt * omega), false);
         }
 
-        private void ApplyResizeFrame(double alpha, bool settled)
+        /// <summary>
+        /// Advances every displaced resize member along its own critically damped 2nd-order spring
+        /// (omega=30.0 > resize frame omega=22.0) so squeezed icons immediately glide smoothly ahead of the
+        /// shrinking border via ultra-fast direct LVM_SETITEMPOSITION32 (~0.15ms per icon).
+        /// </summary>
+        private bool StepResizeIconSprings(double dt)
         {
-            if (_resizeTracks == null || _resizeTracks.Count == 0) return;
-            var moves = new List<KeyValuePair<string, Point>>(_resizeTracks.Count);
+            if (_resizeTracks == null || _resizeTracks.Count == 0) return true;
+            const double omegaIcon = 30.0;
+            bool allSettled = true;
+            List<KeyValuePair<int, Point>> directMoves = null;
+            List<KeyValuePair<string, Point>> pidlMoves = null;
+
             foreach (var tr in _resizeTracks)
             {
-                Point next = tr.AnimTargetClientPos;
-                if (!settled)
+                bool trackDone =
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 0.5 && Math.Abs(tr.VelX) < 10.0 &&
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 0.5 && Math.Abs(tr.VelY) < 10.0;
+                if (trackDone)
                 {
-                    int x = (int)Math.Round(tr.CurrentClientPos.X + (next.X - tr.CurrentClientPos.X) * alpha);
-                    int y = (int)Math.Round(tr.CurrentClientPos.Y + (next.Y - tr.CurrentClientPos.Y) * alpha);
-                    next = new Point(x, y);
-                    if (next == tr.CurrentClientPos) continue;
+                    tr.CurX = tr.AnimTargetClientPos.X;
+                    tr.CurY = tr.AnimTargetClientPos.Y;
+                    tr.VelX = 0;
+                    tr.VelY = 0;
+                    if (tr.CurrentClientPos != tr.AnimTargetClientPos)
+                    {
+                        tr.CurrentClientPos = tr.AnimTargetClientPos;
+                        tr.EverMoved = true;
+                        if (directMoves == null)
+                        {
+                            directMoves = new List<KeyValuePair<int, Point>>();
+                            pidlMoves = new List<KeyValuePair<string, Point>>();
+                        }
+                        directMoves.Add(new KeyValuePair<int, Point>(tr.Index, tr.AnimTargetClientPos));
+                        pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, tr.AnimTargetClientPos));
+                    }
+                    continue;
                 }
-                tr.CurrentClientPos = next;
-                moves.Add(new KeyValuePair<string, Point>(tr.Identity, next));
+
+                StepCriticallyDampedSpring(ref tr.CurX, ref tr.VelX, tr.AnimTargetClientPos.X, omegaIcon, dt);
+                StepCriticallyDampedSpring(ref tr.CurY, ref tr.VelY, tr.AnimTargetClientPos.Y, omegaIcon, dt);
+
+                bool nowDone =
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 0.5 && Math.Abs(tr.VelX) < 10.0 &&
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 0.5 && Math.Abs(tr.VelY) < 10.0;
+                if (!nowDone) allSettled = false;
+
+                int nx = nowDone ? tr.AnimTargetClientPos.X : (int)Math.Round(tr.CurX);
+                int ny = nowDone ? tr.AnimTargetClientPos.Y : (int)Math.Round(tr.CurY);
+                if (nowDone)
+                {
+                    tr.CurX = tr.AnimTargetClientPos.X;
+                    tr.CurY = tr.AnimTargetClientPos.Y;
+                    tr.VelX = 0;
+                    tr.VelY = 0;
+                }
+                Point next = new Point(nx, ny);
+                if (next != tr.CurrentClientPos)
+                {
+                    tr.CurrentClientPos = next;
+                    tr.EverMoved = true;
+                    if (directMoves == null)
+                    {
+                        directMoves = new List<KeyValuePair<int, Point>>();
+                        pidlMoves = new List<KeyValuePair<string, Point>>();
+                    }
+                    directMoves.Add(new KeyValuePair<int, Point>(tr.Index, next));
+                    pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, next));
+                }
             }
-            if (moves.Count > 0) _manager.MoveIconsToClientPositions(moves);
+
+            if (directMoves != null && directMoves.Count > 0)
+                _manager.MoveResizeIconsLiveFrame(directMoves, pidlMoves);
+            return allSettled;
+        }
+
+        private void CommitResizeTracksFinal(bool applyIconPositions)
+        {
+            if (_resizeTracks == null || _resizeTracks.Count == 0) return;
+            var directMoves = new List<KeyValuePair<int, Point>>();
+            var pidlMoves = new List<KeyValuePair<string, Point>>();
+            var finalCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var tr in _resizeTracks)
+            {
+                Point target = applyIconPositions ? tr.AnimTargetClientPos : tr.StartClientPos;
+                tr.CurX = target.X;
+                tr.CurY = target.Y;
+                tr.VelX = 0;
+                tr.VelY = 0;
+                if (tr.EverMoved || tr.CurrentClientPos != target)
+                {
+                    tr.CurrentClientPos = target;
+                    directMoves.Add(new KeyValuePair<int, Point>(tr.Index, target));
+                    pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, target));
+                }
+                if (applyIconPositions)
+                    finalCells[tr.Identity] = new Point(tr.Col, tr.Row);
+            }
+
+            if (pidlMoves.Count > 0)
+                _manager.CommitResizeIconsFinal(directMoves, pidlMoves, applyIconPositions ? finalCells : null);
+        }
+
+        private bool HasUnsettledResizeTracks()
+        {
+            if (_resizeTracks == null || _resizeTracks.Count == 0) return false;
+            foreach (var tr in _resizeTracks)
+            {
+                if (tr.CurrentClientPos != tr.AnimTargetClientPos ||
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) >= 0.5 ||
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) >= 0.5)
+                    return true;
+            }
+            return false;
         }
 
         private void FinishAnimation()
@@ -1237,26 +1343,29 @@ namespace DeskFences
             else if (_releasePending)
                 CompleteResize(true, true, true);
             else
-                ApplyResizeFrame(1.0, true);
+                StepResizeIconSprings(1.0);
         }
 
-        private void PumpAnimationIfDue()
+        private void PumpAnimationIfDue(bool forceResizeLaunch = false)
         {
             if (!_animTimer.Enabled) return;
             double nowMs = _animWatch.Elapsed.TotalMilliseconds;
             double elapsedMs = nowMs - _animLastMs;
-            // Strictly advance only by real elapsed wall-clock time (never fabricate fake dt jumps on high-Hz mice!)
-            if (elapsedMs < 6.0) return;
+            if (!forceResizeLaunch && elapsedMs < 6.0) return;
             _animLastMs = nowMs;
-            double dt = Math.Min(0.04, elapsedMs / 1000.0);
+            double dt = forceResizeLaunch
+                ? Math.Min(0.04, Math.Max(0.014, elapsedMs / 1000.0))
+                : Math.Min(0.04, elapsedMs / 1000.0);
             StepAnimation(dt);
         }
 
-        private void AnimateToBounds(Rectangle target)
+        private void AnimateToBounds(Rectangle target, bool forceResizeLaunch = false)
         {
             _animTargetBounds = target;
 
-            if (Bounds == target && (!_isDragSurfaceActive || Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5))
+            if (Bounds == target &&
+                (!_isDragSurfaceActive || Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5) &&
+                !HasUnsettledResizeTracks())
             {
                 FinishAnimation();
                 return;
@@ -1273,14 +1382,15 @@ namespace DeskFences
                 _animWatch.Restart();
                 _animLastMs = 0;
                 StartAnimTimer();
-                // Gentle immediate frame-0 spring launch (~4% of cell, ~3px) so the fence visibly begins
-                // moving on the exact mouse event without a jarring teleport jump.
+                // Gentle immediate frame-0 spring launch so both fence and squeezed icons visibly start
+                // gliding on the exact mouse-move event with zero frame delay!
                 StepAnimation(0.016);
             }
             else
             {
-                // Advance smoothly on real elapsed time without warping the spring clock.
-                PumpAnimationIfDue();
+                // Advance smoothly on real elapsed time; when a resize step just displaced icons,
+                // launch them on frame 0 immediately without waiting for the next timer tick!
+                PumpAnimationIfDue(forceResizeLaunch);
             }
         }
 
@@ -2234,6 +2344,8 @@ namespace DeskFences
             _resizeStartRow = Config.OuterRow;
             _resizeStartCols = Config.OuterCols;
             _resizeStartRows = Config.OuterRows;
+            _resizeStepCol = 0;
+            _resizeStepRow = 0;
             var members = CaptureMembers(false, out _resizeMetrics);
             if (members == null)
             {
@@ -2249,11 +2361,18 @@ namespace DeskFences
             {
                 _resizeTracks.Add(new ResizeMemberTrack
                 {
+                    Index = ic.Index,
                     Identity = ic.Identity,
                     Col = ic.GridCol(_resizeMetrics),
                     Row = ic.GridRow(_resizeMetrics),
+                    StartClientPos = ic.ClientPosition,
                     CurrentClientPos = ic.ClientPosition,
-                    AnimTargetClientPos = ic.ClientPosition
+                    AnimTargetClientPos = ic.ClientPosition,
+                    CurX = ic.ClientPosition.X,
+                    CurY = ic.ClientPosition.Y,
+                    VelX = 0,
+                    VelY = 0,
+                    EverMoved = false
                 });
             }
             CaptureOrFinish();
@@ -2362,8 +2481,14 @@ namespace DeskFences
             if (_resizeEdge != ResizeEdge.None)
             {
                 Point cur = Cursor.Position;
-                int dCol = (int)Math.Round((double)(cur.X - _resizeStartMouse.X) / Math.Max(1, _resizeMetrics.CellWidth));
-                int dRow = (int)Math.Round((double)(cur.Y - _resizeStartMouse.Y) / Math.Max(1, _resizeMetrics.CellHeight));
+                int cw = Math.Max(1, _resizeMetrics.CellWidth);
+                int ch = Math.Max(1, _resizeMetrics.CellHeight);
+                // Responsive 0.22-cell first-step breakout + positive Schmitt-trigger hysteresis
+                // (matches fence dragging feel instead of waiting 50% of a cell!).
+                _resizeStepCol = ComputeGridStep(cur.X - _resizeStartMouse.X, cw, _resizeStepCol);
+                _resizeStepRow = ComputeGridStep(cur.Y - _resizeStartMouse.Y, ch, _resizeStepRow);
+                int dCol = _resizeStepCol;
+                int dRow = _resizeStepRow;
 
                 if (_resizeWorkArea.IsEmpty) return;
 
@@ -2446,9 +2571,13 @@ namespace DeskFences
                     Config.OuterCols = newCols;
                     Config.OuterRows = newRows;
 
-                    PlanResizeMemberTargets();
-                    AnimateToBounds(ComputeGridBounds(_resizeMetrics));
+                    bool anyDisplaced = PlanResizeMemberTargets();
+                    AnimateToBounds(ComputeGridBounds(_resizeMetrics), anyDisplaced);
                     _manager.SyncAllFenceAdaptiveBounds(_resizeMetrics, true, Config.Id);
+                }
+                else
+                {
+                    PumpAnimationIfDue();
                 }
                 return;
             }
@@ -2600,9 +2729,9 @@ namespace DeskFences
             return currentStep;
         }
 
-        private void PlanResizeMemberTargets()
+        private bool PlanResizeMemberTargets()
         {
-            if (_resizeTracks == null || _resizeTracks.Count == 0) return;
+            if (_resizeTracks == null || _resizeTracks.Count == 0) return false;
 
             var occupied = new HashSet<long>();
             Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
@@ -2616,6 +2745,7 @@ namespace DeskFences
                     displaced.Add(tr);
             }
 
+            bool movedAny = false;
             foreach (var tr in displaced)
             {
                 int bestCol = tr.Col;
@@ -2647,8 +2777,10 @@ namespace DeskFences
                     tr.Row = bestRow;
                     tr.AnimTargetClientPos = new Point(tr.AnimTargetClientPos.X + dx, tr.AnimTargetClientPos.Y + dy);
                     occupied.Add(keyOf(bestCol, bestRow));
+                    movedAny = true;
                 }
             }
+            return movedAny;
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -2951,7 +3083,7 @@ namespace DeskFences
                         SyncBackdrop();
                         RedrawLayeredSurface();
                     }
-                    ApplyResizeFrame(1.0, true);
+                    CommitResizeTracksFinal(true);
                 }
                 else
                 {
@@ -2959,6 +3091,7 @@ namespace DeskFences
                     Config.OuterRow = _resizeStartRow;
                     Config.OuterCols = _resizeStartCols;
                     Config.OuterRows = _resizeStartRows;
+                    CommitResizeTracksFinal(false);
                 }
                 _manager.SyncAllFenceAdaptiveBounds(_resizeMetrics, animateNeighbors && applyIconPositions, Config.Id);
             }

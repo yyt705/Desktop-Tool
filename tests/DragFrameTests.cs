@@ -522,6 +522,13 @@ namespace DeskFences
             {
                 var icons = f.Controller.GetAllIcons();
                 var grid = f.Controller.GetGridMetrics(icons);
+                // Prime snapshot identically to live runtime so resize pickup hits the fast member-only path (0 full scans!)
+                Set(f.Manager, "_inputSnapshot", icons);
+                Set(f.Manager, "_lastGridMetrics", grid);
+                Set(f.Manager, "_lastRawItemSpacing", f.Controller.GetRawItemSpacing());
+                Set(f.Manager, "_lastItemCount", icons.Count);
+                Set(f.Manager, "_desktopDirty", false);
+
                 var fence = new FenceConfig
                 {
                     OuterCol = 1, OuterRow = 1, OuterCols = 5, OuterRows = 4, // 3x2 inner = 6 slots, 4 members
@@ -532,27 +539,69 @@ namespace DeskFences
                 f.Forms.Add(fence.Id, chrome);
                 chrome.Show();
 
-                // Drag BottomRight corner diagonally: shrink width 5->3 (-2 cols), expand height 4->6 (+2 rows) => 1x4=4 slots!
+                Point icon2Start = f.View.Items[2].Position; // sits at col 4, row 2 (rightmost col -> squeezed when shrinking width!)
+                int scansBeforeResize = f.Manager.ControllerFullScanCount;
+                int comCallsBefore = f.View.Folder.PositionCalls;
+
+                // 1. Responsive 0.25-cell inward pull on Right edge immediately shrinks 5->4 AND launches icon2
+                //    into smooth direct LVM_SETITEMPOSITION32 spring motion on Frame 0 (0 full scans, 0 slow COM calls mid-anim!).
+                Point rightEdge = new Point(chrome.Width - 2, chrome.Height / 2);
+                typeof(FenceChromeForm).GetMethod("OnMouseDown", Instance)
+                    .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 1, rightEdge.X, rightEdge.Y, 0) });
+                Point cursor = Cursor.Position;
+                typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance)
+                    .SetValue(chrome, new Point(cursor.X + Cell / 4, cursor.Y));
+                typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
+                    .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, rightEdge.X, rightEdge.Y, 0) });
+                Check(f.Manager.ControllerFullScanCount == scansBeforeResize && f.Manager.LastBeginDragUsedFastPath,
+                    "Starting resize must hit the fast member-only path (0 full GetAllIcons scans)! Note=" + f.Manager.LastBeginDragNote);
+                typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance)
+                    .SetValue(chrome, new Rectangle(0, 0, 20, 12));
+                typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance)
+                    .SetValue(chrome, new[] { new Rectangle(0, 0, 20, 12) });
+                typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
+                    .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, rightEdge.X, rightEdge.Y, 0) });
+
+                Check(fence.OuterCols == 4,
+                    "Pulling right edge inward by 0.25 cell must immediately step to OuterCols=4! Got " + fence.OuterCols);
+                Check(f.View.Items[2].Position != icon2Start,
+                    "Squeezed icon must immediately start animating on Frame 0 of the resize step! Still at " + f.View.Items[2].Position);
+                Check(f.View.Folder.PositionCalls == comCallsBefore,
+                    "Live resize animation frames must use fast direct LVM_SETITEMPOSITION32 rather than slow out-of-process COM!");
+
+                // Interrupted resize (applyIconPositions=false) must roll back BOTH fence bounds AND displaced icon position!
+                chrome.SettleInteraction(false, false);
+                Check(fence.OuterCols == 5 && fence.OuterRows == 4 && f.View.Items[2].Position == icon2Start,
+                    "An interrupted resize without applyIconPositions must roll back geometry and squeezed icons.");
+
+                // 2. Drag BottomRight corner diagonally: shrink width 5->3 (-2 cols), expand height 4->6 (+2 rows) => 1x4=4 slots!
                 Point br = new Point(chrome.Width - 2, chrome.Height - 2);
                 typeof(FenceChromeForm).GetMethod("OnMouseDown", Instance)
                     .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 1, br.X, br.Y, 0) });
-                Point cursor = Cursor.Position;
+                cursor = Cursor.Position;
                 typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance)
                     .SetValue(chrome, new Point(cursor.X + 2 * Cell, cursor.Y - 2 * Cell));
-                // First trigger past threshold, then set workarea and drive diagonal move
                 typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
                     .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, br.X, br.Y, 0) });
                 typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance)
                     .SetValue(chrome, new Rectangle(0, 0, 20, 12));
+                typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance)
+                    .SetValue(chrome, new[] { new Rectangle(0, 0, 20, 12) });
                 typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
                     .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, br.X, br.Y, 0) });
                 Check(fence.OuterCols == 3 && fence.OuterRows == 6,
                     "Diagonal corner resize from 5x4 to 3x6 with 4 members must succeed in one move. Got " + fence.OuterCols + "x" + fence.OuterRows);
 
-                // Interrupted resize (applyIconPositions=false) must roll back OuterCols/OuterRows
-                chrome.SettleInteraction(false, false);
-                Check(fence.OuterCols == 5 && fence.OuterRows == 4,
-                    "An interrupted resize without applyIconPositions must roll back geometry.");
+                // Commit resize -> persists final icon slots via COM once and keeps all 4 members inside 1x4 InnerRect!
+                int comBeforeCommit = f.View.Folder.PositionCalls;
+                chrome.SettleInteraction(true, false);
+                Check(f.View.Folder.PositionCalls == comBeforeCommit + 1,
+                    "Settling a completed resize must commit final moved icons once via Shell COM.");
+                var afterCommit = f.Controller.GetAllIcons();
+                Check(afterCommit.All(ic => fence.IsInInnerRect(ic.GridCol(grid), ic.GridRow(grid))),
+                    "All 4 resized members must land strictly inside the final 3x6 InnerRect.");
+                Check(f.Controller.GetGridMetrics(afterCommit).SnapToGridEnabled,
+                    "Completed resize must cleanly restore LVS_EX_SNAPTOGRID.");
             }
         }
 

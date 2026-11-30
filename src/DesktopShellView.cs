@@ -164,9 +164,10 @@ namespace DeskFences
             }
         }
 
-        internal bool VerifyItemIndices(List<DesktopIconInfo> members)
+        internal bool VerifyItemIndices(List<DesktopIconInfo> members, Func<string, string> resolveIdentity = null)
         {
-            if (_view == null || members == null || members.Count == 0) return true;
+            if (members == null || members.Count == 0) return true;
+            if (_view == null) return false;
             foreach (var member in members)
             {
                 IntPtr pidl = IntPtr.Zero, text = IntPtr.Zero;
@@ -176,7 +177,7 @@ namespace DeskFences
                         SHGetNameFromIDList(pidl, 0x80028000, out text) != 0) return false;
                     string name = Marshal.PtrToStringUni(text);
                     if (string.IsNullOrEmpty(name)) return false;
-                    string currentId = DesktopItemIdentity.ForParsingName(name);
+                    string currentId = resolveIdentity != null ? resolveIdentity(name) : DesktopItemIdentity.ForParsingName(name);
                     if (!StringComparer.OrdinalIgnoreCase.Equals(currentId, member.Identity)) return false;
                 }
                 catch (COMException) { return false; }
