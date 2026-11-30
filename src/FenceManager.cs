@@ -254,6 +254,7 @@ namespace DeskFences
         private readonly Timer _burstWatchTimer;
         private readonly Timer _iconAnimTimer;
         private readonly Timer _displayChangeTimer;
+        private readonly Timer _widgetTimer;
         private readonly Stopwatch _iconAnimWatch = new Stopwatch();
         private readonly Stopwatch _sessionClock = Stopwatch.StartNew();
         private readonly Control _uiInvoker;
@@ -387,12 +388,16 @@ namespace DeskFences
             _displayChangeTimer = new Timer { Interval = 700 };
             _displayChangeTimer.Tick += OnDisplayChangeTimerTick;
 
+            _widgetTimer = new Timer { Interval = 1000 };
+            _widgetTimer.Tick += OnWidgetTimerTick;
+
             _watchTimer = new Timer { Interval = 350 };
             _watchTimer.Tick += OnWatchTimerTick;
             RefreshDesktopHostHandles(false);
             if (DesktopReady && _controller.IsOutOfProcessHost())
                 DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty));
             _watchTimer.Start();
+            SyncWidgetTimerState();
 
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
@@ -851,6 +856,7 @@ namespace DeskFences
             {
                 if (form.IsHandleCreated && hwnd == form.Handle)
                 {
+                    if (form.Config.IsWidgetCard) return false;
                     Point local = new Point(screenX - form.Left, screenY - form.Top);
                     int bt = form.RegionBorderThickness + 3;
                     // Right-clicking title bar or resize border opens DeskFences' own menu, NOT desktop menu
@@ -858,7 +864,7 @@ namespace DeskFences
                     return !onChrome;
                 }
                 if (form.Backdrop != null && form.Backdrop.IsHandleCreated && hwnd == form.Backdrop.Handle)
-                    return true;
+                    return !form.Config.IsWidgetCard;
             }
 
             return false;
@@ -869,7 +875,7 @@ namespace DeskFences
             if (_forms == null) return null;
             foreach (var form in _forms.Values)
             {
-                if (!form.IsHandleCreated || form.IsDisposed || !form.Visible) continue;
+                if (!form.IsHandleCreated || form.IsDisposed || !form.Visible || form.Config.IsWidgetCard) continue;
                 int bt = form.RegionBorderThickness + 2;
                 Rectangle visualBody = new Rectangle(
                     form.Left + bt,
@@ -1602,6 +1608,14 @@ namespace DeskFences
             var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale);
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", dpiScale, (s, e) => CreateNewFence()));
+            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uE8F1", dpiScale);
+            Win11MenuRenderer.StyleSubMenu(widgetSub, sysLight, accent, dpiScale);
+            foreach (var winfo in CardKinds.WidgetCatalog)
+            {
+                string kind = winfo.Kind;
+                widgetSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem(winfo.MenuLabel, winfo.FluentGlyph, dpiScale, (s, e) => CreateWidgetCard(kind)));
+            }
+            menu.Items.Add(widgetSub);
             menu.Items.Add(new ToolStripSeparator());
 
             _miProfileInfo = Win11MenuRenderer.CreateMenuItem("屏幕方案：检测中...", "\uE7F4", dpiScale);
@@ -1813,6 +1827,40 @@ namespace DeskFences
                     form.SyncBoundsFromGrid(m);
                     form.SetDesktopVisibility(false);
                 }
+            }
+            SyncWidgetTimerState();
+        }
+
+        private void SyncWidgetTimerState()
+        {
+            if (_widgetTimer == null || _exiting) return;
+            bool needTimer = Config != null && Config.Fences != null &&
+                Config.Fences.Any(f => f != null && f.IsWidgetCard &&
+                    (f.CardKind == CardKinds.Clock || f.CardKind == CardKinds.SysMon ||
+                     f.CardKind == CardKinds.Calendar || f.CardKind == CardKinds.Countdown));
+            if (needTimer && !_widgetTimer.Enabled)
+                _widgetTimer.Start();
+            else if (!needTimer && _widgetTimer.Enabled)
+                _widgetTimer.Stop();
+        }
+
+        private void OnWidgetTimerTick(object sender, EventArgs e)
+        {
+            if (_exiting || !DesktopReady || _fencesHiddenByUser || !_lastDesktopVisible || _isMutatingFence || _isEnforcing)
+                return;
+            foreach (var form in _forms.Values.ToList())
+            {
+                if (form != null && !form.IsDisposed && form.Config.IsWidgetCard)
+                    form.OnWidgetTick();
+            }
+        }
+
+        internal void ShowWidgetToast(string title, string body)
+        {
+            if (_trayIcon != null && !_exiting)
+            {
+                try { _trayIcon.ShowBalloonTip(4500, title, body, ToolTipIcon.Info); }
+                catch { }
             }
         }
 
@@ -2916,7 +2964,8 @@ namespace DeskFences
                     bool userMoved = wasKnown && (_knownIconCells[ic.Identity].X != col || _knownIconCells[ic.Identity].Y != row);
 
                     FenceConfig hitOuter = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row));
-                    FenceConfig hitInner = Config.Fences.FirstOrDefault(f => f.IsInInnerRect(col, row));
+                    // Widget cards (calendar/todo/note/clock/countdown/sysmon) NEVER adopt desktop icons!
+                    FenceConfig hitInner = Config.Fences.FirstOrDefault(f => !f.IsWidgetCard && f.IsInInnerRect(col, row));
                     FenceConfig hitRequired = Config.Fences.FirstOrDefault(f => f.IsInRequiredFootprint(col, row));
                     FenceConfig hitRequiredBorder = (hitRequired != null && hitInner == null) ? hitRequired : null;
                     FenceConfig hitSideBorder = (hitOuter != null && hitInner == null && hitRequired == null) ? hitOuter : null;
@@ -3007,10 +3056,10 @@ namespace DeskFences
                             FenceConfig intendedFence = null;
                             if (hasDropPt)
                             {
-                                if (dropBodyFence != null && dropBodyFence.IsInOuterRect(col, row))
+                                if (dropBodyFence != null && !dropBodyFence.IsWidgetCard && dropBodyFence.IsInOuterRect(col, row))
                                     intendedFence = dropBodyFence;
                                 else
-                                    intendedFence = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
+                                    intendedFence = Config.Fences.FirstOrDefault(f => !f.IsWidgetCard && f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
                             }
                             if (intendedFence != null)
                             {
@@ -3053,10 +3102,10 @@ namespace DeskFences
                             FenceConfig intendedFence = null;
                             if (hasDropPt)
                             {
-                                if (dropBodyFence != null && dropBodyFence != currentOwner && dropBodyFence.IsInOuterRect(col, row))
+                                if (dropBodyFence != null && !dropBodyFence.IsWidgetCard && dropBodyFence != currentOwner && dropBodyFence.IsInOuterRect(col, row))
                                     intendedFence = dropBodyFence;
                                 else
-                                    intendedFence = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
+                                    intendedFence = Config.Fences.FirstOrDefault(f => !f.IsWidgetCard && f.IsInOuterRect(col, row) && f.IsInInnerRect(dropCol, dropRow));
                             }
                             if (intendedFence != null)
                             {
@@ -4247,6 +4296,95 @@ namespace DeskFences
             return fc;
         }
 
+        public void CreateWidgetCard(string cardKind, int? explicitCol = null, int? explicitRow = null, int? explicitCols = null, int? explicitRows = null)
+        {
+            if (!PrepareFenceInteraction()) return;
+            var icons = _controller.GetAllIcons(false);
+            if (!_controller.SnapshotComplete) return;
+            var m = _controller.GetGridMetrics(icons);
+            Rectangle preferred = MonitorGrid.FromWorkArea(Screen.FromPoint(Cursor.Position).WorkingArea, m);
+            CreateWidgetCard(cardKind, m, MonitorGrid.GetAreas(m), preferred, icons, explicitCol, explicitRow, explicitCols, explicitRows, true);
+        }
+
+        internal FenceConfig CreateWidgetCard(string cardKind, DesktopGridMetrics m, Rectangle[] areas, Rectangle preferred,
+            List<DesktopIconInfo> icons,
+            int? explicitCol, int? explicitRow, int? explicitCols, int? explicitRows,
+            bool showUi = true)
+        {
+            string normKind = CardKinds.Normalize(cardKind);
+            if (normKind == CardKinds.Icons)
+                return CreateNewFence(m, areas, preferred, icons, explicitCol, explicitRow, explicitCols, explicitRows, showUi);
+
+            Size defSize = CardKinds.GetDefaultGridSize(normKind);
+            int idx = Config.Fences.Count;
+            var size = new Size(Math.Max(3, explicitCols ?? defSize.Width), Math.Max(3, explicitRows ?? defSize.Height));
+            var desired = new Point(
+                explicitCol ?? (preferred.Left + (idx * 2 + 1) % Math.Max(1, preferred.Width - size.Width + 1)),
+                explicitRow ?? (preferred.Top + (idx * 2) % Math.Max(1, preferred.Height - size.Height + 1)));
+            float dpi = MonitorGrid.GetDpiScaleForCell(desired.X, desired.Y, m);
+            var occupiedIconCells = BuildOccupiedIconCells(icons, m);
+
+            Rectangle fitted = FindIconFreeFencePlacement(
+                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi);
+
+            if (fitted.IsEmpty)
+            {
+                if (showUi && _trayIcon != null)
+                {
+                    _trayIcon.ShowBalloonTip(
+                        4500,
+                        "桌面暂无不影响图标的空闲空间",
+                        "当前桌面没有足够大的空白区域可放置新卡片（最小 3×3 格）。请先腾出少量空白后再添加。",
+                        ToolTipIcon.Info);
+                }
+                return null;
+            }
+
+            var fc = new FenceConfig
+            {
+                Title = CardKinds.GetDefaultTitle(normKind),
+                CardKind = normKind,
+                OuterCol = fitted.X,
+                OuterRow = fitted.Y,
+                OuterCols = fitted.Width,
+                OuterRows = fitted.Height,
+                ThemeId = "liquid_clear",
+                BackdropOpacity = 1.0,
+                HeaderOpacity = 1.0,
+                WidgetData = WidgetCardData.CreateStarterData(normKind)
+            };
+            Config.Fences.Add(fc);
+            ClearPostSwitchGuard();
+            DisplayProfileManager.CaptureCurrentProfile(Config, MonitorGrid.GetAreas(m), icons, m, true);
+            _lastAppliedProfileKey = Config.ActiveProfileKey;
+            UpdateTrayStates();
+            if (!_exiting) SaveConfig();
+
+            if (showUi)
+            {
+                if (_knownIconCells.Count == 0 && icons != null && icons.Count > 0)
+                {
+                    foreach (var ic in icons)
+                        if (!string.IsNullOrEmpty(ic.Identity))
+                            _knownIconCells[ic.Identity] = new Point(ic.GridCol(m), ic.GridRow(m));
+                }
+                var form = new FenceChromeForm(this, fc);
+                _forms[fc.Id] = form;
+                if (_fencesHiddenByUser)
+                {
+                    _fencesHiddenByUser = false;
+                    SyncDesktopVisibility();
+                    UpdateTrayStates();
+                }
+                form.Show();
+                form.SyncBoundsFromGrid(m);
+                form.SendToDesktopBottom();
+                SyncAllFenceAdaptiveBounds(m, true, fc.Id);
+                SyncWidgetTimerState();
+            }
+            return fc;
+        }
+
         internal FenceConfig CreateFenceWrappingIcons(
             IconWrapPlan plan,
             List<DesktopIconInfo> allIcons,
@@ -4531,6 +4669,7 @@ namespace DeskFences
             }
             if (_lastGridMetrics.CellWidth > 0)
                 SyncAllFenceAdaptiveBounds(_lastGridMetrics, true, null);
+            SyncWidgetTimerState();
             _desktopDirty = true;
             ClearPostSwitchGuard();
             if (_lastGridMetrics.CellWidth > 0)
@@ -4640,6 +4779,7 @@ namespace DeskFences
             _burstWatchTimer.Stop();
             _iconAnimTimer.Stop();
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
+            if (_widgetTimer != null) _widgetTimer.Stop();
             UninstallPassiveMouseHook();
             UninstallDesktopWinEventHook();
             if (_desktopWatcher != null)
@@ -4656,6 +4796,7 @@ namespace DeskFences
             _burstWatchTimer.Dispose();
             _iconAnimTimer.Dispose();
             if (_displayChangeTimer != null) _displayChangeTimer.Dispose();
+            if (_widgetTimer != null) _widgetTimer.Dispose();
             _watchTimer.Dispose();
             _controller.Dispose();
             if (_uiInvoker != null && !_uiInvoker.IsDisposed)

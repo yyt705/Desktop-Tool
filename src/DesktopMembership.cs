@@ -28,6 +28,7 @@ namespace DeskFences
             bool changed = false;
             foreach (var fence in fences)
             {
+                if (fence.IsWidgetCard) continue;
                 foreach (string name in fence.MemberIconNames.ToArray())
                 {
                     if (icons.Count == 0) break;

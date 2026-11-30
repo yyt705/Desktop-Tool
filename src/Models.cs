@@ -133,10 +133,200 @@ namespace DeskFences
         }
     }
 
+    public static class CardKinds
+    {
+        public const string Icons = "icons";
+        public const string Calendar = "calendar";
+        public const string Todo = "todo";
+        public const string Note = "note";
+        public const string Clock = "clock";
+        public const string Countdown = "countdown";
+        public const string SysMon = "sysmon";
+
+        public sealed class CardKindInfo
+        {
+            public string Kind;
+            public string MenuLabel;
+            public string DefaultTitle;
+            public string FluentGlyph;
+            public Size DefaultGridSize;
+        }
+
+        public static readonly CardKindInfo[] WidgetCatalog = new[]
+        {
+            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4) },
+            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5) },
+            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4) },
+            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4) },
+            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4) },
+            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4) },
+        };
+
+        public static string Normalize(string kind)
+        {
+            if (string.IsNullOrWhiteSpace(kind)) return Icons;
+            string k = kind.Trim().ToLowerInvariant();
+            switch (k)
+            {
+                case Icons:
+                case Calendar:
+                case Todo:
+                case Note:
+                case Clock:
+                case Countdown:
+                case SysMon:
+                    return k;
+                default:
+                    return Icons;
+            }
+        }
+
+        public static CardKindInfo FindWidgetInfo(string kind)
+        {
+            string norm = Normalize(kind);
+            foreach (var info in WidgetCatalog)
+                if (info.Kind == norm) return info;
+            return null;
+        }
+
+        public static string GetDefaultTitle(string kind)
+        {
+            var info = FindWidgetInfo(kind);
+            return info != null ? info.DefaultTitle : "新分区";
+        }
+
+        public static Size GetDefaultGridSize(string kind)
+        {
+            var info = FindWidgetInfo(kind);
+            return info != null ? info.DefaultGridSize : new Size(5, 4);
+        }
+    }
+
+    public class TodoItemData
+    {
+        public string Id { get; set; }
+        public string Text { get; set; }
+        public bool Done { get; set; }
+        public int Priority { get; set; } // 0=normal, 1=high, 2=urgent
+
+        public TodoItemData()
+        {
+            Id = Guid.NewGuid().ToString("N");
+            Text = "";
+        }
+    }
+
+    public class CountdownItemData
+    {
+        public string Id { get; set; }
+        public string Title { get; set; }
+        public string TargetDate { get; set; } // yyyy-MM-dd
+
+        public CountdownItemData()
+        {
+            Id = Guid.NewGuid().ToString("N");
+            Title = "";
+            TargetDate = DateTime.Today.AddDays(7).ToString("yyyy-MM-dd");
+        }
+    }
+
+    public class WidgetCardData
+    {
+        public List<TodoItemData> TodoItems { get; set; }
+        public string NoteText { get; set; }
+        public Dictionary<string, string> CalendarNotes { get; set; }
+        public List<CountdownItemData> CountdownItems { get; set; }
+        public string ClockMode { get; set; } // "clock" or "pomodoro"
+        public int PomodoroWorkMinutes { get; set; }
+        public int PomodoroBreakMinutes { get; set; }
+        public int PomodoroCompletedToday { get; set; }
+        public string PomodoroCompletedDate { get; set; }
+
+        public WidgetCardData()
+        {
+            TodoItems = new List<TodoItemData>();
+            NoteText = "";
+            CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            CountdownItems = new List<CountdownItemData>();
+            ClockMode = "clock";
+            PomodoroWorkMinutes = 25;
+            PomodoroBreakMinutes = 5;
+            PomodoroCompletedToday = 0;
+            PomodoroCompletedDate = DateTime.Today.ToString("yyyy-MM-dd");
+        }
+
+        public void Normalize()
+        {
+            if (TodoItems == null) TodoItems = new List<TodoItemData>();
+            TodoItems.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.Text));
+            foreach (var it in TodoItems)
+            {
+                if (string.IsNullOrWhiteSpace(it.Id)) it.Id = Guid.NewGuid().ToString("N");
+                it.Priority = Math.Max(0, Math.Min(2, it.Priority));
+            }
+            if (NoteText == null) NoteText = "";
+            var normCal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (CalendarNotes != null)
+            {
+                foreach (var kv in CalendarNotes)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                        normCal[kv.Key.Trim()] = kv.Value.Trim();
+                }
+            }
+            CalendarNotes = normCal;
+            if (CountdownItems == null) CountdownItems = new List<CountdownItemData>();
+            CountdownItems.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.Title));
+            foreach (var it in CountdownItems)
+            {
+                if (string.IsNullOrWhiteSpace(it.Id)) it.Id = Guid.NewGuid().ToString("N");
+                DateTime parsed;
+                if (string.IsNullOrWhiteSpace(it.TargetDate) || !DateTime.TryParse(it.TargetDate, out parsed))
+                    it.TargetDate = DateTime.Today.ToString("yyyy-MM-dd");
+                else
+                    it.TargetDate = parsed.ToString("yyyy-MM-dd");
+            }
+            if (!string.Equals(ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase))
+                ClockMode = "clock";
+            else
+                ClockMode = "pomodoro";
+            if (PomodoroWorkMinutes < 1 || PomodoroWorkMinutes > 180) PomodoroWorkMinutes = 25;
+            if (PomodoroBreakMinutes < 1 || PomodoroBreakMinutes > 60) PomodoroBreakMinutes = 5;
+            if (PomodoroCompletedToday < 0) PomodoroCompletedToday = 0;
+            if (string.IsNullOrWhiteSpace(PomodoroCompletedDate))
+                PomodoroCompletedDate = DateTime.Today.ToString("yyyy-MM-dd");
+        }
+
+        public static WidgetCardData CreateStarterData(string kind)
+        {
+            var data = new WidgetCardData();
+            switch (CardKinds.Normalize(kind))
+            {
+                case CardKinds.Todo:
+                    data.TodoItems.Add(new TodoItemData { Text = "点击左侧圆圈勾选完成", Priority = 1 });
+                    data.TodoItems.Add(new TodoItemData { Text = "点击右上角「+ 添加」记录新待办", Priority = 0 });
+                    break;
+                case CardKinds.Note:
+                    data.NoteText = "点击此处直接编辑桌面便签…\r\n支持多行速记与滚轮浏览。";
+                    break;
+                case CardKinds.Countdown:
+                    var nextYear = new DateTime(DateTime.Today.Year + 1, 1, 1);
+                    data.CountdownItems.Add(new CountdownItemData
+                    {
+                        Title = nextYear.Year + " 年元旦",
+                        TargetDate = nextYear.ToString("yyyy-MM-dd")
+                    });
+                    break;
+            }
+            return data;
+        }
+    }
+
     public class FenceConfig
     {
         public string Id { get; set; }
         public string Title { get; set; }
+        public string CardKind { get; set; }
         public int OuterCol { get; set; }
         public int OuterRow { get; set; }
         public int OuterCols { get; set; }
@@ -147,11 +337,26 @@ namespace DeskFences
         public List<string> MemberIconNames { get; set; }
         public List<string> MemberIconIds { get; set; }
         public Dictionary<string, string> MemberParsingNames { get; set; }
+        public WidgetCardData WidgetData { get; set; }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool IsWidgetCard
+        {
+            get { return !string.IsNullOrEmpty(CardKind) && !string.Equals(CardKind, CardKinds.Icons, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        public WidgetCardData EnsureWidgetData()
+        {
+            if (WidgetData == null) WidgetData = new WidgetCardData();
+            WidgetData.Normalize();
+            return WidgetData;
+        }
 
         public FenceConfig()
         {
             Id = Guid.NewGuid().ToString("N");
             Title = "新分区";
+            CardKind = CardKinds.Icons;
             OuterCol = 1;
             OuterRow = 0;
             OuterCols = 5;
@@ -342,6 +547,7 @@ namespace DeskFences
                 var claimedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var f in cfg.Fences)
                 {
+                    f.CardKind = CardKinds.Normalize(f.CardKind);
                     if (f.OuterCols < 3) f.OuterCols = 5;
                     if (f.OuterRows < 3) f.OuterRows = 4;
                     if (f.MemberIconNames == null) f.MemberIconNames = new List<string>();
@@ -349,9 +555,19 @@ namespace DeskFences
                     f.MemberParsingNames = f.MemberParsingNames == null
                         ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                         : new Dictionary<string, string>(f.MemberParsingNames, StringComparer.OrdinalIgnoreCase);
-                    f.MemberIconIds.RemoveAll(id => string.IsNullOrWhiteSpace(id) || !claimedIds.Add(id));
-                    f.MemberIconNames.RemoveAll(string.IsNullOrWhiteSpace);
-                    if (f.MemberIconNames.Count > 0) cfg._loadedLegacyMembers = true;
+                    if (f.IsWidgetCard)
+                    {
+                        f.MemberIconIds.Clear();
+                        f.MemberIconNames.Clear();
+                        f.MemberParsingNames.Clear();
+                        f.EnsureWidgetData();
+                    }
+                    else
+                    {
+                        f.MemberIconIds.RemoveAll(id => string.IsNullOrWhiteSpace(id) || !claimedIds.Add(id));
+                        f.MemberIconNames.RemoveAll(string.IsNullOrWhiteSpace);
+                        if (f.MemberIconNames.Count > 0) cfg._loadedLegacyMembers = true;
+                    }
                     if (string.IsNullOrEmpty(f.ThemeId) || !f.ThemeId.StartsWith("liquid_"))
                         f.ThemeId = "liquid_clear";
                     if (f.BackdropOpacity < 0.0 || f.BackdropOpacity > 1.6) f.BackdropOpacity = 1.0;

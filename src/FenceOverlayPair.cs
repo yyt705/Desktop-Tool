@@ -722,6 +722,35 @@ namespace DeskFences
 
         private Form _renamePopup;
         private Font _titleFont;
+        private readonly WidgetRuntimeState _widgetState = new WidgetRuntimeState();
+        internal WidgetRuntimeState WidgetState { get { return _widgetState; } }
+
+        internal void AttachInlinePopup(Form popup)
+        {
+            CloseRenamePopup();
+            _renamePopup = popup;
+        }
+
+        internal void DetachInlinePopup(Form popup)
+        {
+            if (_renamePopup == popup)
+                _renamePopup = null;
+        }
+
+        internal void OnWidgetTick()
+        {
+            if (IsDisposed || !IsHandleCreated || !_desktopVisible || !Config.IsWidgetCard || IsInteracting)
+                return;
+            string toastTitle, toastBody;
+            bool needRedraw = DesktopWidgetRenderer.TickOneSecond(Config, _widgetState, out toastTitle, out toastBody);
+            if (!string.IsNullOrEmpty(toastTitle))
+            {
+                _manager.SaveConfig();
+                _manager.ShowWidgetToast(toastTitle, toastBody);
+            }
+            if (needRedraw)
+                RedrawLayeredSurface();
+        }
 
         // Smooth frame-rate-independent critically damped 2nd-order spring animation
         private readonly Timer _animTimer;
@@ -1258,7 +1287,7 @@ namespace DeskFences
         public void SyncBackdrop()
         {
             if (Backdrop == null || Backdrop.IsDisposed) return;
-            if (!_desktopVisible || Config.BackdropOpacity <= 0.01)
+            if (!_desktopVisible || Config.IsWidgetCard || Config.BackdropOpacity <= 0.01)
             {
                 Backdrop.HideBackdrop();
                 return;
@@ -1832,7 +1861,13 @@ namespace DeskFences
                 g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
             }
 
-            if (_isDragSurfaceActive)
+            if (Config.IsWidgetCard)
+            {
+                Rectangle widgetBody = new Rectangle(1, hh, Math.Max(4, w - 2), Math.Max(4, h - hh - 1));
+                DesktopWidgetRenderer.DrawWidgetGlassBody(g, Config, theme, widgetBody, Math.Max(6, cr - 1));
+                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, theme, DpiScale, _widgetState);
+            }
+            else if (_isDragSurfaceActive)
             {
                 // When OldSlotMaskForm covers the stationary originals above SysListView32, FenceBackdropForm
                 // hides during drag and FenceChromeForm renders the exact 1x frosted glass body directly
@@ -1903,13 +1938,16 @@ namespace DeskFences
             // 4. Signature Apple Liquid Glass Directional Specular Rim
             DrawLiquidGlassRim(g, theme, w, h, cr);
 
-            // 5. Minimalist 2x2 rounded bento-grid zone icon (replaces yellow folder icon)
+            // 5. Minimalist card type header icon (2x2 bento grid for icon fences, tailored vector glyph for widgets)
             int iconSz = (int)Math.Round(14 * DpiScale);
             int iconX = w < (int)Math.Round(120 * DpiScale)
                 ? Math.Max(5, (int)Math.Round(7 * DpiScale))
                 : (int)Math.Round(14 * DpiScale);
             int iconY = (hh - iconSz) / 2;
-            DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), theme);
+            if (Config.IsWidgetCard)
+                DesktopWidgetRenderer.DrawCardHeaderIcon(g, Config.CardKind, new Rectangle(iconX, iconY, iconSz, iconSz), theme, DpiScale);
+            else
+                DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), theme);
 
             // 6. Title text (guard narrow 1-col frames so text never overlaps menu dots)
             int textX = iconX + iconSz + (int)Math.Round((w < (int)Math.Round(120 * DpiScale) ? 5 : 9) * DpiScale);
@@ -2000,7 +2038,7 @@ namespace DeskFences
             return path;
         }
 
-        private static GraphicsPath CreateBottomRoundedPath(Rectangle r, int radius)
+        internal static GraphicsPath CreateBottomRoundedPath(Rectangle r, int radius)
         {
             int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
             var path = new GraphicsPath();
@@ -2144,6 +2182,7 @@ namespace DeskFences
             ResizeEdge edge = HitTestResizeEdge(e.Location);
             if (edge != ResizeEdge.None)
             {
+                CloseRenamePopup();
                 StopAnimTimer();
                 ClearDragPreWarm();
                 _pendingResizeEdge = edge;
@@ -2152,8 +2191,16 @@ namespace DeskFences
                 return;
             }
 
+            if (Config.IsWidgetCard && e.Y > HeaderHeight)
+            {
+                CloseRenamePopup();
+                DesktopWidgetRenderer.HandleClick(this, _manager, _widgetState, e.Location, false);
+                return;
+            }
+
             if (e.Y <= HeaderHeight && !_manager.Config.Locked)
             {
+                CloseRenamePopup();
                 StopAnimTimer();
                 if (_hoverWarmTimer.Enabled) _hoverWarmTimer.Stop();
                 _dragPerfWatch.Restart();
@@ -2417,21 +2464,61 @@ namespace DeskFences
             if (hoverEdge != ResizeEdge.None)
             {
                 if (_hoverWarmTimer.Enabled) _hoverWarmTimer.Stop();
+                if (_widgetState.HoverAction != null)
+                {
+                    _widgetState.HoverAction = null;
+                    _widgetState.HoverTargetId = null;
+                    RedrawLayeredSurface();
+                }
                 Cursor = EdgeToCursor(hoverEdge);
             }
             else if (hm)
             {
                 if (_hoverWarmTimer.Enabled) _hoverWarmTimer.Stop();
+                if (_widgetState.HoverAction != null)
+                {
+                    _widgetState.HoverAction = null;
+                    _widgetState.HoverTargetId = null;
+                    RedrawLayeredSurface();
+                }
                 Cursor = Cursors.Hand;
+            }
+            else if (Config.IsWidgetCard && e.Y > HeaderHeight)
+            {
+                if (_hoverWarmTimer.Enabled) _hoverWarmTimer.Stop();
+                var hit = _widgetState.HitTest(e.Location);
+                string nextAct = hit != null ? hit.Action : null;
+                string nextId = hit != null ? hit.TargetId : null;
+                if (!string.Equals(nextAct, _widgetState.HoverAction, StringComparison.Ordinal) ||
+                    !string.Equals(nextId, _widgetState.HoverTargetId, StringComparison.Ordinal))
+                {
+                    _widgetState.HoverAction = nextAct;
+                    _widgetState.HoverTargetId = nextId;
+                    RedrawLayeredSurface();
+                }
+                Cursor = hit != null ? Cursors.Hand : Cursors.Default;
             }
             else
             {
+                if (_widgetState.HoverAction != null)
+                {
+                    _widgetState.HoverAction = null;
+                    _widgetState.HoverTargetId = null;
+                    RedrawLayeredSurface();
+                }
                 Cursor = Cursors.Default;
-                if (e.Y <= HeaderHeight)
+                if (e.Y <= HeaderHeight && !Config.IsWidgetCard)
                     ScheduleHoverPreWarm();
                 else if (_hoverWarmTimer.Enabled)
                     _hoverWarmTimer.Stop();
             }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            if (Config.IsWidgetCard && !_isDragging && _resizeEdge == ResizeEdge.None)
+                DesktopWidgetRenderer.HandleWheel(this, _widgetState, e.Delta);
         }
 
         private void MoveDragTo(Point cursor)
@@ -2887,20 +2974,33 @@ namespace DeskFences
         {
             base.OnMouseLeave(e);
             ClearDragPreWarm();
+            bool needRedraw = false;
             if (_hoverMenuBtn)
             {
                 _hoverMenuBtn = false;
-                RedrawLayeredSurface();
+                needRedraw = true;
             }
+            if (_widgetState.HoverAction != null)
+            {
+                _widgetState.HoverAction = null;
+                _widgetState.HoverTargetId = null;
+                needRedraw = true;
+            }
+            if (needRedraw) RedrawLayeredSurface();
         }
 
         protected override void OnMouseDoubleClick(MouseEventArgs e)
         {
             base.OnMouseDoubleClick(e);
-            if (e.Button == MouseButtons.Left && e.Y <= HeaderHeight && !GetMenuButtonRect().Contains(e.Location))
+            if (e.Button != MouseButtons.Left) return;
+            if (e.Y <= HeaderHeight && !GetMenuButtonRect().Contains(e.Location))
             {
                 ClearDragPreWarm();
                 BeginInlineRename();
+            }
+            else if (Config.IsWidgetCard && e.Y > HeaderHeight && HitTestResizeEdge(e.Location) == ResizeEdge.None)
+            {
+                DesktopWidgetRenderer.HandleClick(this, _manager, _widgetState, e.Location, true);
             }
         }
 
@@ -2974,14 +3074,83 @@ namespace DeskFences
             bool menuLight = theme.IsLightMenu;
             var menu = Win11MenuRenderer.CreateWin11Menu(menuLight, theme.AccentColor, DpiScale);
 
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("重命名分区", "\uE8AC", DpiScale, (s, e) => BeginInlineRename()));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(Config.IsWidgetCard ? "重命名卡片" : "重命名分区", "\uE8AC", DpiScale, (s, e) => BeginInlineRename()));
 
-            var sortSub = Win11MenuRenderer.CreateMenuItem("整理此分区图标", "\uE8CB", DpiScale);
-            Win11MenuRenderer.StyleSubMenu(sortSub, menuLight, theme.AccentColor, DpiScale);
-            sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按名称紧凑排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Name)));
-            sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按类型紧凑排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Type)));
-            sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按修改时间排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.ModifiedTime)));
-            menu.Items.Add(sortSub);
+            if (Config.IsWidgetCard)
+            {
+                string kind = CardKinds.Normalize(Config.CardKind);
+                if (kind == CardKinds.Todo)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("添加新待办", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenTodoEditor(this, _manager, null)));
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("清理已完成待办", "\uE74D", DpiScale, (s, e) =>
+                    {
+                        var data = Config.EnsureWidgetData();
+                        if (data.TodoItems.RemoveAll(it => it.Done) > 0)
+                        {
+                            _manager.SaveConfig();
+                            RedrawLayeredSurface();
+                        }
+                    }));
+                }
+                else if (kind == CardKinds.Calendar)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("回到今天", "\uE787", DpiScale, (s, e) =>
+                    {
+                        DateTime t = DateTime.Today;
+                        _widgetState.CalendarYear = t.Year;
+                        _widgetState.CalendarMonth = t.Month;
+                        _widgetState.SelectedDate = t;
+                        RedrawLayeredSurface();
+                    }));
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑选中日期日程", "\uE70F", DpiScale, (s, e) =>
+                        DesktopWidgetRenderer.OpenCalendarNoteEditor(this, _manager, _widgetState, _widgetState.SelectedDate.ToString("yyyy-MM-dd"))));
+                }
+                else if (kind == CardKinds.Note)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑便签内容", "\uE70F", DpiScale, (s, e) => DesktopWidgetRenderer.OpenNoteEditor(this, _manager)));
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("复制全部内容", "\uE8C8", DpiScale, (s, e) =>
+                    {
+                        try
+                        {
+                            string txt = Config.EnsureWidgetData().NoteText;
+                            if (!string.IsNullOrEmpty(txt)) Clipboard.SetText(txt);
+                        }
+                        catch { }
+                    }));
+                }
+                else if (kind == CardKinds.Clock)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("切换时钟 / 番茄钟", "\uE823", DpiScale, (s, e) =>
+                    {
+                        var data = Config.EnsureWidgetData();
+                        data.ClockMode = string.Equals(data.ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase) ? "clock" : "pomodoro";
+                        _widgetState.EnsurePomodoroInitialized(data);
+                        _manager.SaveConfig();
+                        RedrawLayeredSurface();
+                    }));
+                }
+                else if (kind == CardKinds.Countdown)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("添加新倒数日", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenCountdownEditor(this, _manager, null)));
+                }
+                else if (kind == CardKinds.SysMon)
+                {
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("立即刷新系统状态", "\uE72C", DpiScale, (s, e) =>
+                    {
+                        SystemTelemetrySampler.Sample(true);
+                        RedrawLayeredSurface();
+                    }));
+                }
+            }
+            else
+            {
+                var sortSub = Win11MenuRenderer.CreateMenuItem("整理此分区图标", "\uE8CB", DpiScale);
+                Win11MenuRenderer.StyleSubMenu(sortSub, menuLight, theme.AccentColor, DpiScale);
+                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按名称紧凑排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Name)));
+                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按类型紧凑排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Type)));
+                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按修改时间排列", null, DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.ModifiedTime)));
+                menu.Items.Add(sortSub);
+            }
             menu.Items.Add(new ToolStripSeparator());
 
             var themeSub = Win11MenuRenderer.CreateMenuItem("液态玻璃风格", "\uE790", DpiScale);
@@ -3026,8 +3195,18 @@ namespace DeskFences
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", DpiScale, (s, e) => _manager.CreateNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", DpiScale, (s, e) => _manager.StartRegionDrawNewFence()));
+            var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uE8F1", DpiScale);
+            Win11MenuRenderer.StyleSubMenu(widgetSub, menuLight, theme.AccentColor, DpiScale);
+            foreach (var winfo in CardKinds.WidgetCatalog)
+            {
+                string kind = winfo.Kind;
+                widgetSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem(winfo.MenuLabel, winfo.FluentGlyph, DpiScale, (s, e) => _manager.CreateWidgetCard(kind)));
+            }
+            menu.Items.Add(widgetSub);
             menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("删除此分区（不影响桌面图标）", "\uE74D", DpiScale, (s, e) => _manager.DeleteFence(Config.Id)));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
+                Config.IsWidgetCard ? "删除此卡片" : "删除此分区（不影响桌面图标）",
+                "\uE74D", DpiScale, (s, e) => _manager.DeleteFence(Config.Id)));
 
             menu.Closed += (s, e) =>
             {
