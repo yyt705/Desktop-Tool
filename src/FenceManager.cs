@@ -1125,7 +1125,7 @@ namespace DeskFences
                 return null;
             foreach (var f in fences)
             {
-                if (f == null || f.IsWidgetCard) continue;
+                if (f == null || f.IsWidgetCard || f.IsParkedOnCurrentDisplay) continue;
                 var plan = TryComputeInFenceInsertion(f, draggedId, dropPt, allIcons, m, originCell);
                 if (plan != null) return plan;
             }
@@ -1443,6 +1443,7 @@ namespace DeskFences
                         bool inAny = false;
                         foreach (var f in fenceList)
                         {
+                            if (f == null || f.IsParkedOnCurrentDisplay) continue;
                             if (allowSideColumns ? f.IsInRequiredFootprint(c, r) : f.IsInOuterRect(c, r))
                             {
                                 inAny = true;
@@ -2112,6 +2113,8 @@ namespace DeskFences
             bool shouldRestoreIcons = false;
             DisplayProfile activeProfile = null;
 
+            bool createdNewProfile = false;
+            int prevParkedCount = DisplayProfileManager.GetParkedFences(Config.Fences).Count;
             if (!hasSavedProfiles)
             {
                 // First run after upgrading from v1.0.x: keep current desktop layout untouched and capture it as baseline profile.
@@ -2122,8 +2125,7 @@ namespace DeskFences
             }
             else
             {
-                bool createdNew;
-                activeProfile = DisplayProfileManager.SwitchOrAdaptProfile(Config, areas, metrics, dpi, out createdNew);
+                activeProfile = DisplayProfileManager.SwitchOrAdaptProfile(Config, areas, metrics, dpi, out createdNewProfile);
                 if (activeProfile != null)
                 {
                     bool topologyChanged = displayChanged ||
@@ -2141,15 +2143,26 @@ namespace DeskFences
             if (rebuild)
                 RebuildAllForms(metrics);
             else
+                SyncFormsWithActiveFences(metrics);
+
+            int curParkedCount = DisplayProfileManager.GetParkedFences(Config.Fences).Count;
+            if (curParkedCount != prevParkedCount)
+                RefreshTrayVisuals();
+            else
+                UpdateTrayStates();
+
+            if (curParkedCount > 0 && (createdNewProfile || displayChanged) && _trayIcon != null && !_exiting)
             {
-                foreach (var form in _forms.Values)
+                try
                 {
-                    form.UpdateDpiScale();
-                    form.AttachToDesktopLayer();
-                    form.SyncBoundsFromGrid(metrics);
+                    _trayIcon.ShowBalloonTip(
+                        5500,
+                        "已自动适配当前屏幕布局",
+                        string.Format("当前屏幕空间有限，已自动紧凑排布，并将 {0} 个暂放不下的卡片无损收纳至托盘「已暂存卡片」菜单；切回大屏后将自动完整恢复。", curParkedCount),
+                        ToolTipIcon.Info);
                 }
+                catch { }
             }
-            UpdateTrayStates();
 
             if (shouldRestoreIcons && activeProfile != null && !metrics.AutoArrangeEnabled)
             {
@@ -2241,7 +2254,22 @@ namespace DeskFences
             var icons = _controller.GetAllIcons(false);
             if (!_controller.SnapshotComplete) return;
             var metrics = _controller.GetGridMetrics(icons);
-            if (metrics.AutoArrangeEnabled) return;
+            if (metrics.AutoArrangeEnabled)
+            {
+                if (_trayIcon != null)
+                {
+                    try
+                    {
+                        _trayIcon.ShowBalloonTip(
+                            4500,
+                            "请先关闭桌面「自动排列图标」",
+                            "当前 Windows 桌面开启了自动排列图标，无法自由定位分区图标。请在桌面空白处右键 → 查看 → 取消勾选「自动排列图标」后重试。",
+                            ToolTipIcon.Info);
+                    }
+                    catch { }
+                }
+                return;
+            }
             Rectangle[] areas = MonitorGrid.GetAreas(metrics);
             float dpi = Config.Fences.Count > 0
                 ? MonitorGrid.GetDpiScaleForCell(Config.Fences[0].OuterCol, Config.Fences[0].OuterRow, metrics)
@@ -2250,14 +2278,175 @@ namespace DeskFences
             var profile = DisplayProfileManager.SwitchOrAdaptProfile(Config, areas, metrics, dpi, out createdNew);
             if (profile == null) return;
             _lastAppliedProfileKey = profile.Key;
-            foreach (var form in _forms.Values)
-            {
-                form.UpdateDpiScale();
-                form.SyncBoundsFromGrid(metrics);
-            }
+            SyncFormsWithActiveFences(metrics);
             RestoreIconsForProfileAtomic(profile, icons, areas, metrics, true);
-            UpdateTrayStates();
+            RefreshTrayVisuals();
             SaveConfig();
+        }
+
+        public void CompactRelayoutCurrentScreen()
+        {
+            if (!PrepareFenceInteraction()) return;
+            var icons = _controller.GetAllIcons(false);
+            if (!_controller.SnapshotComplete) return;
+            var metrics = _controller.GetGridMetrics(icons);
+            Rectangle[] areas = MonitorGrid.GetAreas(metrics);
+            if (areas.Length == 0) return;
+            float dpi = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
+            int parked = DisplayProfileManager.CompactRepackFences(Config, areas, metrics, dpi);
+            SyncFormsWithActiveFences(metrics);
+            DisplayProfileManager.CaptureCurrentProfile(Config, areas, icons, metrics, true);
+            _lastAppliedProfileKey = Config.ActiveProfileKey;
+            DisplayProfile activeProf = null;
+            if (!string.IsNullOrEmpty(Config.ActiveProfileKey) && Config.DisplayProfiles != null)
+                Config.DisplayProfiles.TryGetValue(Config.ActiveProfileKey, out activeProf);
+            if (activeProf != null && !metrics.AutoArrangeEnabled)
+                RestoreIconsForProfileAtomic(activeProf, icons, areas, metrics, true);
+            RefreshTrayVisuals();
+            SaveConfig();
+            if (_trayIcon != null && !_exiting)
+            {
+                string msg = parked > 0
+                    ? string.Format("已紧凑排布当前屏幕卡片，仍有 {0} 个卡片因屏幕空间不足暂存于托盘菜单。", parked)
+                    : "已将全部卡片紧凑整齐地排布到当前屏幕，无重叠冲突。";
+                try { _trayIcon.ShowBalloonTip(4000, "紧凑整理完成", msg, ToolTipIcon.Info); } catch { }
+            }
+        }
+
+        public bool RestoreParkedFence(string fenceId)
+        {
+            if (string.IsNullOrEmpty(fenceId) || Config == null) return false;
+            var target = Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal));
+            if (target == null || !target.IsParkedOnCurrentDisplay) return false;
+            if (!PrepareFenceInteraction()) return false;
+
+            var icons = _controller.GetAllIcons(false);
+            if (!_controller.SnapshotComplete) return false;
+            var metrics = _controller.GetGridMetrics(icons);
+            Rectangle[] areas = MonitorGrid.GetAreas(metrics);
+            if (areas.Length == 0) return false;
+            float dpi = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
+
+            bool restored = TryPlaceParkedFenceIntoCurrentAreas(Config, target, areas, metrics, dpi);
+            if (!restored) return false;
+
+            SyncFormsWithActiveFences(metrics);
+            DisplayProfileManager.CaptureCurrentProfile(Config, areas, icons, metrics, true);
+            _lastAppliedProfileKey = Config.ActiveProfileKey;
+            DisplayProfile activeProf = null;
+            if (!string.IsNullOrEmpty(Config.ActiveProfileKey) && Config.DisplayProfiles != null)
+                Config.DisplayProfiles.TryGetValue(Config.ActiveProfileKey, out activeProf);
+            if (activeProf != null && !metrics.AutoArrangeEnabled)
+                RestoreIconsForProfileAtomic(activeProf, icons, areas, metrics, true);
+            RefreshTrayVisuals();
+            SaveConfig();
+            return true;
+        }
+
+        internal static bool TryPlaceParkedFenceIntoCurrentAreas(
+            AppConfig config,
+            FenceConfig target,
+            Rectangle[] areas,
+            DesktopGridMetrics metrics,
+            float dpi)
+        {
+            if (config == null || target == null || areas == null || areas.Length == 0) return false;
+            var activeOthers = config.Fences.Where(f => f != null && f != target && !f.IsParkedOnCurrentDisplay).ToList();
+            Rectangle primaryFb = MonitorGrid.FenceOuterBounds(areas[0], areas);
+            Size effMin = target.IsWidgetCard
+                ? CardKinds.GetEffectiveMinGridSize(target.CardKind, metrics, dpi, true, true)
+                : new Size(target.MinOuterCols, target.MinOuterRows);
+            int maxW = Math.Max(3, areas.Max(a => MonitorGrid.FenceOuterBounds(a, areas).Width));
+            int maxH = Math.Max(3, areas.Max(a => MonitorGrid.FenceOuterBounds(a, areas).Height));
+            int tryW = Math.Max(3, Math.Min(maxW, Math.Max(effMin.Width, target.OuterCols)));
+            int tryH = Math.Max(3, Math.Min(maxH, Math.Max(effMin.Height, target.OuterRows)));
+            int minW = Math.Min(maxW, Math.Max(3, effMin.Width));
+            int minH = Math.Min(maxH, Math.Max(3, effMin.Height));
+
+            Func<List<FenceConfig>, Rectangle> findSpot = (existing) =>
+            {
+                bool ok;
+                Point org = FindNearestNonOverlappingOrigin(existing, target.Id, primaryFb.Left, primaryFb.Top,
+                    tryW, tryH, primaryFb.Left, primaryFb.Top, areas, metrics, dpi, out ok);
+                if (ok) return new Rectangle(org.X, org.Y, tryW, tryH);
+                org = FindNearestNonOverlappingOrigin(existing, target.Id, primaryFb.Left, primaryFb.Top,
+                    minW, minH, primaryFb.Left, primaryFb.Top, areas, metrics, dpi, out ok);
+                if (ok) return new Rectangle(org.X, org.Y, minW, minH);
+                return Rectangle.Empty;
+            };
+
+            Rectangle spot = findSpot(activeOthers);
+            // If current small screen is 100% full, gracefully park lowest-priority active card(s) to swap in requested card
+            if (spot.IsEmpty && activeOthers.Count > 0)
+            {
+                var swapCandidates = activeOthers
+                    .OrderBy(f => (!f.IsWidgetCard && f.MemberIconIds.Count == 0) ? 0 : (f.IsWidgetCard ? 1 : 2))
+                    .ThenBy(f => f.MemberIconIds.Count)
+                    .ToList();
+                var remaining = new List<FenceConfig>(activeOthers);
+                foreach (var victim in swapCandidates)
+                {
+                    victim.IsParkedOnCurrentDisplay = true;
+                    remaining.Remove(victim);
+                    spot = findSpot(remaining);
+                    if (!spot.IsEmpty) break;
+                }
+            }
+
+            if (spot.IsEmpty) return false;
+            target.OuterCol = spot.X;
+            target.OuterRow = spot.Y;
+            target.OuterCols = spot.Width;
+            target.OuterRows = spot.Height;
+            target.IsParkedOnCurrentDisplay = false;
+            return true;
+        }
+
+        internal void RequestDeleteFenceFromUi(string fenceId)
+        {
+            var fc = Config != null ? Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal)) : null;
+            if (fc == null) return;
+            if (fc.HasMeaningfulUserWidgetData())
+            {
+                var dr = MessageBox.Show(
+                    string.Format("「{0}」中包含您已填写的卡片内容，移除后将无法恢复。\n确定要移除此卡片吗？",
+                        string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title),
+                    "确认移除卡片",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Warning,
+                    MessageBoxDefaultButton.Button2);
+                if (dr != DialogResult.Yes) return;
+            }
+            DeleteFence(fenceId);
+        }
+
+        private static void OpenConfigFolder()
+        {
+            try
+            {
+                string path = AppConfig.GetConfigPath();
+                if (File.Exists(path))
+                    Process.Start("explorer.exe", "/select,\"" + path + "\"");
+                else
+                    Process.Start("explorer.exe", "\"" + Path.GetDirectoryName(path) + "\"");
+            }
+            catch { }
+        }
+
+        private void ShowAboutDialog()
+        {
+            string ver = GetAppVersion();
+            int activeCount = Config != null ? DisplayProfileManager.GetActiveFences(Config.Fences).Count : 0;
+            int parkedCount = Config != null ? DisplayProfileManager.GetParkedFences(Config.Fences).Count : 0;
+            string detail = parkedCount > 0
+                ? string.Format("当前桌面显示 {0} 个卡片，另有 {1} 个暂存卡片将在切回大屏时自动恢复。", activeCount, parkedCount)
+                : string.Format("当前桌面共 {0} 个分区与功能卡片。", activeCount);
+            MessageBox.Show(
+                string.Format("DeskFences v{0}\nWindows 11 轻量原生桌面分区与功能卡片工具\n\n{1}\n配置文件：{2}",
+                    ver, detail, AppConfig.GetConfigPath()),
+                "关于 DeskFences",
+                MessageBoxButtons.OK,
+                MessageBoxIcon.Information);
         }
 
         private bool SyncActiveProfileFromFinalCells(
@@ -2537,10 +2726,10 @@ namespace DeskFences
         internal ContextMenuStrip BuildTrayContextMenu(float dpiScale, bool sysLight, Color accent)
         {
             // Tray menu has checkable toggles (Lock, Hide, Startup), so use Win11's native 2-column
-            // ([✓] [Icon] [Label]) layout — icons stay visible and aligned right next to checkmarks!
+            // ([✓] [Icon] [Label] [Hint]) layout — icons stay aligned right next to checkmarks!
             var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale, true);
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", dpiScale, (s, e) => CreateNewFence()));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区", "\uE710", dpiScale, (s, e) => CreateNewFence()));
             var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uF0E2", dpiScale);
             Win11MenuRenderer.StyleSubMenu(widgetSub, sysLight, accent, dpiScale, false);
             foreach (var winfo in CardKinds.WidgetCatalog)
@@ -2560,7 +2749,7 @@ namespace DeskFences
                 tid => ApplyThemeToAll(tid)));
 
             string curAccentNorm = GetGlobalAccentSetting();
-            var trayAccentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", dpiScale);
+            var trayAccentSub = Win11MenuRenderer.CreateMenuItem("主题强调色", "\uE790", dpiScale);
             Win11MenuRenderer.StyleSubMenu(trayAccentSub, sysLight, accent, dpiScale, true);
             foreach (var preset in FenceTheme.AccentPresetList)
             {
@@ -2593,9 +2782,9 @@ namespace DeskFences
             menu.Opening += (s, e) =>
             {
                 int latestPct = GetGlobalOpacityPercent();
-                string lbl = string.Format("全局透明度 ({0}%)", latestPct);
-                trayOpacitySub.LiveText = lbl;
-                trayOpacitySub.Text = lbl;
+                string pctBadge = string.Format("{0}%", latestPct);
+                trayOpacitySub.HintText = pctBadge;
+                trayOpacitySub.LiveHintText = pctBadge;
                 if (trayOpacityHost != null && !trayOpacityHost.IsDisposed)
                     trayOpacityHost.SliderControl.SetPercent(latestPct, false);
             };
@@ -2609,13 +2798,42 @@ namespace DeskFences
             };
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
-            _miProfileInfo = Win11MenuRenderer.CreateMenuItem("屏幕方案：检测中...", "\uE7F4", dpiScale);
-            _miProfileInfo.Enabled = false;
-            menu.Items.Add(_miProfileInfo);
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("按当前屏幕方案归位图标", "\uE72C", dpiScale, (s, e) => ReapplyCurrentDisplayProfile()));
-            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
+            // Small-screen overflow shelter: shown dynamically whenever cards are parked on a constrained display
+            var parkedCards = Config != null ? DisplayProfileManager.GetParkedFences(Config.Fences) : new List<FenceConfig>();
+            if (parkedCards.Count > 0)
+            {
+                var parkedSub = Win11MenuRenderer.CreateMenuItem("已暂存卡片", "\uE8F1", dpiScale);
+                parkedSub.HintText = string.Format("{0} 个", parkedCards.Count);
+                Win11MenuRenderer.StyleSubMenu(parkedSub, sysLight, accent, dpiScale, false);
+                foreach (var pc in parkedCards)
+                {
+                    string pid = pc.Id;
+                    string pTitle = string.IsNullOrWhiteSpace(pc.Title)
+                        ? (pc.IsWidgetCard ? CardKinds.GetDefaultTitle(pc.CardKind) : "未命名分区")
+                        : pc.Title;
+                    string pGlyph = pc.IsWidgetCard ? CardKinds.GetMenuGlyph(pc.CardKind) : "\uF0E2";
+                    var pMi = Win11MenuRenderer.CreateMenuItem(pTitle, pGlyph, dpiScale, (s, e) => RestoreParkedFence(pid));
+                    pMi.HintText = pc.IsWidgetCard ? "点击恢复" : string.Format("{0} 个图标", pc.MemberIconIds.Count);
+                    parkedSub.DropDownItems.Add(pMi);
+                }
+                parkedSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
+                parkedSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("尝试紧凑排布全部卡片", "\uE72C", dpiScale, (s, e) => CompactRelayoutCurrentScreen()));
+                menu.Items.Add(parkedSub);
+            }
 
-            _miLock = Win11MenuRenderer.CreateMenuItem("锁定所有分区位置与大小", "\uE72E", dpiScale, (s, e) =>
+            var layoutSub = Win11MenuRenderer.CreateMenuItem("屏幕与布局", "\uE7F4", dpiScale);
+            Win11MenuRenderer.StyleSubMenu(layoutSub, sysLight, accent, dpiScale, false);
+            _miProfileInfo = Win11MenuRenderer.CreateMenuItem("当前屏幕：检测中…", "\uE7F4", dpiScale);
+            _miProfileInfo.Enabled = false;
+            layoutSub.DropDownItems.Add(_miProfileInfo);
+            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
+            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("恢复当前屏幕布局", "\uE72C", dpiScale, (s, e) => ReapplyCurrentDisplayProfile()));
+            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("紧凑整理所有卡片", "\uE8A9", dpiScale, (s, e) => CompactRelayoutCurrentScreen()));
+            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
+            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("打开配置目录", "\uE838", dpiScale, (s, e) => OpenConfigFolder()));
+            menu.Items.Add(layoutSub);
+
+            _miLock = Win11MenuRenderer.CreateMenuItem("锁定分区位置与大小", "\uE72E", dpiScale, (s, e) =>
             {
                 Config.Locked = !Config.Locked;
                 SaveConfig();
@@ -2623,7 +2841,7 @@ namespace DeskFences
             });
             menu.Items.Add(_miLock);
 
-            _miHideAll = Win11MenuRenderer.CreateMenuItem("隐藏所有分区边框", "\uED1A", dpiScale, (s, e) =>
+            _miHideAll = Win11MenuRenderer.CreateMenuItem("隐藏所有桌面卡片", "\uED1A", dpiScale, (s, e) =>
             {
                 _fencesHiddenByUser = !_fencesHiddenByUser;
                 SyncDesktopVisibility();
@@ -2631,12 +2849,17 @@ namespace DeskFences
             });
             menu.Items.Add(_miHideAll);
 
-            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
             _miStartup = Win11MenuRenderer.CreateMenuItem("开机自动启动", "\uE7B5", dpiScale, (s, e) => ToggleStartup());
             menu.Items.Add(_miStartup);
 
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("退出 DeskFences", "\uE7E8", dpiScale, (s, e) => ExitApplication()));
+            var aboutMi = Win11MenuRenderer.CreateMenuItem("关于 DeskFences", "\uE946", dpiScale, (s, e) => ShowAboutDialog());
+            aboutMi.HintText = "v" + GetAppVersion();
+            menu.Items.Add(aboutMi);
+
+            var exitMi = Win11MenuRenderer.CreateMenuItem("退出 DeskFences", "\uE7E8", dpiScale, (s, e) => ExitApplication());
+            exitMi.IsDestructive = true;
+            menu.Items.Add(exitMi);
             return menu;
         }
 
@@ -2753,7 +2976,10 @@ namespace DeskFences
                 {
                     label = active.Label;
                 }
-                _miProfileInfo.Text = "屏幕方案：" + label;
+                int parkedCount = Config != null ? DisplayProfileManager.GetParkedFences(Config.Fences).Count : 0;
+                _miProfileInfo.Text = parkedCount > 0
+                    ? string.Format("当前：{0}（暂存 {1}）", label, parkedCount)
+                    : string.Format("当前：{0}", label);
             }
             if (_miLock != null) _miLock.Checked = Config.Locked;
             if (_miHideAll != null) _miHideAll.Checked = _fencesHiddenByUser;
@@ -2815,6 +3041,7 @@ namespace DeskFences
             _lastDesktopVisible = visible;
             foreach (var fc in Config.Fences)
             {
+                if (fc.IsParkedOnCurrentDisplay) continue;
                 var form = new FenceChromeForm(this, fc);
                 _forms[fc.Id] = form;
                 if (visible)
@@ -2833,11 +3060,59 @@ namespace DeskFences
             SyncWidgetTimerState();
         }
 
+        private void SyncFormsWithActiveFences(DesktopGridMetrics m)
+        {
+            bool visible = !_fencesHiddenByUser && _controller.IsDesktopVisible();
+            _lastDesktopVisible = visible;
+            var activeIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var fc in Config.Fences)
+            {
+                if (!fc.IsParkedOnCurrentDisplay)
+                    activeIds.Add(fc.Id);
+            }
+            foreach (string id in _forms.Keys.Where(k => !activeIds.Contains(k)).ToArray())
+            {
+                var form = _forms[id];
+                _forms.Remove(id);
+                try { form.Close(); form.Dispose(); } catch { }
+            }
+            foreach (var fc in Config.Fences)
+            {
+                if (fc.IsParkedOnCurrentDisplay) continue;
+                FenceChromeForm form;
+                if (_forms.TryGetValue(fc.Id, out form) && form != null && !form.IsDisposed)
+                {
+                    form.UpdateDpiScale();
+                    form.AttachToDesktopLayer();
+                    form.SyncBoundsFromGrid(m);
+                    form.SetDesktopVisibility(visible);
+                }
+                else
+                {
+                    form = new FenceChromeForm(this, fc);
+                    _forms[fc.Id] = form;
+                    if (visible)
+                    {
+                        form.Show();
+                        form.SyncBoundsFromGrid(m);
+                        form.SendToDesktopBottom();
+                    }
+                    else
+                    {
+                        var ensure = form.Handle;
+                        form.SyncBoundsFromGrid(m);
+                        form.SetDesktopVisibility(false);
+                    }
+                }
+            }
+            SyncWidgetTimerState();
+        }
+
         private void SyncWidgetTimerState()
         {
             if (_widgetTimer == null || _exiting) return;
             bool needTimer = Config != null && Config.Fences != null &&
-                Config.Fences.Any(f => f != null && f.IsWidgetCard &&
+                Config.Fences.Any(f => f != null && !f.IsParkedOnCurrentDisplay && f.IsWidgetCard &&
                     (f.CardKind == CardKinds.Clock || f.CardKind == CardKinds.SysMon ||
                      f.CardKind == CardKinds.Calendar || f.CardKind == CardKinds.Countdown));
             if (needTimer && !_widgetTimer.Enabled)
@@ -3887,12 +4162,23 @@ namespace DeskFences
                 if (m.AutoArrangeEnabled) return;
                 configDirty = false;
 
-                // Each Shell item can belong to one fence.
+                // Each Shell item can belong to one fence; parked fences retain membership intact
+                // without occupying active desktop footprints on constrained small screens.
+                var activeFences = DisplayProfileManager.GetActiveFences(Config.Fences);
                 var ownerMap = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
+                var parkedOwnerMap = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
                 foreach (var fc in Config.Fences)
                 {
-                    foreach (string name in fc.MemberIconIds)
-                        ownerMap[name] = fc;
+                    if (fc.IsParkedOnCurrentDisplay)
+                    {
+                        foreach (string name in fc.MemberIconIds)
+                            parkedOwnerMap[name] = fc;
+                    }
+                    else
+                    {
+                        foreach (string name in fc.MemberIconIds)
+                            ownerMap[name] = fc;
+                    }
                 }
 
                 long nowMs = _sessionClock.ElapsedMilliseconds;
@@ -4142,15 +4428,17 @@ namespace DeskFences
                     bool wasKnown = _knownIconCells.ContainsKey(ic.Identity);
                     bool userMoved = wasKnown && (_knownIconCells[ic.Identity].X != col || _knownIconCells[ic.Identity].Y != row);
 
-                    FenceConfig hitOuter = Config.Fences.FirstOrDefault(f => f.IsInOuterRect(col, row));
+                    FenceConfig hitOuter = activeFences.FirstOrDefault(f => f.IsInOuterRect(col, row));
                     // Widget cards (calendar/todo/note/clock/countdown/sysmon) NEVER adopt desktop icons!
-                    FenceConfig hitInner = Config.Fences.FirstOrDefault(f => !f.IsWidgetCard && f.IsInInnerRect(col, row));
-                    FenceConfig hitRequired = Config.Fences.FirstOrDefault(f => f.IsInRequiredFootprint(col, row));
+                    FenceConfig hitInner = activeFences.FirstOrDefault(f => !f.IsWidgetCard && f.IsInInnerRect(col, row));
+                    FenceConfig hitRequired = activeFences.FirstOrDefault(f => f.IsInRequiredFootprint(col, row));
                     FenceConfig hitRequiredBorder = (hitRequired != null && hitInner == null) ? hitRequired : null;
                     FenceConfig hitSideBorder = (hitOuter != null && hitInner == null && hitRequired == null) ? hitOuter : null;
 
                     FenceConfig currentOwner;
                     ownerMap.TryGetValue(ic.Identity, out currentOwner);
+                    FenceConfig parkedOwner;
+                    parkedOwnerMap.TryGetValue(ic.Identity, out parkedOwner);
 
                     // A verified physical drag-drop must be honored even for newly created desktop files not yet in _knownIconCells!
                     bool manualDrop = dragged.Contains(ic.Identity);
@@ -4259,6 +4547,12 @@ namespace DeskFences
                         else if (hitInner != null)
                         {
                             // Legal manual drag-in to hitInner!
+                            if (parkedOwner != null && parkedOwner != hitInner)
+                            {
+                                parkedOwner.MemberIconIds.RemoveAll(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase));
+                                parkedOwnerMap.Remove(ic.Identity);
+                                configDirty = true;
+                            }
                             if (currentOwner != hitInner)
                             {
                                 if (currentOwner != null)
@@ -4805,7 +5099,7 @@ namespace DeskFences
             {
                 foreach (var other in fences)
                 {
-                    if (other == null) continue;
+                    if (other == null || other.IsParkedOnCurrentDisplay) continue;
                     if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
                         continue;
                     bool thisIsLeft;
@@ -4950,6 +5244,7 @@ namespace DeskFences
         {
             foreach (var other in Config.Fences)
             {
+                if (other == null || other.IsParkedOnCurrentDisplay) continue;
                 if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
                     continue;
                 if (ZonesOverlap(col, row, cols, rows, other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows, metrics, dpiScale))
@@ -4996,6 +5291,7 @@ namespace DeskFences
             {
                 foreach (var f in existingFences)
                 {
+                    if (f == null || f.IsParkedOnCurrentDisplay) continue;
                     if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(f.Id, excludeFenceId, StringComparison.Ordinal))
                         continue;
                     others.Add(f);
@@ -5222,6 +5518,7 @@ namespace DeskFences
             {
                 foreach (var other in existingFences)
                 {
+                    if (other == null || other.IsParkedOnCurrentDisplay) continue;
                     if (ZonesOverlap(col, row, cols, rows,
                         other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows, metrics, dpi))
                         return false;
@@ -5238,7 +5535,7 @@ namespace DeskFences
                         // Cells lying strictly on a tucked horizontal flush seam inside a flush neighbor's
                         // InnerRect are never touched or displaced by this fence's tucked rim.
                         if ((c == col || c == col + cols - 1) && existingFences != null &&
-                            existingFences.Any(o => o.IsInInnerRect(c, r)))
+                            existingFences.Any(o => o != null && !o.IsParkedOnCurrentDisplay && o.IsInInnerRect(c, r)))
                             continue;
                         return false;
                     }
@@ -5563,9 +5860,13 @@ namespace DeskFences
                 explicitCol ?? (preferred.Left + (idx * 2 + 1) % Math.Max(1, preferred.Width - defSize.Width + 1)),
                 explicitRow ?? (preferred.Top + (idx * 2) % Math.Max(1, preferred.Height - defSize.Height + 1)));
             float dpi = MonitorGrid.GetDpiScaleForCell(approxDesired.X, approxDesired.Y, m);
-            // Worst-case double-flush minimum protection so a newly placed widget stays readable
-            // even if neighboring cards later dock flush on both left and right sides!
-            Size minSize = CardKinds.GetEffectiveMinGridSize(normKind, m, dpi, true, true);
+            // Worst-case double-flush minimum protection clamped safely to the monitor's max outer capacity
+            // so small high-DPI screens can still place cards cleanly without impossible size demands!
+            Size rawMin = CardKinds.GetEffectiveMinGridSize(normKind, m, dpi, true, true);
+            Rectangle prefFb = MonitorGrid.FenceOuterBounds(preferred, areas);
+            Size minSize = prefFb.Width >= 3 && prefFb.Height >= 3
+                ? new Size(Math.Min(prefFb.Width, rawMin.Width), Math.Min(prefFb.Height, rawMin.Height))
+                : rawMin;
             var size = new Size(
                 Math.Max(minSize.Width, explicitCols ?? defSize.Width),
                 Math.Max(minSize.Height, explicitRows ?? defSize.Height));

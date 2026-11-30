@@ -1388,6 +1388,9 @@ namespace DeskFences
             public int Height;
             public byte[] SharpBgr; // 3 bytes/px (B, G, R) — lightly smoothed for alias-free edge refraction
             public byte[] BlurBgr;  // 3 bytes/px (B, G, R) — 3-pass Gaussian blur + Apple vibrancy saturation lift
+            public int MicaWidth;
+            public int MicaHeight;
+            public byte[] MicaBgr;  // 3 bytes/px (B, G, R) — wide atmospheric Windows 11 Mica ambient diffusion
             public bool IsLiveWallpaper;
             public int Generation;
         }
@@ -1590,6 +1593,32 @@ namespace DeskFences
             BoxBlurPass(blurBgr, temp, sw, sh, Math.Max(2, blurRad - 2));
             ApplyVibrancyBoost(blurBgr, 1.24f);
 
+            // Windows 11 Fluent 2 Mica atmospheric diffusion (1/4 of blurBgr -> ~1/8 screen scale + wide 3-pass blur)
+            int mw = Math.Max(8, sw / 4);
+            int mh = Math.Max(8, sh / 4);
+            byte[] micaBgr = new byte[mw * mh * 3];
+            for (int y = 0; y < mh; y++)
+            {
+                int sy = Math.Min(sh - 1, (y * sh) / mh);
+                int srcRow = sy * sw * 3;
+                int dstRow = y * mw * 3;
+                for (int x = 0; x < mw; x++)
+                {
+                    int sx = Math.Min(sw - 1, (x * sw) / mw);
+                    int si = srcRow + sx * 3;
+                    int di = dstRow + x * 3;
+                    micaBgr[di]     = blurBgr[si];
+                    micaBgr[di + 1] = blurBgr[si + 1];
+                    micaBgr[di + 2] = blurBgr[si + 2];
+                }
+            }
+            byte[] micaTmp = new byte[mw * mh * 3];
+            int micaRad = Math.Max(4, Math.Min(20, Math.Max(mw, mh) / 14));
+            BoxBlurPass(micaBgr, micaTmp, mw, mh, micaRad);
+            BoxBlurPass(micaBgr, micaTmp, mw, mh, micaRad);
+            BoxBlurPass(micaBgr, micaTmp, mw, mh, Math.Max(3, micaRad - 2));
+            ApplyVibrancyBoost(micaBgr, 1.12f);
+
             return new OpticalSurface
             {
                 ScreenBounds = screenBounds,
@@ -1598,6 +1627,9 @@ namespace DeskFences
                 Height = sh,
                 SharpBgr = refBgr,
                 BlurBgr = blurBgr,
+                MicaWidth = mw,
+                MicaHeight = mh,
+                MicaBgr = micaBgr,
                 IsLiveWallpaper = false
             };
         }
@@ -1759,6 +1791,7 @@ namespace DeskFences
             float cr = Math.Max(6f, Math.Min(Math.Min(halfW, halfH) - 1f, cornerRadius));
 
             bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
+            bool isMica = theme.StyleKind == CardStyleKind.Win11Mica;
             bool isAcrylic = theme.StyleKind == CardStyleKind.Win11Acrylic;
             bool isDark = !theme.IsLightMenu;
 
@@ -1773,6 +1806,15 @@ namespace DeskFences
                     tintW = (isHeaderSlice ? 0.08f : 0.04f) + (baseW - (isHeaderSlice ? 0.08f : 0.04f)) * (opFrac / 0.30f);
                 else
                     tintW = baseW + (0.92f - baseW) * ((opFrac - 0.30f) / 0.70f);
+            }
+            else if (isMica)
+            {
+                // Authentic Windows 11 Fluent 2 Mica / Mica Alt: serene luminous base letting 14%-26% atmospheric wallpaper hue wash through
+                float baseW = isHeaderSlice ? 0.84f : 0.76f;
+                if (opFrac <= 0.30f)
+                    tintW = Math.Max(0.14f, baseW * (0.35f + 0.65f * (opFrac / 0.30f)));
+                else
+                    tintW = baseW + (0.97f - baseW) * ((opFrac - 0.30f) / 0.70f);
             }
             else if (isAcrylic)
             {
@@ -1804,6 +1846,11 @@ namespace DeskFences
             int surfH = surface.Height;
             byte[] blurBgr = surface.BlurBgr;
             byte[] sharpBgr = surface.SharpBgr;
+            byte[] micaBgr = surface.MicaBgr;
+            int micaW = surface.MicaWidth;
+            int micaH = surface.MicaHeight;
+            float micaScaleX = micaW > 0 ? ((float)micaW / Math.Max(1, surface.ScreenBounds.Width)) : 0f;
+            float micaScaleY = micaH > 0 ? ((float)micaH / Math.Max(1, surface.ScreenBounds.Height)) : 0f;
             float opticalVis = isLiquid
                 ? Math.Min(1f, opFrac <= 0.15f ? (0.35f + opFrac * 4.3f) : 1f)
                 : Math.Min(1f, opFrac <= 0.10f ? (opFrac * 10f) : 1f);
@@ -1943,31 +1990,45 @@ namespace DeskFences
                         }
                         else
                         {
-                            // Interior fast path: silky Gaussian vibrant blur + style glaze (zero Sqrt/Pow!)
-                            SampleBilinear(blurBgr, surfW, surfH, baseSx, baseSy, out r, out g, out b);
-                            if (isLiquid)
+                            // Interior fast path: Win11 Mica atmospheric wash OR Gaussian vibrant blur + style glaze
+                            if (isMica && micaBgr != null && micaW > 1 && micaH > 1)
                             {
-                                // Subtle 14% optical transmission keeps Liquid Glass lush & crystalline vs heavier frosted Acrylic
-                                float rC, gC, bC;
-                                SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
-                                float cMix = 0.14f * (1f - opFrac * 0.55f);
-                                float invCMix = 1f - cMix;
-                                r = r * invCMix + rC * cMix;
-                                g = g * invCMix + gC * cMix;
-                                b = b * invCMix + bC * cMix;
+                                float msx = (offX + cx) * micaScaleX;
+                                float msy = (offY + cy) * micaScaleY;
+                                SampleBilinear(micaBgr, micaW, micaH, msx, msy, out r, out g, out b);
+                                // Subtle vertical Fluent 2 ambient elevation sheen (top +3 / bottom -2)
+                                float elev = (0.5f - normYFrac) * (isDark ? 4.0f : 5.0f);
+                                r = r * invTint + (tR + elev) * tintW;
+                                g = g * invTint + (tG + elev) * tintW;
+                                b = b * invTint + (tB + elev) * tintW;
                             }
-                            r = r * invTint + tR * tintW;
-                            g = g * invTint + tG * tintW;
-                            b = b * invTint + tB * tintW;
-
-                            if (isAcrylic)
+                            else
                             {
-                                // Authentic isotropic Win11 Acrylic micro-grain (32-bit Murmur-style avalanche, zero moire!)
-                                uint hNoise = unchecked((uint)(x * 374761393 + y * 668265263));
-                                hNoise = unchecked((hNoise ^ (hNoise >> 13)) * 1274126177u);
-                                hNoise ^= hNoise >> 16;
-                                float grain = ((int)(hNoise & 31u) - 15.5f) * (isDark ? 0.34f : 0.28f);
-                                r += grain; g += grain; b += grain;
+                                SampleBilinear(blurBgr, surfW, surfH, baseSx, baseSy, out r, out g, out b);
+                                if (isLiquid)
+                                {
+                                    // Subtle 14% optical transmission keeps Liquid Glass lush & crystalline vs heavier frosted Acrylic
+                                    float rC, gC, bC;
+                                    SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
+                                    float cMix = 0.14f * (1f - opFrac * 0.55f);
+                                    float invCMix = 1f - cMix;
+                                    r = r * invCMix + rC * cMix;
+                                    g = g * invCMix + gC * cMix;
+                                    b = b * invCMix + bC * cMix;
+                                }
+                                r = r * invTint + tR * tintW;
+                                g = g * invTint + tG * tintW;
+                                b = b * invTint + tB * tintW;
+
+                                if (isAcrylic)
+                                {
+                                    // Authentic isotropic Win11 Acrylic micro-grain (32-bit Murmur-style avalanche, zero moire!)
+                                    uint hNoise = unchecked((uint)(x * 374761393 + y * 668265263));
+                                    hNoise = unchecked((hNoise ^ (hNoise >> 13)) * 1274126177u);
+                                    hNoise ^= hNoise >> 16;
+                                    float grain = ((int)(hNoise & 31u) - 15.5f) * (isDark ? 0.34f : 0.28f);
+                                    r += grain; g += grain; b += grain;
+                                }
                             }
                         }
 

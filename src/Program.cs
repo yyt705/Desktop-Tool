@@ -28,9 +28,31 @@ namespace DeskFences
                 try { config = AppConfig.Load(); }
                 catch (Exception ex)
                 {
-                    MessageBox.Show("无法载入分区布局。请检查配置文件后重新启动。\n" +
-                        AppConfig.GetConfigPath() + "\n" + ex.Message, "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Error);
-                    return;
+                    AppConfig recovered = AppConfig.TryLoadBackup();
+                    if (recovered != null)
+                    {
+                        var choice = MessageBox.Show(
+                            "检测到主配置文件已损坏，但找到最近的自动备份。\n是否立即从备份恢复所有桌面分区与卡片？\n\n" + ex.Message,
+                            "DeskFences 配置恢复",
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button1);
+                        if (choice == DialogResult.Yes)
+                        {
+                            config = recovered;
+                            try { config.Save(); } catch { }
+                        }
+                        else
+                        {
+                            return;
+                        }
+                    }
+                    else
+                    {
+                        MessageBox.Show("无法载入分区布局。请检查配置文件后重新启动。\n" +
+                            AppConfig.GetConfigPath() + "\n" + ex.Message, "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                        return;
+                    }
                 }
                 using (var manager = new FenceManager(config)) Application.Run(manager);
             }

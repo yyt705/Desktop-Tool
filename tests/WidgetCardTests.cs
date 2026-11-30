@@ -278,8 +278,12 @@ namespace DeskFences
                     {
                         typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
                         string cfgFile = AppConfig.GetConfigPath();
-                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile))
-                            File.Delete(cfgFile);
+                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (File.Exists(cfgFile)) File.Delete(cfgFile);
+                            string bakFile = AppConfig.GetBackupPath(cfgFile);
+                            if (File.Exists(bakFile)) File.Delete(bakFile);
+                        }
                     }
 
                     Check(calCard.MemberIconIds.Count == 0,
@@ -688,55 +692,78 @@ namespace DeskFences
                 Rectangle initialOpBounds = opSub.Bounds;
                 Size initialMenuSize = hostMenu.Size;
                 var ctrl = inlineHost.SliderControl;
-                Check(ctrl.CurrentPercent == 30 && ctrl.InputText == "30" && opSub.Text == "全局透明度 (30%)",
-                    "Inline opacity submenu must initialize slider, numeric input, and submenu title in sync.");
+                Check(ctrl.CurrentPercent == 30 && ctrl.InputText == "30" && opSub.Text == "卡片透明度" && opSub.HintText == "30%",
+                    "Inline opacity submenu must initialize slider, numeric input, and right-aligned hint badge in sync.");
                 ctrl.SimulateNumericInput("78");
                 Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 &&
-                      opSub.LiveText == "全局透明度 (78%)" && opSub.Text == "全局透明度 (30%)",
-                    "Adjusting opacity MUST update LiveText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
+                      opSub.LiveHintText == "78%" && opSub.Text == "卡片透明度",
+                    "Adjusting opacity MUST update LiveHintText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
                     "Adjusting opacity MUST NEVER alter parent menu size or item Bounds while open!");
                 ctrl.HandleCommandKey(Keys.Back);
-                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.LiveText == "全局透明度 (7%)",
-                    "Backspace in Acrylic submenu numeric editor must update percent and LiveText live.");
+                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.LiveHintText == "7%",
+                    "Backspace in Acrylic submenu numeric editor must update percent and LiveHintText live.");
                 ctrl.SetPercent(0, true);
-                Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.LiveText == "全局透明度 (0%)",
-                    "Setting submenu slider to 0% must sync numeric input, callback, and LiveText.");
+                Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.LiveHintText == "0%",
+                    "Setting submenu slider to 0% must sync numeric input, callback, and LiveHintText.");
                 ctrl.SetPercent(100, true);
-                Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.LiveText == "全局透明度 (100%)",
-                    "Setting submenu slider to 100% must sync numeric input, callback, and LiveText.");
+                Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.LiveHintText == "100%",
+                    "Setting submenu slider to 100% must sync numeric input, callback, and LiveHintText.");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
                     "Full 0%..100% opacity sweep must preserve exact parent menu item Bounds and size!");
             }
 
-            // 2d. Hierarchical multi-style menu (Liquid Glass -> 7 colors, Win11 Acrylic, Minimal Matte, Warm Paper, Frameless) & optical engine physics!
+            // 2d. Formal Win11 multi-style menu (Win11 Mica -> 4, Win11 Acrylic -> 3, Liquid Glass -> 7, Minimal -> 2, Warm Paper, Frameless)
             string pickedStyleId = null;
-            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("liquid_rose", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
-            Check(styleMenuItem.Text == "全局卡片风格" && styleMenuItem.HasDropDownItems,
-                "Style menu must be titled '全局卡片风格' with multi-style items.");
+            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("win11_mica_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
+            Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动云母" && styleMenuItem.HasDropDownItems,
+                "Style menu must be formally titled '外观风格' with right-aligned active style hint.");
+            var micaGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 云母");
+            Check(micaGroupItem != null && micaGroupItem.HasDropDownItems && micaGroupItem.DropDownItems.Count == 4 && micaGroupItem.Checked,
+                "Win11 Mica must expand into 4 variants (auto/light/dark/tint) and show checked when active.");
+            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
+            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3,
+                "Win11 Acrylic must expand into 3 variants (auto/light/dark).");
             var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
-            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7 && liquidGroupItem.Checked,
-                "Liquid Glass must expand into a 7-color submenu and show checked when a liquid_* variant is active.");
+            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7,
+                "Liquid Glass must expand into a 7-color submenu.");
             var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
-            Check(roseVariantItem != null && roseVariantItem.Checked,
-                "Active Liquid Glass color variant ('liquid_rose') must be checked inside the expanded submenu.");
+            Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
             roseVariantItem.PerformClick();
-            Check(pickedStyleId == "liquid_rose", "Clicking a nested Liquid Glass color variant must invoke callback with exact theme ID.");
-            foreach (string nonLiquidId in new[] { "acrylic_light", "acrylic_dark", "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
+            Check(pickedStyleId == "liquid_rose", "Clicking a nested style variant must invoke callback with exact theme ID.");
+            foreach (string themeId in new[] { "win11_mica_auto", "win11_mica_light", "win11_mica_dark", "win11_mica_tint", "acrylic_auto", "acrylic_light", "acrylic_dark", "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
             {
-                Check(FenceTheme.IsValidThemeId(nonLiquidId), "Theme ID must be recognized as valid: " + nonLiquidId);
-                uniMgr.ApplyThemeToAll(nonLiquidId);
-                Check(uniCfg.GlobalThemeId == nonLiquidId && uniCfg.Fences.All(x => x.ThemeId == nonLiquidId),
-                    "ApplyThemeToAll must support all multi-style themes, not only liquid_*: failed on " + nonLiquidId);
+                Check(FenceTheme.IsValidThemeId(themeId), "Theme ID must be recognized as valid: " + themeId);
+                var resolvedTh = FenceTheme.Resolve(themeId);
+                Check(resolvedTh != null && resolvedTh.Id == themeId, "Resolve must honor theme ID: " + themeId);
+                uniMgr.ApplyThemeToAll(themeId);
+                Check(uniCfg.GlobalThemeId == themeId && uniCfg.Fences.All(x => x.ThemeId == themeId),
+                    "ApplyThemeToAll must support all Win11 & multi-style themes: failed on " + themeId);
             }
             string multiStylePath = Path.Combine(dir, "multistyle_persist.json");
-            uniMgr.ApplyThemeToAll("paper_warm");
+            uniMgr.ApplyThemeToAll("win11_mica_auto");
             uniCfg.Save(multiStylePath);
             var multiLoaded = AppConfig.Load(multiStylePath);
-            Check(multiLoaded.GlobalThemeId == "paper_warm" && multiLoaded.Fences.All(x => x.ThemeId == "paper_warm"),
-                "Non-liquid card styles (e.g. paper_warm) must persist cleanly across Save/Load without resetting to liquid_clear!");
+            Check(multiLoaded.GlobalThemeId == "win11_mica_auto" && multiLoaded.Fences.All(x => x.ThemeId == "win11_mica_auto"),
+                "Win11 Mica theme must persist cleanly across Save/Load without resetting to liquid_clear!");
 
-            // 2e. Real iOS 26 Liquid Glass Optical Engine physics test (Gaussian blur + curved bevel RGB chromatic dispersion + directional Fresnel rim)
+            // 2d-backup. Automatic rolling backup recovery & duplicate FenceConfig.Id deduplication!
+            Check(File.Exists(AppConfig.GetBackupPath(multiStylePath)),
+                "AppConfig.Save must maintain a rolling .bak.json backup copy.");
+            File.WriteAllText(multiStylePath, "{ corrupted");
+            bool primaryThrew = false;
+            try { AppConfig.Load(multiStylePath); } catch (InvalidDataException) { primaryThrew = true; }
+            Check(primaryThrew, "Corrupted primary config must still throw InvalidDataException.");
+            var recoveredBak = AppConfig.TryLoadBackup(multiStylePath);
+            Check(recoveredBak != null && recoveredBak.Fences.Count == multiLoaded.Fences.Count && recoveredBak.GlobalThemeId == "win11_mica_auto",
+                "TryLoadBackup must recover the complete last-known-good layout when primary config is damaged!");
+            string dupPath = Path.Combine(dir, "dup_ids.json");
+            File.WriteAllText(dupPath, "{\"Fences\":[{\"Id\":\"same\",\"Title\":\"A\"},{\"Id\":\"same\",\"Title\":\"B\"}]}");
+            var dupLoaded = AppConfig.Load(dupPath);
+            Check(dupLoaded.Fences.Count == 2 && !string.Equals(dupLoaded.Fences[0].Id, dupLoaded.Fences[1].Id, StringComparison.OrdinalIgnoreCase),
+                "AppConfig.Load must deduplicate colliding FenceConfig IDs cleanly.");
+
+            // 2e. Real iOS 26 Liquid Glass & Win11 Mica Optical Engine physics test
             using (var stripeWp = new Bitmap(320, 240, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             {
                 // Pure monochrome high-contrast vertical stripes (R==G==B everywhere in source!)
@@ -747,11 +774,27 @@ namespace DeskFences
                         stripeWp.SetPixel(x, y, Color.FromArgb(255, v, v, v));
                     }
                 var optSurface = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(stripeWp, new Rectangle(0, 0, 320, 240));
-                Check(optSurface != null && optSurface.BlurBgr != null && optSurface.SharpBgr != null,
-                    "LiquidGlassOpticalEngine must build both refractive and 3-pass Gaussian vibrant blur layers.");
+                Check(optSurface != null && optSurface.BlurBgr != null && optSurface.SharpBgr != null && optSurface.MicaBgr != null,
+                    "LiquidGlassOpticalEngine must build refractive, Gaussian blur, and Win11 Mica ambient diffusion layers.");
 
                 Rectangle cardRect = new Rectangle(40, 20, 220, 180);
                 var clearTheme = FenceTheme.Resolve("liquid_clear");
+                using (var micaBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                    optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 30, 1.0f, false, false))
+                {
+                    Check(micaBmp != null && micaBmp.Width == 220 && micaBmp.Height == 180,
+                        "Win11 Mica must render serene ambient atmospheric wallpaper wash cleanly.");
+                    int mMin = 255, mMax = 0;
+                    for (int x = 30; x < 190; x++)
+                    {
+                        Color mc = micaBmp.GetPixel(x, 90);
+                        int l = (mc.R * 30 + mc.G * 59 + mc.B * 11) / 100;
+                        if (l < mMin) mMin = l;
+                        if (l > mMax) mMax = l;
+                    }
+                    Check((mMax - mMin) < 18,
+                        "Win11 Mica surface must diffuse high-contrast stripes into calm atmospheric wash (range < 18, got " + (mMax - mMin) + ").");
+                }
                 using (var glassBmp = LiquidGlassOpticalEngine.RenderCardSlice(
                     optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, clearTheme, 30, 1.0f, false, false))
                 {
@@ -1018,8 +1061,12 @@ namespace DeskFences
                     {
                         typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
                         string cfgFile = AppConfig.GetConfigPath();
-                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile))
-                            File.Delete(cfgFile);
+                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (File.Exists(cfgFile)) File.Delete(cfgFile);
+                            string bakFile = AppConfig.GetBackupPath(cfgFile);
+                            if (File.Exists(bakFile)) File.Delete(bakFile);
+                        }
                     }
 
                     var after = controller.GetAllIcons();

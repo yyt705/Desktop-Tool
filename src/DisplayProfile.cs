@@ -107,6 +107,26 @@ namespace DeskFences
         /// Snapshots current fence geometry, member relative slots, and loose desktop icon cells into
         /// the profile matching <paramref name="areas"/>. Returns true if persisted profile data changed.
         /// </summary>
+        internal static List<FenceConfig> GetActiveFences(IEnumerable<FenceConfig> fences)
+        {
+            var result = new List<FenceConfig>();
+            if (fences == null) return result;
+            foreach (var f in fences)
+                if (f != null && !f.IsParkedOnCurrentDisplay)
+                    result.Add(f);
+            return result;
+        }
+
+        internal static List<FenceConfig> GetParkedFences(IEnumerable<FenceConfig> fences)
+        {
+            var result = new List<FenceConfig>();
+            if (fences == null) return result;
+            foreach (var f in fences)
+                if (f != null && f.IsParkedOnCurrentDisplay)
+                    result.Add(f);
+            return result;
+        }
+
         internal static bool CaptureCurrentProfile(
             AppConfig config,
             Rectangle[] areas,
@@ -165,12 +185,16 @@ namespace DeskFences
             }
 
             var liveFenceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var activeFences = GetActiveFences(config.Fences);
             var ownerMap = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
             foreach (var fc in config.Fences)
             {
                 liveFenceIds.Add(fc.Id);
-                foreach (var mid in fc.MemberIconIds)
-                    ownerMap[mid] = fc;
+                if (!fc.IsParkedOnCurrentDisplay)
+                {
+                    foreach (var mid in fc.MemberIconIds)
+                        ownerMap[mid] = fc;
+                }
 
                 FenceProfileLayout fl;
                 if (!profile.Fences.TryGetValue(fc.Id, out fl) || fl == null)
@@ -180,12 +204,14 @@ namespace DeskFences
                     changed = true;
                 }
                 if (fl.OuterCol != fc.OuterCol || fl.OuterRow != fc.OuterRow ||
-                    fl.OuterCols != fc.OuterCols || fl.OuterRows != fc.OuterRows)
+                    fl.OuterCols != fc.OuterCols || fl.OuterRows != fc.OuterRows ||
+                    fl.Parked != fc.IsParkedOnCurrentDisplay)
                 {
                     fl.OuterCol = fc.OuterCol;
                     fl.OuterRow = fc.OuterRow;
                     fl.OuterCols = fc.OuterCols;
                     fl.OuterRows = fc.OuterRows;
+                    fl.Parked = fc.IsParkedOnCurrentDisplay;
                     changed = true;
                 }
                 // Prune slots for icons that are no longer members of this fence
@@ -237,9 +263,9 @@ namespace DeskFences
                     else
                     {
                         presentLoose.Add(ic.Identity);
-                        // Record loose icons that sit outside all fences' required footprints (inner + title/bottom)
+                        // Record loose icons that sit outside all ACTIVE fences' required footprints (inner + title/bottom)
                         // and inside a valid monitor area (including adaptive side columns beside compact fence edges!)
-                        bool insideAnyFence = config.Fences.Any(f => f.IsInRequiredFootprint(col, row));
+                        bool insideAnyFence = activeFences.Any(f => f.IsInRequiredFootprint(col, row));
                         bool insideAnyArea = sorted.Any(a => a.Contains(col, row));
                         if (!insideAnyFence && insideAnyArea)
                         {
@@ -361,10 +387,13 @@ namespace DeskFences
                     fc.OuterRow = saved.OuterRow;
                     fc.OuterCols = Math.Max(fc.MinOuterCols, saved.OuterCols);
                     fc.OuterRows = Math.Max(fc.MinOuterRows, saved.OuterRows);
-                    placed.Add(fc);
+                    fc.IsParkedOnCurrentDisplay = saved.Parked;
+                    if (!fc.IsParkedOnCurrentDisplay)
+                        placed.Add(fc);
                 }
                 else
                 {
+                    fc.IsParkedOnCurrentDisplay = false;
                     newlyCreated.Add(fc);
                 }
             }
@@ -372,22 +401,26 @@ namespace DeskFences
             foreach (string staleId in profile.Fences.Keys.Where(k => !liveIds.Contains(k)).ToArray())
                 profile.Fences.Remove(staleId);
 
-            // Fit existing saved fences first (usually a no-op unless fuzzy +/-1 cell clipped an edge)
+            // Fit existing active saved fences first (usually a no-op unless fuzzy +/-1 cell clipped an edge)
             FenceManager.FitExistingFences(placed, targetAreas, metrics, dpi);
 
-            // Place any fence that was created while on another screen without disturbing existing saved fences
+            // Place any fence that was created while on another screen without disturbing existing saved fences;
+            // if the current smaller screen has zero room left, park it non-destructively instead of overlapping!
             foreach (var fc in newlyCreated)
             {
                 FenceProfileLayout srcLayout = null;
                 if (sourceForNewFences != null)
                     sourceForNewFences.Fences.TryGetValue(fc.Id, out srcLayout);
 
-                Rectangle fitted = MapSingleFenceToTarget(fc, srcLayout, sourceAreas, placed, targetAreas, metrics, dpi);
+                bool parked;
+                Rectangle fitted = MapSingleFenceToTarget(fc, srcLayout, sourceAreas, placed, targetAreas, metrics, dpi, out parked);
                 fc.OuterCol = fitted.X;
                 fc.OuterRow = fitted.Y;
                 fc.OuterCols = fitted.Width;
                 fc.OuterRows = fitted.Height;
-                placed.Add(fc);
+                fc.IsParkedOnCurrentDisplay = parked;
+                if (!parked)
+                    placed.Add(fc);
 
                 var adaptedLayout = new FenceProfileLayout
                 {
@@ -395,6 +428,7 @@ namespace DeskFences
                     OuterRow = fc.OuterRow,
                     OuterCols = fc.OuterCols,
                     OuterRows = fc.OuterRows,
+                    Parked = parked,
                     MemberSlots = AdaptMemberSlots(fc, srcLayout != null ? srcLayout.MemberSlots : null, fc.OuterCols, fc.OuterRows)
                 };
                 profile.Fences[fc.Id] = adaptedLayout;
@@ -410,6 +444,7 @@ namespace DeskFences
                     fl.OuterRow = fc.OuterRow;
                     fl.OuterCols = fc.OuterCols;
                     fl.OuterRows = fc.OuterRows;
+                    fl.Parked = false;
                 }
             }
         }
@@ -448,38 +483,73 @@ namespace DeskFences
                 })
                 .ToList();
 
+            // Stage 1: Try proportional placement preserving original visual layout & relative positions
+            var propRects = new Dictionary<string, Rectangle>(StringComparer.OrdinalIgnoreCase);
+            bool anyOverflow = false;
             foreach (var fc in orderedFences)
             {
                 FenceProfileLayout srcLayout = null;
                 if (source != null) source.Fences.TryGetValue(fc.Id, out srcLayout);
 
-                Rectangle fitted = MapSingleFenceToTarget(fc, srcLayout, sourceAreas, placed, targetAreas, metrics, dpi);
-                fc.OuterCol = fitted.X;
-                fc.OuterRow = fitted.Y;
-                fc.OuterCols = fitted.Width;
-                fc.OuterRows = fitted.Height;
-                placed.Add(fc);
+                bool parked;
+                Rectangle fitted = MapSingleFenceToTarget(fc, srcLayout, sourceAreas, placed, targetAreas, metrics, dpi, out parked);
+                propRects[fc.Id] = fitted;
+                if (parked)
+                {
+                    anyOverflow = true;
+                }
+                else
+                {
+                    fc.OuterCol = fitted.X;
+                    fc.OuterRow = fitted.Y;
+                    fc.OuterCols = fitted.Width;
+                    fc.OuterRows = fitted.Height;
+                    fc.IsParkedOnCurrentDisplay = false;
+                    placed.Add(fc);
+                }
+            }
 
+            if (anyOverflow && orderedFences.Count > 0)
+            {
+                // Stage 2: Cooperative Small-Screen Compaction — trim excess empty space from oversized fences
+                // and compactly bin-pack ALL cards with zero overlap; any card that physically still cannot fit
+                // on this tiny screen is non-destructively marked Parked in this profile (and auto-restores on big screen!).
+                ApplyCooperativeCompactPack(orderedFences, source, sourceAreas, targetAreas, metrics, dpi);
+            }
+            else
+            {
+                foreach (var fc in orderedFences)
+                {
+                    fc.IsParkedOnCurrentDisplay = false;
+                }
+            }
+
+            foreach (var fc in orderedFences)
+            {
+                FenceProfileLayout srcLayout = null;
+                if (source != null) source.Fences.TryGetValue(fc.Id, out srcLayout);
                 adapted.Fences[fc.Id] = new FenceProfileLayout
                 {
                     OuterCol = fc.OuterCol,
                     OuterRow = fc.OuterRow,
                     OuterCols = fc.OuterCols,
                     OuterRows = fc.OuterRows,
+                    Parked = fc.IsParkedOnCurrentDisplay,
                     MemberSlots = AdaptMemberSlots(fc, srcLayout != null ? srcLayout.MemberSlots : null, fc.OuterCols, fc.OuterRows)
                 };
             }
 
-            // Proportionally adapt loose desktop icons from source profile (staying outside all fences)
+            // Proportionally adapt loose desktop icons from source profile (staying outside all ACTIVE fences)
+            var activeAdaptedFences = GetActiveFences(config.Fences);
             if (source != null && source.LooseIcons != null && source.LooseIcons.Count > 0)
             {
                 var occupied = new HashSet<long>();
-                var memberIds = new HashSet<string>(
-                    config.Fences.SelectMany(f => f.MemberIconIds),
+                var activeMemberIds = new HashSet<string>(
+                    activeAdaptedFences.SelectMany(f => f.MemberIconIds),
                     StringComparer.OrdinalIgnoreCase);
 
                 var orderedLoose = source.LooseIcons
-                    .Where(kv => kv.Value != null && !memberIds.Contains(kv.Key))
+                    .Where(kv => kv.Value != null && !activeMemberIds.Contains(kv.Key))
                     .OrderBy(kv => kv.Value.Row)
                     .ThenBy(kv => kv.Value.Col)
                     .ToList();
@@ -491,7 +561,7 @@ namespace DeskFences
                     MapPointToTargetGrid(kv.Value.Col, kv.Value.Row, sourceAreas, targetAreas, out desiredCell, out preferredTarget);
 
                     Point placedCell;
-                    if (FindNearestFreeOutsideCellPreferArea(config.Fences, desiredCell, preferredTarget, targetAreas, metrics, occupied, out placedCell))
+                    if (FindNearestFreeOutsideCellPreferArea(activeAdaptedFences, desiredCell, preferredTarget, targetAreas, metrics, occupied, out placedCell))
                     {
                         occupied.Add(CellKey(placedCell.X, placedCell.Y));
                         adapted.LooseIcons[kv.Key] = new CellOffset { Col = placedCell.X, Row = placedCell.Y };
@@ -502,6 +572,171 @@ namespace DeskFences
             return adapted;
         }
 
+        /// <summary>
+        /// Cooperatively compacts oversized fences down to their needed member/widget footprints and
+        /// bin-packs all cards cleanly without overlaps onto <paramref name="targetAreas"/>.
+        /// Cards that physically cannot fit even at minimum size are non-destructively marked
+        /// <see cref="FenceConfig.IsParkedOnCurrentDisplay"/> instead of piling on top of other cards.
+        /// Returns the number of cards that were parked due to physical screen capacity exhaustion.
+        /// </summary>
+        internal static int CompactRepackFences(
+            AppConfig config,
+            Rectangle[] targetAreas,
+            DesktopGridMetrics metrics,
+            float dpi)
+        {
+            var sortedTarget = NormalizeAreas(targetAreas);
+            if (config == null || config.Fences == null || config.Fences.Count == 0 || sortedTarget.Length == 0)
+                return 0;
+
+            DisplayProfile activeProf = FindMatchingProfile(config, sortedTarget);
+            DisplayProfile source = SelectSourceProfile(config, activeProf != null ? activeProf.Key : null) ?? activeProf;
+            Rectangle[] sourceAreas = GetProfileAreas(source);
+            ApplyCooperativeCompactPack(config.Fences, source, sourceAreas, sortedTarget, metrics, dpi);
+
+            int parkedCount = 0;
+            foreach (var fc in config.Fences)
+            {
+                if (fc.IsParkedOnCurrentDisplay) parkedCount++;
+                if (activeProf != null)
+                {
+                    FenceProfileLayout fl;
+                    if (!activeProf.Fences.TryGetValue(fc.Id, out fl) || fl == null)
+                    {
+                        fl = new FenceProfileLayout();
+                        activeProf.Fences[fc.Id] = fl;
+                    }
+                    fl.OuterCol = fc.OuterCol;
+                    fl.OuterRow = fc.OuterRow;
+                    fl.OuterCols = fc.OuterCols;
+                    fl.OuterRows = fc.OuterRows;
+                    fl.Parked = fc.IsParkedOnCurrentDisplay;
+                    fl.MemberSlots = AdaptMemberSlots(fc, fl.MemberSlots, fc.OuterCols, fc.OuterRows);
+                }
+            }
+            return parkedCount;
+        }
+
+        private static void ApplyCooperativeCompactPack(
+            IList<FenceConfig> fences,
+            DisplayProfile source,
+            Rectangle[] sourceAreas,
+            Rectangle[] targetAreas,
+            DesktopGridMetrics metrics,
+            float dpi)
+        {
+            if (fences == null || fences.Count == 0 || targetAreas == null || targetAreas.Length == 0)
+                return;
+
+            // Priority order on constrained small screens:
+            // 1. Icon fences holding desktop files (highest utility — keeps desktop icons organized)
+            // 2. Functional widget cards (calendar / todo / note / clock / countdown / sysmon)
+            // 3. Empty icon fences (lowest priority if space runs out)
+            // Within each tier, preserve natural top-left reading order from the source layout.
+            var prioritized = fences
+                .OrderBy(fc => !fc.IsWidgetCard && fc.MemberIconIds.Count > 0 ? 0 : (fc.IsWidgetCard ? 1 : 2))
+                .ThenBy(fc =>
+                {
+                    FenceProfileLayout sl;
+                    return (source != null && source.Fences.TryGetValue(fc.Id, out sl) && sl != null) ? sl.OuterRow : fc.OuterRow;
+                })
+                .ThenBy(fc =>
+                {
+                    FenceProfileLayout sl;
+                    return (source != null && source.Fences.TryGetValue(fc.Id, out sl) && sl != null) ? sl.OuterCol : fc.OuterCol;
+                })
+                .ToList();
+
+            var placed = new List<FenceConfig>();
+            Rectangle primaryArea = targetAreas[0];
+            Rectangle primaryFb = MonitorGrid.FenceOuterBounds(primaryArea, targetAreas);
+
+            foreach (var fc in prioritized)
+            {
+                FenceProfileLayout srcLayout = null;
+                if (source != null) source.Fences.TryGetValue(fc.Id, out srcLayout);
+                int srcCols = Math.Max(3, srcLayout != null ? srcLayout.OuterCols : fc.OuterCols);
+                int srcRows = Math.Max(3, srcLayout != null ? srcLayout.OuterRows : fc.OuterRows);
+
+                // Compute tight compact target size that eliminates wasted empty grid cells
+                Size effMin = fc.IsWidgetCard
+                    ? CardKinds.GetEffectiveMinGridSize(fc.CardKind, metrics, dpi, true, true)
+                    : new Size(fc.MinOuterCols, fc.MinOuterRows);
+                int maxW = Math.Max(3, targetAreas.Max(a => MonitorGrid.FenceOuterBounds(a, targetAreas).Width));
+                int maxH = Math.Max(3, targetAreas.Max(a => MonitorGrid.FenceOuterBounds(a, targetAreas).Height));
+                int minCols = Math.Min(maxW, Math.Max(3, effMin.Width));
+                int minRows = Math.Min(maxH, Math.Max(3, effMin.Height));
+
+                int compactCols, compactRows;
+                if (fc.IsWidgetCard)
+                {
+                    compactCols = Math.Min(srcCols, minCols);
+                    compactRows = Math.Min(srcRows, minRows);
+                    compactCols = Math.Max(minCols, Math.Min(maxW, compactCols));
+                    compactRows = Math.Max(minRows, Math.Min(maxH, compactRows));
+                }
+                else
+                {
+                    int members = fc.MemberIconIds.Count;
+                    if (members <= 0)
+                    {
+                        compactCols = 3;
+                        compactRows = 3;
+                    }
+                    else
+                    {
+                        // Preserve aspect ratio loosely while trimming empty slack down to tight member fit
+                        int innerW = Math.Max(1, Math.Min(srcCols - 2, maxW - 2));
+                        int innerH = Math.Max(1, (int)Math.Ceiling(members / (double)innerW));
+                        while (innerW > 1 && (long)(innerW - 1) * innerH >= members && (innerW - 1) >= innerH)
+                            innerW--;
+                        if (innerH > maxH - 2)
+                        {
+                            innerH = Math.Max(1, maxH - 2);
+                            innerW = Math.Min(maxW - 2, Math.Max(1, (int)Math.Ceiling(members / (double)innerH)));
+                        }
+                        compactCols = Math.Max(3, Math.Min(maxW, innerW + 2));
+                        compactRows = Math.Max(3, Math.Min(maxH, innerH + 2));
+                    }
+                }
+
+                // Pack cleanly top-left-to-right across all monitors with zero overlap
+                Point desired = new Point(primaryFb.Left, primaryFb.Top);
+                Rectangle fitted = FindFittingOnAreas(
+                    placed, targetAreas, targetAreas, desired,
+                    new Size(compactCols, compactRows), metrics, dpi,
+                    fc.MemberIconIds.Count, minCols, minRows);
+
+                // If strict member capacity couldn't fit, try minimal valid non-overlapping footprint (icon overflow stays safely on desktop)
+                if (fitted.IsEmpty && !fc.IsWidgetCard && (compactCols > 3 || compactRows > 3))
+                {
+                    fitted = FindFittingOnAreas(
+                        placed, targetAreas, targetAreas, desired,
+                        new Size(3, 3), metrics, dpi, 0, 3, 3);
+                }
+
+                if (!fitted.IsEmpty)
+                {
+                    fc.OuterCol = fitted.X;
+                    fc.OuterRow = fitted.Y;
+                    fc.OuterCols = fitted.Width;
+                    fc.OuterRows = fitted.Height;
+                    fc.IsParkedOnCurrentDisplay = false;
+                    placed.Add(fc);
+                }
+                else
+                {
+                    // Physically impossible to fit without overlapping: non-destructively park in this small-screen profile!
+                    Point safeOrigin = MonitorGrid.ClampOrigin(primaryArea, desired, new Size(Math.Min(compactCols, primaryFb.Width), Math.Min(compactRows, primaryFb.Height)), targetAreas);
+                    fc.OuterCol = safeOrigin.X;
+                    fc.OuterRow = safeOrigin.Y;
+                    fc.OuterCols = Math.Max(3, Math.Min(compactCols, primaryFb.Width));
+                    fc.OuterRows = Math.Max(3, Math.Min(compactRows, primaryFb.Height));
+                    fc.IsParkedOnCurrentDisplay = true;
+                }
+            }
+        }
+
         private static Rectangle MapSingleFenceToTarget(
             FenceConfig fc,
             FenceProfileLayout srcLayout,
@@ -509,8 +744,10 @@ namespace DeskFences
             List<FenceConfig> alreadyPlaced,
             Rectangle[] targetAreas,
             DesktopGridMetrics metrics,
-            float dpi)
+            float dpi,
+            out bool parked)
         {
+            parked = false;
             int srcCol = srcLayout != null ? srcLayout.OuterCol : fc.OuterCol;
             int srcRow = srcLayout != null ? srcLayout.OuterRow : fc.OuterRow;
             int srcCols = Math.Max(3, srcLayout != null ? srcLayout.OuterCols : fc.OuterCols);
@@ -626,8 +863,9 @@ namespace DeskFences
             }
             if (fitted.IsEmpty)
             {
-                // Extreme small screen where total capacity cannot avoid overlap: clamp safely inside dstArea
-                // without deleting the fence or discarding any MemberIconIds!
+                // Physically impossible to place without overlapping: signal caller to run cooperative compaction
+                // or non-destructively park this card for the current small screen (preserving all MemberIconIds!).
+                parked = true;
                 Point clamped = MonitorGrid.ClampOrigin(dstArea, new Point(desiredCol, desiredRow), new Size(dstCols, dstRows), targetAreas);
                 fitted = new Rectangle(clamped.X, clamped.Y, dstCols, dstRows);
             }
@@ -779,19 +1017,41 @@ namespace DeskFences
                     iconById[ic.Identity] = ic;
             }
 
+            var activeFences = GetActiveFences(config.Fences);
             var ownerMap = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
+            var parkedOwnerMap = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
             foreach (var fc in config.Fences)
             {
-                foreach (var mid in fc.MemberIconIds)
-                    ownerMap[mid] = fc;
+                if (fc.IsParkedOnCurrentDisplay)
+                {
+                    foreach (var mid in fc.MemberIconIds)
+                        parkedOwnerMap[mid] = fc;
+                }
+                else
+                {
+                    foreach (var mid in fc.MemberIconIds)
+                        ownerMap[mid] = fc;
+                }
             }
 
             var occupied = new HashSet<long>();
             var overflowMembers = new List<DesktopIconInfo>();
 
-            // Pass 1: Place every fence's members into their exact saved relative inner slots
+            // Pass 1: Place every ACTIVE fence's members into their exact saved relative inner slots;
+            //         members belonging to PARKED fences go cleanly to overflowMembers (kept accessible on desktop
+            //         while preserving full membership for automatic big-screen return!).
             foreach (var fc in config.Fences)
             {
+                if (fc.IsParkedOnCurrentDisplay)
+                {
+                    foreach (string mid in fc.MemberIconIds)
+                    {
+                        DesktopIconInfo ic;
+                        if (iconById.TryGetValue(mid, out ic))
+                            overflowMembers.Add(ic);
+                    }
+                    continue;
+                }
                 FenceProfileLayout fl = null;
                 if (profile != null && profile.Fences != null)
                     profile.Fences.TryGetValue(fc.Id, out fl);
@@ -866,11 +1126,11 @@ namespace DeskFences
                 }
             }
 
-            // Pass 2: Place all loose (non-fence) desktop icons + any tiny-screen overflow members
+            // Pass 2: Place all loose (non-fence) desktop icons + any tiny-screen overflow / parked-fence members
             var loosePresent = new List<DesktopIconInfo>();
             foreach (var ic in liveIcons)
             {
-                if (!string.IsNullOrEmpty(ic.Identity) && !ownerMap.ContainsKey(ic.Identity))
+                if (!string.IsNullOrEmpty(ic.Identity) && !ownerMap.ContainsKey(ic.Identity) && !parkedOwnerMap.ContainsKey(ic.Identity))
                     loosePresent.Add(ic);
             }
 
@@ -897,13 +1157,13 @@ namespace DeskFences
                 int curRow = ic.GridRow(metrics);
                 Point desiredCell = new Point(curCol, curRow);
                 CellOffset saved = null;
-                bool hasSaved = savedLoose != null && !ownerMap.ContainsKey(ic.Identity) &&
+                bool hasSaved = savedLoose != null && !ownerMap.ContainsKey(ic.Identity) && !parkedOwnerMap.ContainsKey(ic.Identity) &&
                                 savedLoose.TryGetValue(ic.Identity, out saved) && saved != null;
                 if (hasSaved)
                     desiredCell = new Point(saved.Col, saved.Row);
 
                 bool desiredValid = sortedAreas.Any(a => a.Contains(desiredCell)) &&
-                                    !config.Fences.Any(f => f.IsInRequiredFootprint(desiredCell.X, desiredCell.Y)) &&
+                                    !activeFences.Any(f => f.IsInRequiredFootprint(desiredCell.X, desiredCell.Y)) &&
                                     !occupied.Contains(CellKey(desiredCell.X, desiredCell.Y));
 
                 Point chosen;
@@ -915,7 +1175,7 @@ namespace DeskFences
                 else
                 {
                     Rectangle prefArea = sortedAreas[FindContainingOrNearestAreaIndex(sortedAreas, new Rectangle(desiredCell.X, desiredCell.Y, 1, 1))];
-                    if (FindNearestFreeOutsideCellPreferArea(config.Fences, desiredCell, prefArea, sortedAreas, metrics, occupied, out chosen))
+                    if (FindNearestFreeOutsideCellPreferArea(activeFences, desiredCell, prefArea, sortedAreas, metrics, occupied, out chosen))
                     {
                         occupied.Add(CellKey(chosen.X, chosen.Y));
                     }

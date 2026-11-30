@@ -30,8 +30,12 @@ namespace DeskFences
         public Color SwatchColor { get; set; }
         public string GlassPreviewThemeId { get; set; }
         public bool IsRadioItem { get; set; }
-        // Optional live label painted directly without triggering WinForms ToolStrip relayout on open menus
+        public bool IsDestructive { get; set; }
+        // Optional right-aligned Win11 secondary hint / value badge (e.g. "30%", "浅色云母", "v1.10.0")
+        public string HintText { get; set; }
+        // Optional live overrides painted directly without triggering WinForms ToolStrip relayout on open menus
         public string LiveText { get; set; }
+        public string LiveHintText { get; set; }
 
         public Win11MenuItem(string text, string fluentGlyph, float dpiScale, EventHandler onClick = null)
             : base(text, null, onClick)
@@ -102,12 +106,24 @@ namespace DeskFences
                     var mi = raw as ToolStripMenuItem;
                     if (mi != null)
                     {
+                        var wmi = mi as Win11MenuItem;
                         int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, d);
                         string sampleText = mi.Text ?? "";
                         if (sampleText.StartsWith("全局透明度 ("))
                             sampleText = "全局透明度 (100%)";
                         SizeF sz = g.MeasureString(sampleText, strip.Font, int.MaxValue, sf);
-                        int needed = textX + (int)Math.Ceiling(sz.Width) + (int)Math.Ceiling(8 * d) + rightPad;
+                        int hintW = 0;
+                        string sampleHint = wmi != null ? (!string.IsNullOrEmpty(wmi.LiveHintText) ? wmi.LiveHintText : wmi.HintText) : null;
+                        if (!string.IsNullOrEmpty(sampleHint))
+                        {
+                            if (sampleHint.EndsWith("%")) sampleHint = "100%";
+                            using (Font hintFont = new Font("Microsoft YaHei UI", Math.Max(10.5f, 12f * d), FontStyle.Regular, GraphicsUnit.Pixel))
+                            {
+                                SizeF hsz = g.MeasureString(sampleHint, hintFont, int.MaxValue, sf);
+                                hintW = (int)Math.Ceiling(hsz.Width) + (int)Math.Ceiling(18 * d);
+                            }
+                        }
+                        int needed = textX + (int)Math.Ceiling(sz.Width) + hintW + (int)Math.Ceiling(8 * d) + rightPad;
                         if (needed > maxW) maxW = needed;
                     }
                 }
@@ -198,7 +214,10 @@ namespace DeskFences
 
             Color textCol = isLight ? Color.FromArgb(255, 25, 25, 27) : Color.FromArgb(255, 245, 245, 247);
             Color disabledCol = isLight ? Color.FromArgb(255, 146, 150, 158) : Color.FromArgb(255, 130, 134, 142);
+            Color hintCol = isLight ? Color.FromArgb(255, 118, 122, 132) : Color.FromArgb(255, 162, 166, 178);
             Color iconCol = isLight ? Color.FromArgb(255, 32, 36, 42) : Color.FromArgb(255, 236, 238, 244);
+            Color dangerCol = isLight ? Color.FromArgb(255, 196, 43, 28) : Color.FromArgb(255, 255, 140, 148);
+            Color dangerHoverCol = isLight ? Color.FromArgb(20, 196, 43, 28) : Color.FromArgb(30, 255, 110, 118);
             Color checkCol = isLight ? Color.FromArgb(255, 30, 32, 36) : Color.FromArgb(255, 240, 242, 246);
             Color hoverCol = isLight ? Color.FromArgb(12, 0, 0, 0) : Color.FromArgb(16, 255, 255, 255);
             Color sepCol = isLight ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(24, 255, 255, 255);
@@ -213,7 +232,9 @@ namespace DeskFences
             int hoverInsetY = Math.Max(1, (int)Math.Round(2 * d));
             int hoverRad = Math.Max(4, (int)Math.Round(4 * d));
 
+            using (Font hintFont = new Font("Microsoft YaHei UI", Math.Max(10.5f, 12f * d), FontStyle.Regular, GraphicsUnit.Pixel))
             using (StringFormat sfCenter = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            using (StringFormat sfRight = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             using (StringFormat sfText = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter, FormatFlags = StringFormatFlags.NoWrap })
             {
                 foreach (ToolStripItem raw in strip.Items)
@@ -233,6 +254,7 @@ namespace DeskFences
                     var mi = raw as ToolStripMenuItem;
                     if (mi == null) continue;
                     var wmi = mi as Win11MenuItem;
+                    bool isDanger = wmi != null && wmi.IsDestructive && mi.Enabled;
 
                     // Soft native Win11 rounded hover pill strictly inside item.Bounds
                     if ((mi.Selected || mi.Pressed) && mi.Enabled)
@@ -243,7 +265,7 @@ namespace DeskFences
                             Math.Max(8, w - hoverInsetX * 2),
                             Math.Max(8, b.Height - hoverInsetY * 2));
                         using (GraphicsPath hp = FenceChromeForm.CreateRoundRectPath(hr, hoverRad))
-                        using (Brush hb = new SolidBrush(hoverCol))
+                        using (Brush hb = new SolidBrush(isDanger ? dangerHoverCol : hoverCol))
                             g.FillPath(hb, hp);
                     }
 
@@ -304,20 +326,35 @@ namespace DeskFences
                     }
                     else if (!string.IsNullOrEmpty(glyph) && glyphFont != null)
                     {
-                        Color gCol = mi.Enabled ? iconCol : disabledCol;
+                        Color gCol = isDanger ? dangerCol : (mi.Enabled ? iconCol : disabledCol);
                         using (Brush gb = new SolidBrush(gCol))
                             g.DrawString(glyph, glyphFont, gb, iconRect, sfCenter);
                     }
 
-                    // Crisp aligned text label
+                    // Crisp aligned text label + optional right-aligned Win11 secondary hint badge
                     int rightPad = Win11MenuRenderer.GetRightPadding(mi.HasDropDownItems, d);
+                    string drawHint = wmi != null ? (!string.IsNullOrEmpty(wmi.LiveHintText) ? wmi.LiveHintText : wmi.HintText) : null;
+                    int hintReserve = 0;
+                    if (!string.IsNullOrEmpty(drawHint))
+                    {
+                        SizeF hsz = g.MeasureString(drawHint, hintFont, int.MaxValue, sfRight);
+                        hintReserve = (int)Math.Ceiling(hsz.Width) + (int)Math.Ceiling(10 * d);
+                        Rectangle hintRect = new Rectangle(
+                            Math.Max(textX + 20, w - rightPad - hintReserve),
+                            b.Top,
+                            hintReserve,
+                            b.Height);
+                        using (Brush htb = new SolidBrush(mi.Enabled ? hintCol : disabledCol))
+                            g.DrawString(drawHint, hintFont, htb, hintRect, sfRight);
+                    }
                     Rectangle textRect = new Rectangle(
                         textX,
                         b.Top,
-                        Math.Max(12, w - textX - rightPad),
+                        Math.Max(12, w - textX - rightPad - hintReserve),
                         b.Height);
                     string drawText = (wmi != null && !string.IsNullOrEmpty(wmi.LiveText)) ? wmi.LiveText : (mi.Text ?? "");
-                    using (Brush tb = new SolidBrush(mi.Enabled ? textCol : disabledCol))
+                    Color labelColor = isDanger ? dangerCol : (mi.Enabled ? textCol : disabledCol);
+                    using (Brush tb = new SolidBrush(labelColor))
                         g.DrawString(drawText, strip.Font, tb, textRect, sfText);
 
                     // Ultra-thin native Win11 submenu chevron '>'
@@ -353,8 +390,37 @@ namespace DeskFences
             int rad = Math.Max(3, (int)Math.Round(3.5f * d));
             Color topCol, botCol, rimCol;
             bool isLiquid = themeId != null && themeId.StartsWith("liquid_");
+            bool isSplitAuto = themeId == "win11_mica_auto" || themeId == "acrylic_auto";
             switch (themeId)
             {
+                case "win11_mica_auto":
+                    topCol = Color.FromArgb(245, 245, 247, 251);
+                    botCol = Color.FromArgb(245, 36, 38, 44);
+                    rimCol = Color.FromArgb(165, 148, 154, 168);
+                    break;
+                case "win11_mica_light":
+                    topCol = Color.FromArgb(250, 250, 251, 253);
+                    botCol = Color.FromArgb(250, 236, 240, 247);
+                    rimCol = Color.FromArgb(165, 182, 188, 200);
+                    break;
+                case "win11_mica_dark":
+                    topCol = Color.FromArgb(250, 44, 46, 52);
+                    botCol = Color.FromArgb(250, 28, 30, 36);
+                    rimCol = Color.FromArgb(160, 96, 102, 116);
+                    break;
+                case "win11_mica_tint":
+                {
+                    Color sysAcc = NativeMethods.GetSystemAccentColor();
+                    topCol = Color.FromArgb(248, (242 + sysAcc.R) / 2, (244 + sysAcc.G) / 2, (248 + sysAcc.B) / 2);
+                    botCol = Color.FromArgb(248, (186 + sysAcc.R) / 2, (192 + sysAcc.G) / 2, (204 + sysAcc.B) / 2);
+                    rimCol = Color.FromArgb(170, sysAcc.R, sysAcc.G, sysAcc.B);
+                    break;
+                }
+                case "acrylic_auto":
+                    topCol = Color.FromArgb(238, 246, 248, 252);
+                    botCol = Color.FromArgb(238, 42, 44, 50);
+                    rimCol = Color.FromArgb(160, 140, 146, 160);
+                    break;
                 case "liquid_ice":
                     topCol = Color.FromArgb(245, 245, 250, 255);
                     botCol = Color.FromArgb(245, 206, 228, 254);
@@ -422,9 +488,17 @@ namespace DeskFences
                     break;
             }
             using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
-            using (LinearGradientBrush lb = new LinearGradientBrush(r, topCol, botCol, LinearGradientMode.Vertical))
+            using (LinearGradientBrush lb = new LinearGradientBrush(r, topCol, botCol, isSplitAuto ? LinearGradientMode.ForwardDiagonal : LinearGradientMode.Vertical))
             using (Pen rp = new Pen(rimCol, 1f))
             {
+                if (isSplitAuto)
+                {
+                    lb.InterpolationColors = new ColorBlend(4)
+                    {
+                        Colors = new[] { topCol, topCol, botCol, botCol },
+                        Positions = new[] { 0.0f, 0.49f, 0.51f, 1.0f }
+                    };
+                }
                 if (themeId == "frameless_clean")
                     rp.DashStyle = DashStyle.Dash;
                 g.FillPath(lb, p);
@@ -739,7 +813,8 @@ namespace DeskFences
             Action<string> onSelectTheme)
         {
             string normActive = FenceTheme.NormalizeThemeId(activeThemeId);
-            var styleSub = CreateMenuItem("全局卡片风格", "\uE81E", dpiScale);
+            var styleSub = CreateMenuItem("外观风格", "\uE81E", dpiScale);
+            styleSub.HintText = FenceTheme.GetShortDisplayName(normActive);
             StyleSubMenu(styleSub, isLight, accent, dpiScale, true);
 
             bool addedDivider = false;
@@ -799,7 +874,8 @@ namespace DeskFences
             out OpacitySliderMenuHost sliderHost)
         {
             int clamped = Math.Max(0, Math.Min(100, initialPercent));
-            var sub = CreateMenuItem(string.Format("全局透明度 ({0}%)", clamped), "\uE706", dpiScale);
+            var sub = CreateMenuItem("卡片透明度", "\uE706", dpiScale);
+            sub.HintText = string.Format("{0}%", clamped);
             var dd = new Win11AcrylicDropDown(isLight, accent, dpiScale, false);
             sub.DropDown = dd;
             var host = new OpacitySliderMenuHost(
@@ -809,9 +885,9 @@ namespace DeskFences
                 dpiScale,
                 pct =>
                 {
-                    // Update LiveText WITHOUT mutating sub.Text while the parent menu is open so WinForms
+                    // Update LiveHintText WITHOUT mutating sub.Text while the parent menu is open so WinForms
                     // NEVER triggers PerformLayout() or corrupts open menu bounds/hover regions!
-                    sub.LiveText = string.Format("全局透明度 ({0}%)", pct);
+                    sub.LiveHintText = string.Format("{0}%", pct);
                     if (sub.Owner != null && !sub.Owner.IsDisposed && sub.Owner.IsHandleCreated)
                         sub.Owner.Invalidate();
                     if (onChanged != null) onChanged(pct);
@@ -1856,6 +1932,8 @@ namespace DeskFences
 
                 if (innerLeft >= work.Left - 4 && rawLeft < work.Left)
                     rawLeft = work.Left;
+                if (innerTop >= work.Top - 4 && rawTop < work.Top)
+                    rawTop = work.Top;
                 if (innerRight <= work.Right + 4 && rawRight > work.Right)
                     rawRight = Math.Max(rawLeft + 4, work.Right);
                 if (innerBottom <= work.Bottom + 4 && rawBottom > maxBottom)
@@ -3153,7 +3231,33 @@ namespace DeskFences
             if (theme.StyleKind == CardStyleKind.Frameless)
                 return;
 
-            // Win11 Acrylic / Minimal Matte / Warm Paper: clean architectural 1px border (no exaggerated glass glare)
+            // Win11 Mica & Win11 Acrylic: authentic Fluent 2 ControlElevationBorder (soft ambient shadow + directional 1px card stroke)
+            if (theme.StyleKind == CardStyleKind.Win11Mica || theme.StyleKind == CardStyleKind.Win11Acrylic)
+            {
+                using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
+                using (Pen softEdge = new Pen(Color.FromArgb(theme.IsLightMenu ? 20 : 62, 0, 0, 0), 1f))
+                    g.DrawPath(softEdge, shadowPath);
+                Color topStroke = theme.IsLightMenu
+                    ? Color.FromArgb(205, 255, 255, 255)
+                    : Color.FromArgb(52, 255, 255, 255);
+                Color botStroke = theme.IsLightMenu
+                    ? Color.FromArgb(32, 0, 0, 0)
+                    : Color.FromArgb(24, 255, 255, 255);
+                using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
+                using (LinearGradientBrush elevGrad = new LinearGradientBrush(rimR, topStroke, botStroke, 90f))
+                {
+                    elevGrad.InterpolationColors = new ColorBlend(3)
+                    {
+                        Colors = new[] { topStroke, theme.RimMid, botStroke },
+                        Positions = new[] { 0.0f, 0.16f, 1.0f }
+                    };
+                    using (Pen elevPen = new Pen(elevGrad, Math.Max(1.0f, 1.05f * DpiScale)))
+                        g.DrawPath(elevPen, rimPath);
+                }
+                return;
+            }
+
+            // Minimal Matte / Warm Paper: clean architectural 1px border (no exaggerated glass glare)
             if (theme.StyleKind != CardStyleKind.LiquidGlass)
             {
                 using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
@@ -4366,8 +4470,12 @@ namespace DeskFences
                 string kind = CardKinds.Normalize(Config.CardKind);
                 if (kind == CardKinds.Todo)
                 {
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("添加新待办", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenTodoEditor(this, _manager, null)));
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("清理已完成待办", "\uE74D", DpiScale, (s, e) =>
+                    var wdata = Config.EnsureWidgetData();
+                    int doneCount = 0;
+                    for (int i = 0; i < wdata.TodoItems.Count; i++)
+                        if (wdata.TodoItems[i].Done) doneCount++;
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建待办", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenTodoEditor(this, _manager, null)));
+                    var clearDoneMi = Win11MenuRenderer.CreateMenuItem("清理已完成待办", "\uE74D", DpiScale, (s, e) =>
                     {
                         var data = Config.EnsureWidgetData();
                         if (data.TodoItems.RemoveAll(it => it.Done) > 0)
@@ -4375,7 +4483,10 @@ namespace DeskFences
                             _manager.SaveConfig();
                             RedrawLayeredSurface();
                         }
-                    }));
+                    });
+                    clearDoneMi.Enabled = doneCount > 0;
+                    if (doneCount > 0) clearDoneMi.HintText = string.Format("{0} 项", doneCount);
+                    menu.Items.Add(clearDoneMi);
                 }
                 else if (kind == CardKinds.Calendar)
                 {
@@ -4387,13 +4498,14 @@ namespace DeskFences
                         _widgetState.SelectedDate = t;
                         RedrawLayeredSurface();
                     }));
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑选中日期日程", "\uE70F", DpiScale, (s, e) =>
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑日程备注", "\uE70F", DpiScale, (s, e) =>
                         DesktopWidgetRenderer.OpenCalendarNoteEditor(this, _manager, _widgetState, _widgetState.SelectedDate.ToString("yyyy-MM-dd"))));
                 }
                 else if (kind == CardKinds.Note)
                 {
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑便签内容", "\uE70F", DpiScale, (s, e) => DesktopWidgetRenderer.OpenNoteEditor(this, _manager)));
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("复制全部内容", "\uE8C8", DpiScale, (s, e) =>
+                    string noteTxt = Config.EnsureWidgetData().NoteText;
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("编辑便签", "\uE70F", DpiScale, (s, e) => DesktopWidgetRenderer.OpenNoteEditor(this, _manager)));
+                    var copyMi = Win11MenuRenderer.CreateMenuItem("复制全部内容", "\uE8C8", DpiScale, (s, e) =>
                     {
                         try
                         {
@@ -4401,26 +4513,32 @@ namespace DeskFences
                             if (!string.IsNullOrEmpty(txt)) Clipboard.SetText(txt);
                         }
                         catch { }
-                    }));
+                    });
+                    copyMi.Enabled = !string.IsNullOrWhiteSpace(noteTxt);
+                    menu.Items.Add(copyMi);
                 }
                 else if (kind == CardKinds.Clock)
                 {
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("切换时钟 / 番茄钟", "\uE823", DpiScale, (s, e) =>
+                    var cdata = Config.EnsureWidgetData();
+                    bool isPomo = string.Equals(cdata.ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase);
+                    var modeMi = Win11MenuRenderer.CreateMenuItem("切换时钟 / 番茄钟", "\uE823", DpiScale, (s, e) =>
                     {
                         var data = Config.EnsureWidgetData();
                         data.ClockMode = string.Equals(data.ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase) ? "clock" : "pomodoro";
                         _widgetState.EnsurePomodoroInitialized(data);
                         _manager.SaveConfig();
                         RedrawLayeredSurface();
-                    }));
+                    });
+                    modeMi.HintText = isPomo ? "番茄钟" : "时钟";
+                    menu.Items.Add(modeMi);
                 }
                 else if (kind == CardKinds.Countdown)
                 {
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("添加新倒数日", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenCountdownEditor(this, _manager, null)));
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建倒数日", "\uE710", DpiScale, (s, e) => DesktopWidgetRenderer.OpenCountdownEditor(this, _manager, null)));
                 }
                 else if (kind == CardKinds.SysMon)
                 {
-                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("立即刷新系统状态", "\uE72C", DpiScale, (s, e) =>
+                    menu.Items.Add(Win11MenuRenderer.CreateMenuItem("刷新系统状态", "\uE72C", DpiScale, (s, e) =>
                     {
                         SystemTelemetrySampler.Sample(true);
                         RedrawLayeredSurface();
@@ -4429,11 +4547,19 @@ namespace DeskFences
             }
             else
             {
-                var sortSub = Win11MenuRenderer.CreateMenuItem("整理此分区图标", "\uE8CB", DpiScale);
-                Win11MenuRenderer.StyleSubMenu(sortSub, menuLight, theme.AccentColor, DpiScale);
-                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按名称紧凑排列", "\uE8C1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Name)));
-                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按类型紧凑排列", "\uE8F1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Type)));
-                sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按修改时间排列", "\uE823", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.ModifiedTime)));
+                var sortSub = Win11MenuRenderer.CreateMenuItem("整理图标", "\uE8CB", DpiScale);
+                if (Config.MemberIconIds == null || Config.MemberIconIds.Count == 0)
+                {
+                    sortSub.Enabled = false;
+                    sortSub.HintText = "空";
+                }
+                else
+                {
+                    Win11MenuRenderer.StyleSubMenu(sortSub, menuLight, theme.AccentColor, DpiScale);
+                    sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按名称排列", "\uE8C1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Name)));
+                    sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按类型排列", "\uE8F1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Type)));
+                    sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按修改时间排列", "\uE823", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.ModifiedTime)));
+                }
                 menu.Items.Add(sortSub);
             }
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
@@ -4446,7 +4572,7 @@ namespace DeskFences
                 DpiScale,
                 tid => _manager.ApplyThemeToAll(tid)));
 
-            var accentSub = Win11MenuRenderer.CreateMenuItem("全局主题强调色", "\uE790", DpiScale);
+            var accentSub = Win11MenuRenderer.CreateMenuItem("主题强调色", "\uE790", DpiScale);
             Win11MenuRenderer.StyleSubMenu(accentSub, menuLight, theme.AccentColor, DpiScale, true);
             string curAccentNorm = _manager.GetGlobalAccentSetting();
             foreach (var preset in FenceTheme.AccentPresetList)
@@ -4482,8 +4608,8 @@ namespace DeskFences
             menu.Items.Add(opacitySub);
 
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", DpiScale, (s, e) => _manager.CreateNewFence()));
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选图标 / 区域新建分区", "\uE7A8", DpiScale, (s, e) => _manager.StartRegionDrawNewFence()));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区", "\uE710", DpiScale, (s, e) => _manager.CreateNewFence()));
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选区域新建", "\uE7A8", DpiScale, (s, e) => _manager.StartRegionDrawNewFence()));
             var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uF0E2", DpiScale);
             Win11MenuRenderer.StyleSubMenu(widgetSub, menuLight, theme.AccentColor, DpiScale);
             foreach (var winfo in CardKinds.WidgetCatalog)
@@ -4493,9 +4619,12 @@ namespace DeskFences
             }
             menu.Items.Add(widgetSub);
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
-            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
-                Config.IsWidgetCard ? "删除此卡片" : "删除此分区（不影响桌面图标）",
-                "\uE74D", DpiScale, (s, e) => _manager.DeleteFence(Config.Id)));
+
+            var deleteMi = Win11MenuRenderer.CreateMenuItem(
+                Config.IsWidgetCard ? "移除此卡片" : "移除此分区",
+                "\uE74D", DpiScale, (s, e) => _manager.RequestDeleteFenceFromUi(Config.Id));
+            deleteMi.IsDestructive = true;
+            menu.Items.Add(deleteMi);
 
             menu.Closed += (s, e) =>
             {
@@ -4510,6 +4639,8 @@ namespace DeskFences
                 else if (!menu.IsDisposed)
                     menu.Dispose();
             };
+            // Pre-compute exact unified size BEFORE Show() so WinForms smartly flips menus onto small screens
+            ((IWin11AcrylicMenu)menu).ApplyUnifiedLayout();
             menu.Show(this, localPt);
             if (menu.IsHandleCreated) NativeMethods.SetForegroundWindow(menu.Handle);
         }

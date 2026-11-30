@@ -32,7 +32,7 @@ try {
         $runner.Dispose()
     }
 } finally {
-    foreach ($name in @('DeskFencesTests.exe', 'fences_config.json')) {
+    foreach ($name in @('DeskFencesTests.exe', 'fences_config.json', 'fences_config.bak.json')) {
         $path = Join-Path $testDir $name
         if (Test-Path -LiteralPath $path) { Remove-Item -LiteralPath $path }
     }

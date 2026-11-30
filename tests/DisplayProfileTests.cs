@@ -443,11 +443,161 @@ namespace DeskFences
 
         private static string nContent(string path) { return Path.GetFileName(path); }
 
+        private static void CheckLargeToSmallCompactionAndNonDestructiveParking(string dir)
+        {
+            var m = new DesktopGridMetrics { CellWidth = 96, CellHeight = 110, OriginX = 2, OriginY = 2 };
+            var big4K = new[] { new Rectangle(0, 0, 26, 13) };
+            var compactLaptop = new[] { new Rectangle(0, 0, 11, 7) };
+            var tinyHdLaptop = new[] { new Rectangle(0, 0, 7, 5) };
+
+            // Scenario A: 4 oversized fences (with lots of empty padding) on 4K -> compact laptop (11x7)
+            // Stage 2 cooperative compaction MUST trim empty slack so ALL 4 fit with ZERO overlap and ZERO parked!
+            var cfgA = new AppConfig();
+            cfgA.Fences.Add(new FenceConfig { Id = "c1", Title = "工具", OuterCol = 1, OuterRow = 0, OuterCols = 7, OuterRows = 6, MemberIconIds = new List<string> { "a1", "a2" } });
+            cfgA.Fences.Add(new FenceConfig { Id = "c2", Title = "文档", OuterCol = 9, OuterRow = 0, OuterCols = 7, OuterRows = 6, MemberIconIds = new List<string> { "b1", "b2", "b3" } });
+            cfgA.Fences.Add(new FenceConfig { Id = "c3", Title = "项目", OuterCol = 1, OuterRow = 7, OuterCols = 7, OuterRows = 5, MemberIconIds = new List<string> { "c1" } });
+            cfgA.Fences.Add(new FenceConfig { Id = "c4", Title = "时钟", CardKind = CardKinds.Clock, OuterCol = 9, OuterRow = 7, OuterCols = 6, OuterRows = 5 });
+            var iconsA = new List<DesktopIconInfo>
+            {
+                MakeIcon("a1", 2, 1, m, 0), MakeIcon("a2", 3, 1, m, 1),
+                MakeIcon("b1", 10, 1, m, 2), MakeIcon("b2", 11, 1, m, 3), MakeIcon("b3", 12, 1, m, 4),
+                MakeIcon("c1", 2, 8, m, 5)
+            };
+            DisplayProfileManager.CaptureCurrentProfile(cfgA, big4K, iconsA, m, true);
+            bool createdCompact;
+            DisplayProfileManager.SwitchOrAdaptProfile(cfgA, compactLaptop, m, 1f, out createdCompact);
+            Check(createdCompact && cfgA.Fences.All(f => !f.IsParkedOnCurrentDisplay),
+                "Cooperative compaction must fit all 4 oversized-but-lightly-filled fences onto compact 11x7 laptop without parking!");
+            for (int i = 0; i < cfgA.Fences.Count; i++)
+            {
+                var fi = cfgA.Fences[i];
+                Check(MonitorGrid.ContainsFence(compactLaptop[0], new Rectangle(fi.OuterCol, fi.OuterRow, fi.OuterCols, fi.OuterRows)),
+                    "Compacted fence must stay strictly inside 11x7 laptop bounds: " + fi.Id);
+                for (int j = i + 1; j < cfgA.Fences.Count; j++)
+                {
+                    var fj = cfgA.Fences[j];
+                    Check(!FenceManager.ZonesOverlap(fi.OuterCol, fi.OuterRow, fi.OuterCols, fi.OuterRows,
+                        fj.OuterCol, fj.OuterRow, fj.OuterCols, fj.OuterRows, m, 1f),
+                        "Compacted fences on 11x7 laptop MUST NEVER overlap: " + fi.Id + " vs " + fj.Id);
+                }
+            }
+
+            // Scenario B: 10 cards (6 icon fences + 4 rich widgets) on 4K -> tiny 7x5 high-DPI laptop where ALL 10 physically cannot fit!
+            var cfgB = new AppConfig();
+            var bigIcons = new List<DesktopIconInfo>();
+            int iconIdx = 0;
+            for (int k = 0; k < 6; k++)
+            {
+                int col = 1 + (k % 3) * 6;
+                int row = (k / 3) * 5;
+                string id1 = "f" + k + "_1";
+                string id2 = "f" + k + "_2";
+                cfgB.Fences.Add(new FenceConfig
+                {
+                    Id = "bf-" + k, Title = "分区" + (k + 1),
+                    OuterCol = col, OuterRow = row, OuterCols = 6, OuterRows = 4,
+                    MemberIconIds = new List<string> { id1, id2 }
+                });
+                bigIcons.Add(MakeIcon(id1, col + 1, row + 1, m, iconIdx++));
+                bigIcons.Add(MakeIcon(id2, col + 2, row + 1, m, iconIdx++));
+            }
+            var noteWidget = new FenceConfig { Id = "bw-note", Title = "重要便签", CardKind = CardKinds.Note, OuterCol = 19, OuterRow = 0, OuterCols = 5, OuterRows = 4 };
+            noteWidget.EnsureWidgetData().NoteText = "大屏重要会议纪要";
+            var calWidget = new FenceConfig { Id = "bw-cal", Title = "日历", CardKind = CardKinds.Calendar, OuterCol = 19, OuterRow = 4, OuterCols = 5, OuterRows = 4 };
+            var todoWidget = new FenceConfig { Id = "bw-todo", Title = "待办", CardKind = CardKinds.Todo, OuterCol = 19, OuterRow = 8, OuterCols = 5, OuterRows = 4 };
+            todoWidget.EnsureWidgetData().TodoItems.Add(new TodoItemData { Text = "汇报PPT" });
+            var clockWidget = new FenceConfig { Id = "bw-clk", Title = "时钟", CardKind = CardKinds.Clock, OuterCol = 1, OuterRow = 10, OuterCols = 5, OuterRows = 3 };
+            cfgB.Fences.Add(noteWidget);
+            cfgB.Fences.Add(calWidget);
+            cfgB.Fences.Add(todoWidget);
+            cfgB.Fences.Add(clockWidget);
+
+            DisplayProfileManager.CaptureCurrentProfile(cfgB, big4K, bigIcons, m, true);
+            string bigKey = cfgB.ActiveProfileKey;
+
+            bool createdTiny;
+            var tinyProf = DisplayProfileManager.SwitchOrAdaptProfile(cfgB, tinyHdLaptop, m, 1.25f, out createdTiny);
+            var activeOnTiny = DisplayProfileManager.GetActiveFences(cfgB.Fences);
+            var parkedOnTiny = DisplayProfileManager.GetParkedFences(cfgB.Fences);
+            Check(createdTiny && activeOnTiny.Count >= 2 && parkedOnTiny.Count >= 1,
+                "Tiny 7x5 screen with 10 big-screen cards must keep fitting cards active and non-destructively park overflow cards! active=" + activeOnTiny.Count + " parked=" + parkedOnTiny.Count);
+
+            // ZERO overlap among ALL active cards on the tiny screen!
+            for (int i = 0; i < activeOnTiny.Count; i++)
+            {
+                var fi = activeOnTiny[i];
+                Check(MonitorGrid.ContainsFence(tinyHdLaptop[0], new Rectangle(fi.OuterCol, fi.OuterRow, fi.OuterCols, fi.OuterRows)),
+                    "Active card on tiny screen must stay inside bounds: " + fi.Id);
+                for (int j = i + 1; j < activeOnTiny.Count; j++)
+                {
+                    var fj = activeOnTiny[j];
+                    Check(!FenceManager.ZonesOverlap(fi.OuterCol, fi.OuterRow, fi.OuterCols, fi.OuterRows,
+                        fj.OuterCol, fj.OuterRow, fj.OuterCols, fj.OuterRows, m, 1.25f),
+                        "Active cards on tiny screen MUST NEVER overlap! " + fi.Id + " vs " + fj.Id);
+                }
+            }
+
+            // Icons belonging to parked fences MUST remain accessible on desktop AND preserve full MemberIconIds!
+            Dictionary<string, Point> tinyTargets;
+            DisplayProfileManager.PlanIconRestoration(cfgB, tinyProf, bigIcons, tinyHdLaptop, m, out tinyTargets);
+            Check(tinyTargets.Count == bigIcons.Count && tinyTargets.Values.Distinct().Count() == bigIcons.Count,
+                "All desktop icons (including members of parked fences) must get unique collision-free desktop cells on tiny screen!");
+            foreach (var pf in parkedOnTiny)
+            {
+                foreach (string mid in pf.MemberIconIds)
+                {
+                    Point p = tinyTargets[mid];
+                    Check(tinyHdLaptop[0].Contains(p) && !activeOnTiny.Any(af => af.IsInRequiredFootprint(p.X, p.Y)),
+                        "Member icon of parked fence must sit safely outside all active fences on tiny screen: " + mid + " at " + p);
+                }
+            }
+
+            // Verify Tray menu dynamically exposes "已暂存卡片" submenu when parked cards exist!
+            var tinyMgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(tinyMgr, cfgB);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(tinyMgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(tinyMgr, true);
+            using (var trayMenu = tinyMgr.BuildTrayContextMenu(1.25f, true, NativeMethods.GetSystemAccentColor()))
+            {
+                var parkedMenu = trayMenu.Items.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "已暂存卡片");
+                Check(parkedMenu != null && parkedMenu.HintText == string.Format("{0} 个", parkedOnTiny.Count),
+                    "Tray menu must surface '已暂存卡片' submenu with exact parked count badge on small screens!");
+            }
+
+            // Summoning a parked card onto the tiny screen must succeed via graceful swap with ZERO overlap!
+            var summonTarget = parkedOnTiny[0];
+            bool summoned = FenceManager.TryPlaceParkedFenceIntoCurrentAreas(cfgB, summonTarget, tinyHdLaptop, m, 1.25f);
+            Check(summoned && !summonTarget.IsParkedOnCurrentDisplay,
+                "Manual RestoreParkedFence must bring a parked card onto a full tiny screen via graceful swap!");
+            var activeAfterSummon = DisplayProfileManager.GetActiveFences(cfgB.Fences);
+            for (int i = 0; i < activeAfterSummon.Count; i++)
+                for (int j = i + 1; j < activeAfterSummon.Count; j++)
+                    Check(!FenceManager.ZonesOverlap(
+                        activeAfterSummon[i].OuterCol, activeAfterSummon[i].OuterRow, activeAfterSummon[i].OuterCols, activeAfterSummon[i].OuterRows,
+                        activeAfterSummon[j].OuterCol, activeAfterSummon[j].OuterRow, activeAfterSummon[j].OuterCols, activeAfterSummon[j].OuterRows, m, 1.25f),
+                        "Post-summon active cards on tiny screen must remain 100% non-overlapping!");
+
+            // Persist & reload, then switch BACK to 4K big screen -> ALL 8 cards, exact coords, widget notes/todos, & members MUST auto-restore!
+            string parkPath = Path.Combine(dir, "parked_roundtrip.json");
+            cfgB.Save(parkPath);
+            cfgB = AppConfig.Load(parkPath);
+            bool createdBigBack;
+            var restoredBig = DisplayProfileManager.SwitchOrAdaptProfile(cfgB, big4K, m, 1f, out createdBigBack);
+            Check(!createdBigBack && restoredBig.Key == bigKey, "Switching back to 4K must match saved 4K profile.");
+            Check(cfgB.Fences.Count == 10 && cfgB.Fences.All(f => !f.IsParkedOnCurrentDisplay),
+                "Switching back to 4K big screen MUST automatically unpark and restore ALL 10 cards!");
+            Check(cfgB.Fences.Single(f => f.Id == "bw-note").EnsureWidgetData().NoteText == "大屏重要会议纪要" &&
+                  cfgB.Fences.Single(f => f.Id == "bw-todo").EnsureWidgetData().TodoItems.Count == 1 &&
+                  cfgB.Fences.Where(f => !f.IsWidgetCard).All(f => f.MemberIconIds.Count == 2),
+                "Parked cards must lose ZERO notes, todos, or desktop icon memberships across small-screen round-trip!");
+        }
+
         internal static void Run(string dir)
         {
             CheckLargeSmallRoundTripAndLooseIcons(dir);
             CheckDualToSingleConvergenceAndRestore();
             CheckTinyScreenOverflowAndAutoPruning();
+            CheckLargeToSmallCompactionAndNonDestructiveParking(dir);
             CheckNativePrivateDesktopRestore(dir);
         }
     }

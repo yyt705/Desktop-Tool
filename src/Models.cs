@@ -8,8 +8,9 @@ namespace DeskFences
 {
     public enum CardStyleKind
     {
+        Win11Mica,     // Windows 11 native Fluent 2 Mica / Mica Alt (ultra-soft atmospheric wallpaper hue wash + 1px elevation stroke)
+        Win11Acrylic,  // Windows 11 Fluent Acrylic matte frosted surface + isotropic micro-grain + neutral 1px elevation rim
         LiquidGlass,   // Apple iOS 26 optical Liquid Glass (blur + vibrancy + SDF curved lens refraction + RGB dispersion + Fresnel rim)
-        Win11Acrylic,  // Windows 11 Fluent Acrylic matte frosted surface + neutral 1px elevation rim
         MinimalMatte,  // Clean calm matte card + refined hairline border (zero gloss/refraction)
         WarmPaper,     // Warm editorial ivory paper card + soft sepia-charcoal ink
         Frameless      // Ultra-minimal borderless floating title bar + subtle accent underline
@@ -42,6 +43,21 @@ namespace DeskFences
             public KeyValuePair<string, string>[] Variants;
         }
 
+        public static readonly KeyValuePair<string, string>[] Win11MicaVariants = new[]
+        {
+            new KeyValuePair<string, string>("win11_mica_auto",  "跟随系统（浅/深）"),
+            new KeyValuePair<string, string>("win11_mica_light", "浅色云母"),
+            new KeyValuePair<string, string>("win11_mica_dark",  "深色云母"),
+            new KeyValuePair<string, string>("win11_mica_tint",  "主题色云母"),
+        };
+
+        public static readonly KeyValuePair<string, string>[] AcrylicVariants = new[]
+        {
+            new KeyValuePair<string, string>("acrylic_auto",  "跟随系统（浅/深）"),
+            new KeyValuePair<string, string>("acrylic_light", "浅色亚克力"),
+            new KeyValuePair<string, string>("acrylic_dark",  "深色亚克力"),
+        };
+
         public static readonly KeyValuePair<string, string>[] LiquidGlassColors = new[]
         {
             new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
@@ -53,12 +69,6 @@ namespace DeskFences
             new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
         };
 
-        public static readonly KeyValuePair<string, string>[] AcrylicVariants = new[]
-        {
-            new KeyValuePair<string, string>("acrylic_light", "浅色亚克力"),
-            new KeyValuePair<string, string>("acrylic_dark",  "深色亚克力"),
-        };
-
         public static readonly KeyValuePair<string, string>[] MinimalVariants = new[]
         {
             new KeyValuePair<string, string>("minimal_light", "极简浅白"),
@@ -67,8 +77,9 @@ namespace DeskFences
 
         public static readonly StyleGroup[] StyleCatalog = new[]
         {
+            new StyleGroup { Key = "mica",      Name = "Win11 云母",   PreviewThemeId = "win11_mica_auto", Kind = CardStyleKind.Win11Mica,    Variants = Win11MicaVariants },
+            new StyleGroup { Key = "acrylic",   Name = "Win11 亚克力", PreviewThemeId = "acrylic_auto",    Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
             new StyleGroup { Key = "liquid",    Name = "液态玻璃",     PreviewThemeId = "liquid_clear",    Kind = CardStyleKind.LiquidGlass,  Variants = LiquidGlassColors },
-            new StyleGroup { Key = "acrylic",   Name = "Win11 亚克力", PreviewThemeId = "acrylic_light",   Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
             new StyleGroup { Key = "minimal",   Name = "极简磨砂",     PreviewThemeId = "minimal_light",   Kind = CardStyleKind.MinimalMatte, Variants = MinimalVariants },
             new StyleGroup { Key = "paper",     Name = "暖白纸感",     PreviewThemeId = "paper_warm",      Kind = CardStyleKind.WarmPaper,    Variants = new[] { new KeyValuePair<string, string>("paper_warm", "暖白纸感") } },
             new StyleGroup { Key = "frameless", Name = "极简无框",     PreviewThemeId = "frameless_clean", Kind = CardStyleKind.Frameless,    Variants = new[] { new KeyValuePair<string, string>("frameless_clean", "极简无框") } },
@@ -101,6 +112,13 @@ namespace DeskFences
 
         public static readonly KeyValuePair<string, string>[] PresetList = new[]
         {
+            new KeyValuePair<string, string>("win11_mica_auto",  "跟随系统云母"),
+            new KeyValuePair<string, string>("win11_mica_light", "浅色云母"),
+            new KeyValuePair<string, string>("win11_mica_dark",  "深色云母"),
+            new KeyValuePair<string, string>("win11_mica_tint",  "主题色云母"),
+            new KeyValuePair<string, string>("acrylic_auto",     "跟随系统亚克力"),
+            new KeyValuePair<string, string>("acrylic_light",    "浅色亚克力"),
+            new KeyValuePair<string, string>("acrylic_dark",     "深色亚克力"),
             new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
             new KeyValuePair<string, string>("liquid_ice",       "冰晶蓝白"),
             new KeyValuePair<string, string>("liquid_obsidian",  "深曜黑曜"),
@@ -108,13 +126,38 @@ namespace DeskFences
             new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
             new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
             new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
-            new KeyValuePair<string, string>("acrylic_light",    "浅色亚克力"),
-            new KeyValuePair<string, string>("acrylic_dark",     "深色亚克力"),
             new KeyValuePair<string, string>("minimal_light",    "极简浅白"),
             new KeyValuePair<string, string>("minimal_dark",     "极简深空"),
             new KeyValuePair<string, string>("paper_warm",       "暖白纸感"),
             new KeyValuePair<string, string>("frameless_clean",  "极简无框"),
         };
+
+        public static string GetShortDisplayName(string themeId)
+        {
+            string norm = NormalizeThemeId(themeId);
+            switch (norm)
+            {
+                case "win11_mica_auto":  return "自动云母";
+                case "win11_mica_light": return "浅色云母";
+                case "win11_mica_dark":  return "深色云母";
+                case "win11_mica_tint":  return "主题色云母";
+                case "acrylic_auto":     return "自动亚克力";
+                case "acrylic_light":    return "浅色亚克力";
+                case "acrylic_dark":     return "深色亚克力";
+                case "liquid_clear":     return "清透玻璃";
+                case "liquid_ice":       return "冰晶蓝白";
+                case "liquid_obsidian":  return "深曜黑曜";
+                case "liquid_aqua":      return "晴海蔚蓝";
+                case "liquid_champagne": return "晨曦香槟";
+                case "liquid_rose":      return "樱绯粉晶";
+                case "liquid_emerald":   return "翠岚玉绿";
+                case "minimal_light":    return "极简浅白";
+                case "minimal_dark":     return "极简深空";
+                case "paper_warm":       return "暖白纸感";
+                case "frameless_clean":  return "极简无框";
+                default:                 return "清透玻璃";
+            }
+        }
 
         public static bool IsValidThemeId(string themeId)
         {
@@ -312,30 +355,141 @@ namespace DeskFences
                         AccentColor = accent,
                         IsLightMenu = false
                     };
-                case "acrylic_light":
+                case "win11_mica_auto":
+                case "win11_mica_light":
+                case "win11_mica_dark":
+                case "win11_mica_tint":
+                {
+                    bool useLight = norm == "win11_mica_light" ||
+                        ((norm == "win11_mica_auto" || norm == "win11_mica_tint") && NativeMethods.IsSystemLightTheme());
+                    if (norm == "win11_mica_tint")
+                    {
+                        if (useLight)
+                        {
+                            int br = (242 * 86 + accent.R * 14) / 100;
+                            int bg = (244 * 86 + accent.G * 14) / 100;
+                            int bb = (248 * 86 + accent.B * 14) / 100;
+                            int hr = (248 * 82 + accent.R * 18) / 100;
+                            int hg = (250 * 82 + accent.G * 18) / 100;
+                            int hb = (252 * 82 + accent.B * 18) / 100;
+                            return new FenceTheme
+                            {
+                                Id = norm,
+                                Name = "主题色云母",
+                                StyleKind = CardStyleKind.Win11Mica,
+                                BodyGlaze = Color.FromArgb(206, br, bg, bb),
+                                HeaderGlaze = Color.FromArgb(228, hr, hg, hb),
+                                TopCaustic = Color.FromArgb(44, 255, 255, 255),
+                                BottomBounce = Color.FromArgb(20, br, bg, bb),
+                                RimTopLeft = Color.FromArgb(148, (186 + accent.R) / 2, (192 + accent.G) / 2, (202 + accent.B) / 2),
+                                RimMid = Color.FromArgb(118, (176 + accent.R) / 2, (182 + accent.G) / 2, (192 + accent.B) / 2),
+                                RimBottomRight = Color.FromArgb(128, (170 + accent.R) / 2, (176 + accent.G) / 2, (186 + accent.B) / 2),
+                                DividerColor = Color.FromArgb(28, 0, 0, 0),
+                                TextColor = Color.FromArgb(24, 26, 30),
+                                TextShadow = false,
+                                AccentColor = accent,
+                                IsLightMenu = true
+                            };
+                        }
+                        else
+                        {
+                            int br = (30 * 84 + accent.R * 16) / 100;
+                            int bg = (32 * 84 + accent.G * 16) / 100;
+                            int bb = (36 * 84 + accent.B * 16) / 100;
+                            int hr = (38 * 80 + accent.R * 20) / 100;
+                            int hg = (40 * 80 + accent.G * 20) / 100;
+                            int hb = (46 * 80 + accent.B * 20) / 100;
+                            return new FenceTheme
+                            {
+                                Id = norm,
+                                Name = "主题色云母",
+                                StyleKind = CardStyleKind.Win11Mica,
+                                BodyGlaze = Color.FromArgb(210, br, bg, bb),
+                                HeaderGlaze = Color.FromArgb(230, hr, hg, hb),
+                                TopCaustic = Color.FromArgb(24, 255, 255, 255),
+                                BottomBounce = Color.FromArgb(14, br, bg, bb),
+                                RimTopLeft = Color.FromArgb(105, (112 + accent.R) / 2, (116 + accent.G) / 2, (128 + accent.B) / 2),
+                                RimMid = Color.FromArgb(84, (90 + accent.R) / 2, (94 + accent.G) / 2, (106 + accent.B) / 2),
+                                RimBottomRight = Color.FromArgb(92, (96 + accent.R) / 2, (100 + accent.G) / 2, (112 + accent.B) / 2),
+                                DividerColor = Color.FromArgb(28, 255, 255, 255),
+                                TextColor = Color.FromArgb(246, 248, 252),
+                                TextShadow = false,
+                                AccentColor = accent,
+                                IsLightMenu = false
+                            };
+                        }
+                    }
+                    if (useLight)
+                    {
+                        return new FenceTheme
+                        {
+                            Id = norm,
+                            Name = norm == "win11_mica_auto" ? "跟随系统云母" : "浅色云母",
+                            StyleKind = CardStyleKind.Win11Mica,
+                            BodyGlaze = Color.FromArgb(204, 243, 245, 249),
+                            HeaderGlaze = Color.FromArgb(228, 250, 251, 253),
+                            TopCaustic = Color.FromArgb(46, 255, 255, 255),
+                            BottomBounce = Color.FromArgb(18, 236, 239, 244),
+                            RimTopLeft = Color.FromArgb(156, 212, 216, 224),
+                            RimMid = Color.FromArgb(132, 204, 208, 216),
+                            RimBottomRight = Color.FromArgb(142, 200, 205, 214),
+                            DividerColor = Color.FromArgb(24, 0, 0, 0),
+                            TextColor = Color.FromArgb(25, 26, 28),
+                            TextShadow = false,
+                            AccentColor = accent,
+                            IsLightMenu = true
+                        };
+                    }
                     return new FenceTheme
                     {
-                        Id = "acrylic_light",
-                        Name = "浅色亚克力",
-                        StyleKind = CardStyleKind.Win11Acrylic,
-                        BodyGlaze = Color.FromArgb(172, 248, 249, 251),
-                        HeaderGlaze = Color.FromArgb(206, 251, 251, 252),
-                        TopCaustic = Color.FromArgb(32, 255, 255, 255),
-                        BottomBounce = Color.FromArgb(18, 240, 242, 246),
-                        RimTopLeft = Color.FromArgb(155, 214, 218, 224),
-                        RimMid = Color.FromArgb(135, 206, 210, 218),
-                        RimBottomRight = Color.FromArgb(145, 204, 208, 216),
-                        DividerColor = Color.FromArgb(34, 0, 0, 0),
-                        TextColor = Color.FromArgb(25, 25, 27),
+                        Id = norm,
+                        Name = norm == "win11_mica_auto" ? "跟随系统云母" : "深色云母",
+                        StyleKind = CardStyleKind.Win11Mica,
+                        BodyGlaze = Color.FromArgb(208, 32, 33, 38),
+                        HeaderGlaze = Color.FromArgb(228, 40, 41, 47),
+                        TopCaustic = Color.FromArgb(24, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(12, 24, 25, 30),
+                        RimTopLeft = Color.FromArgb(108, 92, 96, 108),
+                        RimMid = Color.FromArgb(82, 74, 78, 88),
+                        RimBottomRight = Color.FromArgb(90, 80, 84, 94),
+                        DividerColor = Color.FromArgb(26, 255, 255, 255),
+                        TextColor = Color.FromArgb(244, 245, 248),
                         TextShadow = false,
                         AccentColor = accent,
-                        IsLightMenu = true
+                        IsLightMenu = false
                     };
+                }
+                case "acrylic_auto":
+                case "acrylic_light":
                 case "acrylic_dark":
+                {
+                    bool useLightAcr = norm == "acrylic_light" ||
+                        (norm == "acrylic_auto" && NativeMethods.IsSystemLightTheme());
+                    if (useLightAcr)
+                    {
+                        return new FenceTheme
+                        {
+                            Id = norm,
+                            Name = norm == "acrylic_auto" ? "跟随系统亚克力" : "浅色亚克力",
+                            StyleKind = CardStyleKind.Win11Acrylic,
+                            BodyGlaze = Color.FromArgb(172, 248, 249, 251),
+                            HeaderGlaze = Color.FromArgb(206, 251, 251, 252),
+                            TopCaustic = Color.FromArgb(32, 255, 255, 255),
+                            BottomBounce = Color.FromArgb(18, 240, 242, 246),
+                            RimTopLeft = Color.FromArgb(155, 214, 218, 224),
+                            RimMid = Color.FromArgb(135, 206, 210, 218),
+                            RimBottomRight = Color.FromArgb(145, 204, 208, 216),
+                            DividerColor = Color.FromArgb(34, 0, 0, 0),
+                            TextColor = Color.FromArgb(25, 25, 27),
+                            TextShadow = false,
+                            AccentColor = accent,
+                            IsLightMenu = true
+                        };
+                    }
                     return new FenceTheme
                     {
-                        Id = "acrylic_dark",
-                        Name = "深色亚克力",
+                        Id = norm,
+                        Name = norm == "acrylic_auto" ? "跟随系统亚克力" : "深色亚克力",
                         StyleKind = CardStyleKind.Win11Acrylic,
                         BodyGlaze = Color.FromArgb(178, 38, 39, 43),
                         HeaderGlaze = Color.FromArgb(212, 44, 45, 50),
@@ -350,6 +504,7 @@ namespace DeskFences
                         AccentColor = accent,
                         IsLightMenu = false
                     };
+                }
                 case "minimal_light":
                     return new FenceTheme
                     {
@@ -474,12 +629,12 @@ namespace DeskFences
 
         public static readonly CardKindInfo[] WidgetCatalog = new[]
         {
-            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 4), MinPixelSizeDip = new Size(144, 210) },
-            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(132, 136) },
-            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(128, 136) },
-            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
-            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
-            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
+            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程",     DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 4), MinPixelSizeDip = new Size(144, 210) },
+            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单",     DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(132, 136) },
+            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签",     DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 3), MinPixelSizeDip = new Size(128, 136) },
+            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟与番茄钟", DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
+            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日",       DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
+            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统监视器",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3), MinPixelSizeDip = new Size(68, 132) },
         };
 
         public static string Normalize(string kind)
@@ -513,6 +668,12 @@ namespace DeskFences
         {
             var info = FindWidgetInfo(kind);
             return info != null ? info.DefaultTitle : "新分区";
+        }
+
+        public static string GetMenuGlyph(string kind)
+        {
+            var info = FindWidgetInfo(kind);
+            return info != null ? info.FluentGlyph : "\uF0E2";
         }
 
         public static Size GetDefaultGridSize(string kind)
@@ -747,11 +908,29 @@ namespace DeskFences
             BackdropOpacity = clamped == 0 ? 0.0 : Math.Round(clamped / 100.0, 2);
         }
 
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool IsParkedOnCurrentDisplay { get; set; }
+
         public WidgetCardData EnsureWidgetData()
         {
             if (WidgetData == null) WidgetData = new WidgetCardData();
             WidgetData.Normalize();
             return WidgetData;
+        }
+
+        public bool HasMeaningfulUserWidgetData()
+        {
+            if (!IsWidgetCard || WidgetData == null) return false;
+            string kind = CardKinds.Normalize(CardKind);
+            if (kind == CardKinds.Todo)
+                return WidgetData.TodoItems != null && WidgetData.TodoItems.Count > 0;
+            if (kind == CardKinds.Note)
+                return !string.IsNullOrWhiteSpace(WidgetData.NoteText);
+            if (kind == CardKinds.Countdown)
+                return WidgetData.CountdownItems != null && WidgetData.CountdownItems.Count > 0;
+            if (kind == CardKinds.Calendar)
+                return WidgetData.CalendarNotes != null && WidgetData.CalendarNotes.Count > 0;
+            return false;
         }
 
         public FenceConfig()
@@ -889,6 +1068,9 @@ namespace DeskFences
         public int OuterRow { get; set; }
         public int OuterCols { get; set; }
         public int OuterRows { get; set; }
+        // True when a small screen physically cannot fit this card without overlapping others;
+        // preserved non-destructively in this display's profile and auto-restored on larger screens!
+        public bool Parked { get; set; }
         public Dictionary<string, CellOffset> MemberSlots { get; set; }
 
         public FenceProfileLayout()
@@ -941,7 +1123,21 @@ namespace DeskFences
             return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "fences_config.json");
         }
 
+        public static string GetBackupPath(string path = null)
+        {
+            string basePath = string.IsNullOrEmpty(path) ? GetConfigPath() : path;
+            return Path.ChangeExtension(basePath, "bak.json");
+        }
+
         public static AppConfig Load() { return Load(GetConfigPath()); }
+
+        internal static AppConfig TryLoadBackup(string path = null)
+        {
+            string bak = GetBackupPath(path);
+            if (!File.Exists(bak)) return null;
+            try { return Load(bak); }
+            catch { return null; }
+        }
 
         internal static AppConfig Load(string path)
         {
@@ -954,9 +1150,16 @@ namespace DeskFences
                 var cfg = ser.Deserialize<AppConfig>(json);
                 if (cfg == null) throw new InvalidDataException("配置文件为空。");
                 if (cfg.Fences == null) cfg.Fences = new List<FenceConfig>();
+                cfg.Fences.RemoveAll(f => f == null);
+                var seenFenceIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var claimedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var f in cfg.Fences)
                 {
+                    if (string.IsNullOrWhiteSpace(f.Id) || !seenFenceIds.Add(f.Id))
+                    {
+                        f.Id = Guid.NewGuid().ToString("N");
+                        seenFenceIds.Add(f.Id);
+                    }
                     f.CardKind = CardKinds.Normalize(f.CardKind);
                     Size defSz = CardKinds.GetDefaultGridSize(f.CardKind);
                     if (f.OuterCols < 3) f.OuterCols = defSz.Width;
@@ -1094,6 +1297,18 @@ namespace DeskFences
                     _loadedLegacyMembers = false;
                 }
                 else File.Move(temp, path);
+                // Keep a rolling last-known-good backup copy so unexpected power loss never loses layouts/notes
+                try
+                {
+                    string bakPath = GetBackupPath(path);
+                    string bakTmp = bakPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    File.Copy(path, bakTmp, true);
+                    if (File.Exists(bakPath))
+                        File.Replace(bakTmp, bakPath, null);
+                    else
+                        File.Move(bakTmp, bakPath);
+                }
+                catch { }
             }
             finally
             {
