@@ -359,8 +359,8 @@ namespace DeskFences
                 {
                     fc.OuterCol = saved.OuterCol;
                     fc.OuterRow = saved.OuterRow;
-                    fc.OuterCols = Math.Max(3, saved.OuterCols);
-                    fc.OuterRows = Math.Max(3, saved.OuterRows);
+                    fc.OuterCols = Math.Max(fc.MinOuterCols, saved.OuterCols);
+                    fc.OuterRows = Math.Max(fc.MinOuterRows, saved.OuterRows);
                     placed.Add(fc);
                 }
                 else
@@ -568,12 +568,15 @@ namespace DeskFences
                 hasRelative = true;
             }
 
-            // Keep original fence size whenever it fits comfortably on dstArea; only shrink/reshape if oversized
+            // Keep original fence size whenever it fits comfortably on dstArea; only shrink/reshape if oversized,
+            // while respecting each card kind's minimum protected grid size whenever the monitor can fit it.
             Rectangle dstFb = MonitorGrid.FenceOuterBounds(dstArea, targetAreas);
+            int minCols = Math.Min(Math.Max(3, dstFb.Width), fc.MinOuterCols);
+            int minRows = Math.Min(Math.Max(3, dstFb.Height), fc.MinOuterRows);
             int dstCols = Math.Min(srcCols, dstFb.Width);
             int dstRows = Math.Min(srcRows, dstFb.Height);
-            dstCols = Math.Max(3, Math.Min(dstFb.Width, dstCols));
-            dstRows = Math.Max(3, Math.Min(dstFb.Height, dstRows));
+            dstCols = Math.Max(minCols, Math.Min(dstFb.Width, dstCols));
+            dstRows = Math.Max(minRows, Math.Min(dstFb.Height, dstRows));
 
             if ((long)(dstCols - 2) * (dstRows - 2) < memberCount &&
                 (long)(dstFb.Width - 2) * (dstFb.Height - 2) >= memberCount)
@@ -612,11 +615,11 @@ namespace DeskFences
             // Try preferred target monitor first so proportional screen placement stays intuitive,
             // then fall back to all target monitors if preferred monitor is crowded.
             Rectangle fitted = FindFittingOnAreas(alreadyPlaced, new[] { dstArea }, targetAreas, new Point(desiredCol, desiredRow),
-                new Size(dstCols, dstRows), metrics, dpi, memberCount);
+                new Size(dstCols, dstRows), metrics, dpi, memberCount, minCols, minRows);
             if (fitted.IsEmpty && targetAreas.Length > 1)
             {
                 fitted = FindFittingOnAreas(alreadyPlaced, targetAreas, targetAreas, new Point(desiredCol, desiredRow),
-                    new Size(dstCols, dstRows), metrics, dpi, memberCount);
+                    new Size(dstCols, dstRows), metrics, dpi, memberCount, minCols, minRows);
             }
             if (fitted.IsEmpty)
             {
@@ -636,8 +639,12 @@ namespace DeskFences
             Size size,
             DesktopGridMetrics metrics,
             float dpi,
-            int memberCount)
+            int memberCount,
+            int minCols = 3,
+            int minRows = 3)
         {
+            int effMinW = Math.Max(3, minCols);
+            int effMinH = Math.Max(3, minRows);
             if (size.Width < 3 || size.Height < 3) return Rectangle.Empty;
             bool found;
             Point origin = FenceManager.FindNearestNonOverlappingOrigin(
@@ -645,17 +652,19 @@ namespace DeskFences
                 desired.X, desired.Y, areas, metrics, dpi, out found, seamAreas);
             if (found) return new Rectangle(origin, size);
 
-            // Search for a non-overlapping resized rectangle that preserves capacity first (or max capacity possible)
+            // Search for a non-overlapping resized rectangle that preserves capacity & widget min size first
             Rectangle best = Rectangle.Empty;
             int bestCap = -1;
             int maxW = Math.Min(size.Width, areas.Max(a => MonitorGrid.FenceOuterBounds(a, seamAreas).Width));
             int maxH = Math.Min(Math.Max(size.Height, 2 + (int)Math.Ceiling(memberCount / 1.0)), areas.Max(a => MonitorGrid.FenceOuterBounds(a, seamAreas).Height));
+            int lowerW = Math.Min(maxW, effMinW);
+            int lowerH = Math.Min(maxH, effMinH);
 
-            for (int w = maxW; w >= 3; w--)
+            for (int w = maxW; w >= lowerW; w--)
             {
-                int minNeededH = Math.Max(3, 2 + (int)Math.Ceiling((double)Math.Max(memberCount, bestCap + 1) / Math.Max(1, w - 2)));
+                int minNeededH = Math.Max(lowerH, 2 + (int)Math.Ceiling((double)Math.Max(memberCount, bestCap + 1) / Math.Max(1, w - 2)));
                 int hi = Math.Min(maxH, Math.Max(size.Height, minNeededH));
-                for (int h = hi; h >= 3; h--)
+                for (int h = hi; h >= lowerH; h--)
                 {
                     int cap = (w - 2) * (h - 2);
                     if (cap <= bestCap) break;

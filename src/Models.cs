@@ -150,16 +150,17 @@ namespace DeskFences
             public string DefaultTitle;
             public string FluentGlyph;
             public Size DefaultGridSize;
+            public Size MinGridSize;
         }
 
         public static readonly CardKindInfo[] WidgetCatalog = new[]
         {
-            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4) },
-            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5) },
-            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4) },
-            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4) },
-            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4) },
-            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4) },
+            new CardKindInfo { Kind = Calendar,  MenuLabel = "日历日程卡片",   DefaultTitle = "日历",   FluentGlyph = "\uE787", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(4, 4) },
+            new CardKindInfo { Kind = Todo,      MenuLabel = "待办清单卡片",   DefaultTitle = "待办",   FluentGlyph = "\uE73A", DefaultGridSize = new Size(5, 5), MinGridSize = new Size(4, 3) },
+            new CardKindInfo { Kind = Note,      MenuLabel = "桌面便签卡片",   DefaultTitle = "便签",   FluentGlyph = "\uE70B", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
+            new CardKindInfo { Kind = Clock,     MenuLabel = "时钟 / 番茄钟",  DefaultTitle = "时钟",   FluentGlyph = "\uE823", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
+            new CardKindInfo { Kind = Countdown, MenuLabel = "倒数日卡片",     DefaultTitle = "倒数日", FluentGlyph = "\uE916", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
+            new CardKindInfo { Kind = SysMon,    MenuLabel = "系统状态监控",   DefaultTitle = "系统",   FluentGlyph = "\uE9D9", DefaultGridSize = new Size(5, 4), MinGridSize = new Size(3, 3) },
         };
 
         public static string Normalize(string kind)
@@ -199,6 +200,14 @@ namespace DeskFences
         {
             var info = FindWidgetInfo(kind);
             return info != null ? info.DefaultGridSize : new Size(5, 4);
+        }
+
+        public static Size GetMinGridSize(string kind)
+        {
+            var info = FindWidgetInfo(kind);
+            return info != null && info.MinGridSize.Width >= 3 && info.MinGridSize.Height >= 3
+                ? info.MinGridSize
+                : new Size(3, 3);
         }
     }
 
@@ -343,6 +352,18 @@ namespace DeskFences
         public bool IsWidgetCard
         {
             get { return !string.IsNullOrEmpty(CardKind) && !string.Equals(CardKind, CardKinds.Icons, StringComparison.OrdinalIgnoreCase); }
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public int MinOuterCols
+        {
+            get { return CardKinds.GetMinGridSize(CardKind).Width; }
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public int MinOuterRows
+        {
+            get { return CardKinds.GetMinGridSize(CardKind).Height; }
         }
 
         public WidgetCardData EnsureWidgetData()
@@ -548,8 +569,11 @@ namespace DeskFences
                 foreach (var f in cfg.Fences)
                 {
                     f.CardKind = CardKinds.Normalize(f.CardKind);
-                    if (f.OuterCols < 3) f.OuterCols = 5;
-                    if (f.OuterRows < 3) f.OuterRows = 4;
+                    Size defSz = CardKinds.GetDefaultGridSize(f.CardKind);
+                    if (f.OuterCols < 3) f.OuterCols = defSz.Width;
+                    else if (f.OuterCols < f.MinOuterCols) f.OuterCols = f.MinOuterCols;
+                    if (f.OuterRows < 3) f.OuterRows = defSz.Height;
+                    else if (f.OuterRows < f.MinOuterRows) f.OuterRows = f.MinOuterRows;
                     if (f.MemberIconNames == null) f.MemberIconNames = new List<string>();
                     if (f.MemberIconIds == null) f.MemberIconIds = new List<string>();
                     f.MemberParsingNames = f.MemberParsingNames == null

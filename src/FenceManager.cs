@@ -4100,18 +4100,21 @@ namespace DeskFences
             Point desiredOrigin,
             Size preferredSize,
             DesktopGridMetrics metrics,
-            float dpi)
+            float dpi,
+            Size? minSize = null)
         {
             if (areas == null || areas.Length == 0) return Rectangle.Empty;
             var others = existingFences != null ? existingFences.ToList() : new List<FenceConfig>();
-            int maxW = Math.Max(3, preferredSize.Width);
-            int maxH = Math.Max(3, preferredSize.Height);
+            int minW = Math.Max(3, minSize.HasValue ? minSize.Value.Width : 3);
+            int minH = Math.Max(3, minSize.HasValue ? minSize.Value.Height : 3);
+            int maxW = Math.Max(minW, preferredSize.Width);
+            int maxH = Math.Max(minH, preferredSize.Height);
 
-            // Order candidate sizes from largest usable inner capacity down to minimum 3x3
+            // Order candidate sizes from largest usable inner capacity down to minimum minW x minH
             var candidateSizes = new List<Size>();
-            for (int w = maxW; w >= 3; w--)
+            for (int w = maxW; w >= minW; w--)
             {
-                for (int h = maxH; h >= 3; h--)
+                for (int h = maxH; h >= minH; h--)
                     candidateSizes.Add(new Size(w, h));
             }
             double prefAspect = (double)maxW / maxH;
@@ -4124,12 +4127,12 @@ namespace DeskFences
             // Search preferred monitor first, then other connected monitors
             var orderedAreas = new List<Rectangle>();
             Rectangle prefFb = MonitorGrid.FenceOuterBounds(preferredArea, areas);
-            if (prefFb.Width >= 3 && prefFb.Height >= 3)
+            if (prefFb.Width >= minW && prefFb.Height >= minH)
                 orderedAreas.Add(preferredArea);
             foreach (var a in areas)
             {
                 Rectangle aFb = MonitorGrid.FenceOuterBounds(a, areas);
-                if (aFb.Width >= 3 && aFb.Height >= 3 && !orderedAreas.Contains(a))
+                if (aFb.Width >= minW && aFb.Height >= minH && !orderedAreas.Contains(a))
                     orderedAreas.Add(a);
             }
 
@@ -4394,8 +4397,11 @@ namespace DeskFences
                 return CreateNewFence(m, areas, preferred, icons, explicitCol, explicitRow, explicitCols, explicitRows, showUi);
 
             Size defSize = CardKinds.GetDefaultGridSize(normKind);
+            Size minSize = CardKinds.GetMinGridSize(normKind);
             int idx = Config.Fences.Count;
-            var size = new Size(Math.Max(3, explicitCols ?? defSize.Width), Math.Max(3, explicitRows ?? defSize.Height));
+            var size = new Size(
+                Math.Max(minSize.Width, explicitCols ?? defSize.Width),
+                Math.Max(minSize.Height, explicitRows ?? defSize.Height));
             var desired = new Point(
                 explicitCol ?? (preferred.Left + (idx * 2 + 1) % Math.Max(1, preferred.Width - size.Width + 1)),
                 explicitRow ?? (preferred.Top + (idx * 2) % Math.Max(1, preferred.Height - size.Height + 1)));
@@ -4403,7 +4409,7 @@ namespace DeskFences
             var occupiedIconCells = BuildOccupiedIconCells(icons, m);
 
             Rectangle fitted = FindIconFreeFencePlacement(
-                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi);
+                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi, minSize);
 
             if (fitted.IsEmpty)
             {
@@ -4412,7 +4418,8 @@ namespace DeskFences
                     _trayIcon.ShowBalloonTip(
                         4500,
                         "桌面暂无不影响图标的空闲空间",
-                        "当前桌面没有足够大的空白区域可放置新卡片（最小 3×3 格）。请先腾出少量空白后再添加。",
+                        string.Format("当前桌面没有足够大的空白区域可放置「{0}」（最小 {1}×{2} 格）。请先腾出少量空白后再添加。",
+                            CardKinds.GetDefaultTitle(normKind), minSize.Width, minSize.Height),
                         ToolTipIcon.Info);
                 }
                 return null;

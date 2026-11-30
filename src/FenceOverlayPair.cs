@@ -2504,14 +2504,16 @@ namespace DeskFences
                 bool moveLeft = _resizeEdge == ResizeEdge.Left || _resizeEdge == ResizeEdge.TopLeft || _resizeEdge == ResizeEdge.BottomLeft;
                 bool moveTop = _resizeEdge == ResizeEdge.Top || _resizeEdge == ResizeEdge.TopLeft || _resizeEdge == ResizeEdge.TopRight;
 
+                int minCols = Config.MinOuterCols;
+                int minRows = Config.MinOuterRows;
                 var start = new Rectangle(_resizeStartCol, _resizeStartRow, _resizeStartCols, _resizeStartRows);
-                Rectangle candidate = MonitorGrid.Resize(start, _resizeWorkArea, dCol, dRow, moveLeft, moveTop, moveRight, moveBottom, _resizeWorkAreas);
+                Rectangle candidate = MonitorGrid.Resize(start, _resizeWorkArea, dCol, dRow, moveLeft, moveTop, moveRight, moveBottom, _resizeWorkAreas, minCols, minRows);
                 int candCol = candidate.X;
                 int candRow = candidate.Y;
                 int candCols = candidate.Width;
                 int candRows = candidate.Height;
 
-                // Prevent resizing into any other zone and protect member capacity.
+                // Prevent resizing into any other zone, protect member capacity, and enforce widget min size.
                 // Test the combined diagonal candidate FIRST so reshaping wide-short <-> narrow-tall succeeds smoothly.
                 int memberCount = _resizeTracks != null ? _resizeTracks.Count : 0;
                 int newCol = Config.OuterCol;
@@ -2519,7 +2521,8 @@ namespace DeskFences
                 int newRow = Config.OuterRow;
                 int newRows = Config.OuterRows;
 
-                bool jointValid = (candCols - 2) * (candRows - 2) >= memberCount &&
+                bool jointValid = candCols >= minCols && candRows >= minRows &&
+                    (candCols - 2) * (candRows - 2) >= memberCount &&
                     !_manager.WouldOverlapAnyOtherFence(Config.Id, candCol, candRow, candCols, candRows, _resizeMetrics, DpiScale);
                 if (jointValid)
                 {
@@ -2538,7 +2541,7 @@ namespace DeskFences
                         while (true)
                         {
                             int tryCol = moveLeft ? (rightEdge - tryCols) : candCol;
-                            bool fitsMembers = (tryCols - 2) * (newRows - 2) >= memberCount;
+                            bool fitsMembers = tryCols >= minCols && (tryCols - 2) * (newRows - 2) >= memberCount;
                             if (fitsMembers && !_manager.WouldOverlapAnyOtherFence(Config.Id, tryCol, newRow, tryCols, newRows, _resizeMetrics, DpiScale))
                             {
                                 newCol = tryCol;
@@ -2558,7 +2561,7 @@ namespace DeskFences
                         while (true)
                         {
                             int tryRow = moveTop ? (bottomEdge - tryRows) : candRow;
-                            bool fitsMembers = (newCols - 2) * (tryRows - 2) >= memberCount;
+                            bool fitsMembers = tryRows >= minRows && (newCols - 2) * (tryRows - 2) >= memberCount;
                             if (fitsMembers && !_manager.WouldOverlapAnyOtherFence(Config.Id, newCol, tryRow, newCols, tryRows, _resizeMetrics, DpiScale))
                             {
                                 newRow = tryRow;

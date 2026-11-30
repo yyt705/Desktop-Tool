@@ -349,11 +349,159 @@ namespace DeskFences
             }
         }
 
+        private static void CheckMinSizeProtectionAndCompactLayouts(string dir)
+        {
+            // 1. Per-widget minimum protected sizes
+            Check(CardKinds.GetMinGridSize(CardKinds.Calendar) == new Size(4, 4), "Calendar must require minimum 4x4 outer cells.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Todo) == new Size(4, 3), "Todo must require minimum 4x3 outer cells.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Note) == new Size(3, 3), "Note must support compact 3x3.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Clock) == new Size(3, 3), "Clock must support compact 3x3.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Countdown) == new Size(3, 3), "Countdown must support compact 3x3.");
+            Check(CardKinds.GetMinGridSize(CardKinds.SysMon) == new Size(3, 3), "SysMon must support compact 3x3.");
+            Check(CardKinds.GetMinGridSize(CardKinds.Icons) == new Size(3, 3), "Icons fence must remain 3x3.");
+
+            // 2. MonitorGrid.Resize enforces minimum size on ALL edges & diagonals
+            var area = new Rectangle(0, 0, 18, 9);
+            var calStart = new Rectangle(2, 1, 5, 5);
+            var calMin = CardKinds.GetMinGridSize(CardKinds.Calendar);
+            var calShrunkBR = MonitorGrid.Resize(calStart, area, -4, -4, false, false, true, true, new[] { area }, calMin.Width, calMin.Height);
+            Check(calShrunkBR.Width == 4 && calShrunkBR.Height == 4,
+                "Calendar resize from bottom-right must clamp at 4x4! Got " + calShrunkBR);
+            var calShrunkTL = MonitorGrid.Resize(calStart, area, 4, 4, true, true, false, false, new[] { area }, calMin.Width, calMin.Height);
+            Check(calShrunkTL.Width == 4 && calShrunkTL.Height == 4 && calShrunkTL.Right == calStart.Right && calShrunkTL.Bottom == calStart.Bottom,
+                "Calendar resize from top-left must clamp at 4x4 preserving opposite edges! Got " + calShrunkTL);
+
+            var todoMin = CardKinds.GetMinGridSize(CardKinds.Todo);
+            var todoShrunk = MonitorGrid.Resize(calStart, area, -4, -4, false, false, true, true, new[] { area }, todoMin.Width, todoMin.Height);
+            Check(todoShrunk.Width == 4 && todoShrunk.Height == 3,
+                "Todo resize must clamp width at 4 while allowing height down to 3! Got " + todoShrunk);
+
+            var clockMin = CardKinds.GetMinGridSize(CardKinds.Clock);
+            var clockShrunk = MonitorGrid.Resize(calStart, area, -4, -4, false, false, true, true, new[] { area }, clockMin.Width, clockMin.Height);
+            Check(clockShrunk.Width == 3 && clockShrunk.Height == 3,
+                "Clock resize must allow shrinking all the way to compact 3x3! Got " + clockShrunk);
+
+            // 3. AppConfig.Load enforces minimum protection on undersized persisted widget configs
+            string cfgPath = Path.Combine(dir, "widget_minsize_guard.json");
+            var undersizedCfg = new AppConfig();
+            undersizedCfg.Fences.Add(new FenceConfig { Id = "c1", CardKind = CardKinds.Calendar, OuterCols = 3, OuterRows = 3 });
+            undersizedCfg.Fences.Add(new FenceConfig { Id = "t1", CardKind = CardKinds.Todo, OuterCols = 3, OuterRows = 3 });
+            undersizedCfg.Fences.Add(new FenceConfig { Id = "k1", CardKind = CardKinds.Clock, OuterCols = 3, OuterRows = 3 });
+            undersizedCfg.Save(cfgPath);
+            var loadedGuard = AppConfig.Load(cfgPath);
+            Check(loadedGuard.Fences[0].OuterCols == 4 && loadedGuard.Fences[0].OuterRows == 4,
+                "AppConfig.Load must clamp undersized Calendar (3x3) up to minimum 4x4.");
+            Check(loadedGuard.Fences[1].OuterCols == 4 && loadedGuard.Fences[1].OuterRows == 3,
+                "AppConfig.Load must clamp undersized Todo (3x3) up to minimum 4x3.");
+            Check(loadedGuard.Fences[2].OuterCols == 3 && loadedGuard.Fences[2].OuterRows == 3,
+                "AppConfig.Load must keep valid compact Clock (3x3).");
+
+            // 4. FindIconFreeFencePlacement respects widget minimum size (never squashes Calendar into a 3x3 hole)
+            var tinyGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 90, CellHeight = 100 };
+            var smallMonitor = new Rectangle(0, 0, 10, 6);
+            var occupied = new HashSet<long>();
+            // Leave ONLY an interior 3x3 outer hole free at col=2..4, row=1..3 (surrounded by icons on all 4 sides):
+            // 3x3 compact cards fit cleanly at (2,1,3,3), whereas Todo (min 4x3) and Calendar (min 4x4) must NOT fit!
+            for (int r = 0; r < 6; r++)
+                for (int c = 0; c < 10; c++)
+                    if (!(c >= 2 && c <= 4 && r >= 1 && r <= 3))
+                        occupied.Add((((long)c) << 32) | (uint)r);
+            var fitClock = FenceManager.FindIconFreeFencePlacement(
+                new FenceConfig[0], occupied, new[] { smallMonitor }, smallMonitor, new Point(2, 1),
+                CardKinds.GetDefaultGridSize(CardKinds.Clock), tinyGrid, 1f, CardKinds.GetMinGridSize(CardKinds.Clock));
+            Check(!fitClock.IsEmpty && fitClock.Width == 3 && fitClock.Height == 3,
+                "Compact 3x3 widget (Clock) must fit cleanly into a 3x3 icon-free slot. Got " + fitClock);
+            var fitTodo = FenceManager.FindIconFreeFencePlacement(
+                new FenceConfig[0], occupied, new[] { smallMonitor }, smallMonitor, new Point(2, 1),
+                CardKinds.GetDefaultGridSize(CardKinds.Todo), tinyGrid, 1f, CardKinds.GetMinGridSize(CardKinds.Todo));
+            Check(fitTodo.IsEmpty,
+                "Todo (min 4x3) must NOT be squashed into a 3x3 hole! Got " + fitTodo);
+            var fitCal = FenceManager.FindIconFreeFencePlacement(
+                new FenceConfig[0], occupied, new[] { smallMonitor }, smallMonitor, new Point(2, 1),
+                CardKinds.GetDefaultGridSize(CardKinds.Calendar), tinyGrid, 1f, CardKinds.GetMinGridSize(CardKinds.Calendar));
+            Check(fitCal.IsEmpty,
+                "Calendar (min 4x4) must NOT be squashed into a 3x3 hole! Got " + fitCal);
+
+            // 5. DisplayProfileManager preserves minimum widget size when adapting onto crowded smaller screen
+            var switchCfg = new AppConfig();
+            switchCfg.Fences.Add(new FenceConfig { Id = "w-cal", CardKind = CardKinds.Calendar, OuterCol = 1, OuterRow = 0, OuterCols = 5, OuterRows = 4 });
+            switchCfg.Fences.Add(new FenceConfig { Id = "w-todo", CardKind = CardKinds.Todo, OuterCol = 7, OuterRow = 0, OuterCols = 5, OuterRows = 4 });
+            switchCfg.Fences.Add(new FenceConfig { Id = "w-fill", CardKind = CardKinds.Icons, OuterCol = 13, OuterRow = 0, OuterCols = 4, OuterRows = 4 });
+            var bigArea = new[] { new Rectangle(0, 0, 20, 8) };
+            var tightArea = new[] { new Rectangle(0, 0, 9, 5) };
+            DisplayProfileManager.CaptureCurrentProfile(switchCfg, bigArea, new List<DesktopIconInfo>(), tinyGrid, true);
+            bool createdTight;
+            DisplayProfileManager.SwitchOrAdaptProfile(switchCfg, tightArea, tinyGrid, 1f, out createdTight);
+            Check(switchCfg.Fences[0].OuterCols >= 4 && switchCfg.Fences[0].OuterRows >= 4,
+                "Display profile adaptation must keep Calendar >= 4x4! Got " + switchCfg.Fences[0].OuterCols + "x" + switchCfg.Fences[0].OuterRows);
+            Check(switchCfg.Fences[1].OuterCols >= 4 && switchCfg.Fences[1].OuterRows >= 3,
+                "Display profile adaptation must keep Todo >= 4x3! Got " + switchCfg.Fences[1].OuterCols + "x" + switchCfg.Fences[1].OuterRows);
+
+            // 6. Responsive compact rendering & hit-region bounds checks across small card sizes
+            var theme = FenceTheme.Resolve("liquid_clear");
+            Action<string, Size, Action<WidgetCardData>> assertCleanRender = (kind, bodySz, setup) =>
+            {
+                var fc = new FenceConfig { CardKind = kind, Title = CardKinds.GetDefaultTitle(kind), WidgetData = WidgetCardData.CreateStarterData(kind) };
+                if (setup != null) setup(fc.WidgetData);
+                var st = new WidgetRuntimeState();
+                Rectangle bodyR = new Rectangle(0, 0, bodySz.Width, bodySz.Height);
+                using (var bmp = new Bitmap(bodySz.Width, bodySz.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.Clear(Color.Transparent);
+                    DesktopWidgetRenderer.DrawWidgetBody(g, fc, bodyR, theme, 1f, st);
+                    bool anyPixel = false;
+                    for (int y = 0; y < bmp.Height && !anyPixel; y += 3)
+                        for (int x = 0; x < bmp.Width; x += 3)
+                            if (bmp.GetPixel(x, y).A > 0) { anyPixel = true; break; }
+                    Check(anyPixel, "Compact render produced empty canvas for " + kind + " at " + bodySz);
+                }
+                foreach (var hit in st.HitRegions)
+                {
+                    Check(hit.Bounds.Width > 0 && hit.Bounds.Height > 0 &&
+                          hit.Bounds.Left >= bodyR.Left - 6 && hit.Bounds.Right <= bodyR.Right + 6 &&
+                          hit.Bounds.Top >= bodyR.Top - 6 && hit.Bounds.Bottom <= bodyR.Bottom + 6,
+                        "Hit region escaped card bounds for " + kind + " at " + bodySz + ": " + hit.Action + " " + hit.Bounds);
+                }
+            };
+
+            // 3x3 ultra-compact (80x104), 4x3 wide-short (176x104), 3x4 narrow-tall (80x204)
+            Size[] compact3x3Sizes = new[] { new Size(80, 104), new Size(176, 104), new Size(80, 204) };
+            foreach (var sz in compact3x3Sizes)
+            {
+                assertCleanRender(CardKinds.Clock, sz, d => d.ClockMode = "clock");
+                assertCleanRender(CardKinds.Clock, sz, d => d.ClockMode = "pomodoro");
+                assertCleanRender(CardKinds.Countdown, sz, null);
+                assertCleanRender(CardKinds.Note, sz, null);
+                assertCleanRender(CardKinds.SysMon, sz, null);
+            }
+            // Todo at minimum 4x3 (160x104)
+            assertCleanRender(CardKinds.Todo, new Size(160, 104), null);
+            // Calendar at minimum 4x4 (156x198): verify all 42 days & non-overlapping nav buttons
+            {
+                var calCfg = new FenceConfig { CardKind = CardKinds.Calendar, Title = "日历", WidgetData = new WidgetCardData() };
+                var calSt = new WidgetRuntimeState();
+                Rectangle calBody = new Rectangle(0, 0, 156, 198);
+                using (var bmp = new Bitmap(calBody.Width, calBody.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, calBody, theme, 1f, calSt);
+                }
+                Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42, "Compact 4x4 calendar must render all 42 day cells.");
+                var prevH = calSt.HitRegions.Single(h => h.Action == "cal_prev").Bounds;
+                var todayH = calSt.HitRegions.Single(h => h.Action == "cal_today").Bounds;
+                var nextH = calSt.HitRegions.Single(h => h.Action == "cal_next").Bounds;
+                Check(prevH.Right <= todayH.Left && todayH.Right <= nextH.Left && nextH.Right <= calBody.Right,
+                    "Compact 4x4 calendar nav buttons must never overlap or clip!");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
             CheckInlineTextPopupGeometryAndStyle();
+            CheckMinSizeProtectionAndCompactLayouts(dir);
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
         }
     }

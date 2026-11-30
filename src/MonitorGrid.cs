@@ -70,13 +70,18 @@ namespace DeskFences
         }
 
         internal static Rectangle Resize(Rectangle start, Rectangle area, int dx, int dy,
-            bool moveLeft, bool moveTop, bool moveRight, bool moveBottom, Rectangle[] allAreas = null)
+            bool moveLeft, bool moveTop, bool moveRight, bool moveBottom, Rectangle[] allAreas = null,
+            int minCols = 3, int minRows = 3)
         {
             Rectangle fb = FenceOuterBounds(area, allAreas);
-            int left = moveLeft ? Math.Max(fb.Left, Math.Min(start.Right - 3, start.Left + dx)) : start.Left;
-            int top = moveTop ? Math.Max(fb.Top, Math.Min(start.Bottom - 3, start.Top + dy)) : start.Top;
-            int right = moveRight ? Math.Min(fb.Right, Math.Max(start.Left + 3, start.Right + dx)) : start.Right;
-            int bottom = moveBottom ? Math.Min(fb.Bottom, Math.Max(start.Top + 3, start.Bottom + dy)) : start.Bottom;
+            int targetMinW = Math.Min(Math.Max(3, fb.Width), Math.Max(3, minCols));
+            int targetMinH = Math.Min(Math.Max(3, fb.Height), Math.Max(3, minRows));
+            int minW = start.Width >= targetMinW ? targetMinW : Math.Max(3, start.Width);
+            int minH = start.Height >= targetMinH ? targetMinH : Math.Max(3, start.Height);
+            int left = moveLeft ? Math.Max(fb.Left, Math.Min(start.Right - minW, start.Left + dx)) : start.Left;
+            int top = moveTop ? Math.Max(fb.Top, Math.Min(start.Bottom - minH, start.Top + dy)) : start.Top;
+            int right = moveRight ? Math.Min(fb.Right, Math.Max(start.Left + minW, start.Right + dx)) : start.Right;
+            int bottom = moveBottom ? Math.Min(fb.Bottom, Math.Max(start.Top + minH, start.Bottom + dy)) : start.Bottom;
             return Rectangle.FromLTRB(left, top, right, bottom);
         }
 
