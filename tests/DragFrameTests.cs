@@ -1361,11 +1361,17 @@ namespace DeskFences
                     "Cross-seam manual drag onto flush neighbor's visual body (bounced to shared border corner) must transfer membership to stationary!");
                 var postCross = f.Controller.GetAllIcons();
                 var transferred = postCross.Single(i => i.Identity == icons[1].Identity);
-                Check(transferred.GridCol(grid) == 9 && transferred.GridRow(grid) == 1,
-                    "Transferred icon must land in stationary's free inner cell (9,1). Got (" +
-                    transferred.GridCol(grid) + "," + transferred.GridRow(grid) + ")");
-                Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
-                    "Cross-seam adoption must leave stationary's existing members completely untouched!");
+                var shiftedStat = postCross.Single(i => i.Identity == icons[2].Identity);
+                var keptStat = postCross.Single(i => i.Identity == icons[3].Identity);
+                Check(transferred.GridCol(grid) == 8 && transferred.GridRow(grid) == 1 &&
+                      shiftedStat.GridCol(grid) == 9 && shiftedStat.GridRow(grid) == 1 &&
+                      keptStat.GridCol(grid) == 10 && keptStat.GridRow(grid) == 1,
+                    string.Format("Cross-seam drop onto stationary's (8,1) must insert transferred icon at (8,1) and push icons[2] cleanly to free slot (9,1)! Got X=({0},{1}) B=({2},{3}) C=({4},{5})",
+                        transferred.GridCol(grid), transferred.GridRow(grid),
+                        shiftedStat.GridCol(grid), shiftedStat.GridRow(grid),
+                        keptStat.GridCol(grid), keptStat.GridRow(grid)));
+                Check(f.View.Items[3].Position == statIcon3Start,
+                    "Non-displaced stationary member beyond the first free gap must remain completely untouched!");
 
                 // 5. Fence resize next to a loose icon: place loose outsider at (12, 1), resize stationary's right edge
                 //    outward by +1 col (OuterCols 5 -> 6, inner cols 8..11, right side col == 12) -> right edge adapts to COMPACT

@@ -394,16 +394,16 @@ namespace DeskFences
         public static void DrawWidgetGlassBody(Graphics g, FenceConfig cfg, FenceTheme theme, Rectangle bodyRect, int cornerRadius)
         {
             if (bodyRect.Width <= 4 || bodyRect.Height <= 4) return;
-            // Ensure minimum alpha >= 32 so layered hit-testing ALWAYS receives mouse clicks inside widget cards
-            double op = Math.Max(0.0, Math.Min(1.5, cfg.BackdropOpacity));
-            int baseAlpha = theme.IsLightMenu ? 158 : 168;
-            int targetAlpha = op <= 0.01
-                ? 36
-                : Math.Max(78, Math.Min(232, (int)Math.Round(baseAlpha * (0.45 + 0.55 * op))));
+            // Smooth 0%..100% glass opacity while keeping Alpha >= 12 so layered hit-testing
+            // ALWAYS receives mouse clicks inside widget cards even at 0% transparent glass.
+            int pct = cfg.EffectiveOpacityPercent;
+            int targetAlpha = pct <= 0
+                ? 12
+                : Math.Max(16, Math.Min(250, (int)Math.Round(16 + pct * 2.34)));
 
-            Color cTop = Color.FromArgb(Math.Min(245, targetAlpha + 18), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
+            Color cTop = Color.FromArgb(Math.Min(255, targetAlpha + 14), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
             Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
-            Color cBot = Color.FromArgb(Math.Min(245, targetAlpha + 10), theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
+            Color cBot = Color.FromArgb(Math.Min(255, targetAlpha + 8), theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
 
             using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
             using (LinearGradientBrush gb = new LinearGradientBrush(bodyRect, cTop, cBot, 90f))
@@ -2101,7 +2101,7 @@ namespace DeskFences
         public static void OpenTodoEditor(FenceChromeForm form, FenceManager manager, TodoItemData existing)
         {
             if (form.IsDisposed || !form.IsHandleCreated) return;
-            FenceTheme theme = FenceTheme.Resolve(form.Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(form.Config);
             float dpi = form.DpiScale;
             int padX = Math.Max(8, (int)Math.Round(10 * dpi));
             int popupW = Math.Max((int)Math.Round(160 * dpi), form.Width - padX * 2);
@@ -2164,7 +2164,7 @@ namespace DeskFences
         public static void OpenNoteEditor(FenceChromeForm form, FenceManager manager)
         {
             if (form.IsDisposed || !form.IsHandleCreated) return;
-            FenceTheme theme = FenceTheme.Resolve(form.Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(form.Config);
             float dpi = form.DpiScale;
             int padX = Math.Max(10, (int)Math.Round(12 * dpi));
             int padY = Math.Max(8, (int)Math.Round(9 * dpi));
@@ -2220,7 +2220,7 @@ namespace DeskFences
         public static void OpenCalendarNoteEditor(FenceChromeForm form, FenceManager manager, WidgetRuntimeState state, string dateKey)
         {
             if (form.IsDisposed || !form.IsHandleCreated || string.IsNullOrWhiteSpace(dateKey)) return;
-            FenceTheme theme = FenceTheme.Resolve(form.Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(form.Config);
             float dpi = form.DpiScale;
             var data = form.Config.EnsureWidgetData();
             string cur;
@@ -2279,7 +2279,7 @@ namespace DeskFences
         public static void OpenCountdownEditor(FenceChromeForm form, FenceManager manager, CountdownItemData existing)
         {
             if (form.IsDisposed || !form.IsHandleCreated) return;
-            FenceTheme theme = FenceTheme.Resolve(form.Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(form.Config);
             float dpi = form.DpiScale;
             bool light = theme.IsLightMenu;
             int w = Math.Max((int)Math.Round(220 * dpi), Math.Min((int)Math.Round(290 * dpi), form.Width - 12));

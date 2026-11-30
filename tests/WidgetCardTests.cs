@@ -516,12 +516,243 @@ namespace DeskFences
             }
         }
 
+        private static void CheckAccentOpacityWinDAndInsertion(string dir)
+        {
+            // 1. Default Alipay Blue (#1677FF) accent color & custom hex / persistence
+            var defTheme = FenceTheme.Resolve("liquid_clear");
+            Check(defTheme.AccentColor == Color.FromArgb(22, 119, 255),
+                "Default accent color must be Alipay Blue (#1677FF)! Got " + defTheme.AccentColor);
+            var coralTheme = FenceTheme.Resolve("liquid_clear", "#FF6B4A");
+            Check(coralTheme.AccentColor == Color.FromArgb(255, 107, 74),
+                "Custom hex accent color must override default Alipay Blue.");
+            var badFallback = FenceTheme.Resolve("liquid_obsidian", "not-a-color");
+            Check(badFallback.AccentColor == FenceTheme.DefaultAccentColor,
+                "Invalid accent hex must safely fall back to Alipay Blue.");
+
+            // 2. Smooth 0%-100% opacity model, legacy migration, and live OpacitySliderPopupForm
+            var legacyIcon = new FenceConfig { CardKind = CardKinds.Icons, BackdropOpacity = 1.0 };
+            Check(legacyIcon.EffectiveOpacityPercent == 30, "Legacy icon fence BackdropOpacity=1.0 must map to 30%.");
+            var legacyWidget = new FenceConfig { CardKind = CardKinds.Calendar, BackdropOpacity = 1.0 };
+            Check(legacyWidget.EffectiveOpacityPercent == 60, "Legacy widget BackdropOpacity=1.0 must map to 60%.");
+            legacyIcon.SetOpacityPercent(73);
+            Check(legacyIcon.EffectiveOpacityPercent == 73 && legacyIcon.GlassOpacityPercent == 73, "SetOpacityPercent must store exact 0-100%.");
+            legacyIcon.SetOpacityPercent(140);
+            Check(legacyIcon.EffectiveOpacityPercent == 100, "SetOpacityPercent must clamp upper bound at 100%.");
+            legacyIcon.SetOpacityPercent(-12);
+            Check(legacyIcon.EffectiveOpacityPercent == 0, "SetOpacityPercent must clamp lower bound at 0%.");
+
+            string prefPath = Path.Combine(dir, "accent_opacity_persist.json");
+            var prefCfg = new AppConfig();
+            var pf = new FenceConfig { Id = "p1", CardKind = CardKinds.Todo, AccentColorHex = "#7C5CFF" };
+            pf.SetOpacityPercent(42);
+            prefCfg.Fences.Add(pf);
+            prefCfg.Save(prefPath);
+            var prefLoaded = AppConfig.Load(prefPath);
+            Check(prefLoaded.Fences[0].AccentColorHex == "#7C5CFF" && prefLoaded.Fences[0].EffectiveOpacityPercent == 42,
+                "AccentColorHex and GlassOpacityPercent must persist cleanly across Save/Load.");
+
+            int lastSliderPct = -1;
+            using (var slider = new OpacitySliderPopupForm(new Rectangle(120, 120, 256, 134), 30, defTheme, 1f,
+                p => lastSliderPct = p, null, null))
+            {
+                slider.Show();
+                Application.DoEvents();
+                Check(slider.Height == 134 && slider.CurrentPercent == 30 && slider.NumericInput.Text == "30",
+                    "OpacitySliderPopupForm must open with exact bounds and synced numeric input.");
+                slider.NumericInput.Text = "78";
+                Application.DoEvents();
+                Check(slider.CurrentPercent == 78 && lastSliderPct == 78,
+                    "Typing numeric opacity into OpacitySliderPopupForm must update slider & callback live.");
+                slider.SetPercent(0, true);
+                Check(slider.CurrentPercent == 0 && slider.NumericInput.Text == "0" && lastSliderPct == 0,
+                    "Setting slider to 0% must sync numeric input and callback.");
+                slider.SetPercent(100, true);
+                Check(slider.CurrentPercent == 100 && slider.NumericInput.Text == "100" && lastSliderPct == 100,
+                    "Setting slider to 100% must sync numeric input and callback.");
+                slider.Close();
+            }
+
+            // 3. Win+D Z-order anchor invariant: normal desktop vs raised desktop (Show Desktop)
+            using (var mockDesktop = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 80, 80) })
+            using (var mockApp = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20, 20, 80, 80) })
+            using (var mockChrome = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(30, 30, 80, 80) })
+            {
+                mockDesktop.Show();
+                mockChrome.Show();
+                mockApp.Show();
+                Application.DoEvents();
+
+                // Normal order: mockApp > mockChrome > mockDesktop
+                NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                IntPtr normalAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
+                Check(normalAfter != NativeMethods.HWND_BOTTOM && normalAfter != IntPtr.Zero,
+                    "In normal desktop state, FenceChromeForm must anchor directly below the nearest window above DesktopOwner.");
+
+                // Simulate Win+D: Desktop raises above mockApp, leaving mockChrome buried behind mockDesktop!
+                NativeMethods.SetWindowPos(mockChrome.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                Check(FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
+                    "IsWindowMisplacedRelativeToDesktop must detect when Win+D raises DesktopOwner above FenceChromeForm!");
+
+                IntPtr winDAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
+                NativeMethods.SetWindowPos(mockChrome.Handle, winDAfter, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
+                    "Re-anchoring with ComputeChromeInsertAfterForOwner after Win+D must lift FenceChromeForm strictly above the raised desktop!");
+
+                // Simulate returning from Win+D back to normal app (mockApp above mockDesktop): chrome must drop cleanly below mockApp!
+                NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                IntPtr restoredAfter = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, h => h == mockChrome.Handle);
+                Check(restoredAfter != NativeMethods.HWND_TOP && restoredAfter != NativeMethods.HWND_BOTTOM,
+                    "After returning from Win+D to a normal app, FenceChromeForm must anchor below the lowest visible app rather than HWND_TOP.");
+                NativeMethods.SetWindowPos(mockChrome.Handle, restoredAfter, 0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, h => h == mockChrome.Handle),
+                    "After re-anchoring on return from Win+D, FenceChromeForm must sit strictly between normal apps and DesktopOwner!");
+            }
+
+            // 4. Phone-style in-fence icon insertion & reflow planner (external drop, backward full-fence reorder, forward gap-closing reorder, empty cell no-op)
+            var m = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 100, CellHeight = 100 };
+            var fence = new FenceConfig { Id = "f-ins", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 6, OuterRows = 3 }; // inner cols 1..4 (4 slots), row 1
+            Func<string, int, int, DesktopIconInfo> mkIcon = (id, col, row) => new DesktopIconInfo
+            {
+                Identity = id,
+                Name = id,
+                ClientPosition = new Point(col * 100, row * 100),
+                ScreenBounds = new Rectangle(col * 100, row * 100, 80, 90),
+                IconBounds = new Rectangle(col * 100 + 16, row * 100 + 4, 48, 48),
+                Selected = true
+            };
+
+            // 4a. External icon X dropped between A(1,1) and B(2,1) in [A, B, C, EMPTY] -> [A, X, B, C]
+            var listA = new List<DesktopIconInfo> { mkIcon("A", 1, 1), mkIcon("B", 2, 1), mkIcon("C", 3, 1), mkIcon("X", 8, 1) };
+            Point gapAB = new Point(195, 145); // right edge of col 1 approaching col 2
+            var planExt = FenceManager.TryComputeInFenceInsertion(fence, "X", gapAB, listA, m, new Point(8, 1));
+            Check(planExt != null &&
+                  planExt.MovedCells["X"] == new Point(2, 1) &&
+                  planExt.MovedCells["B"] == new Point(3, 1) &&
+                  planExt.MovedCells["C"] == new Point(4, 1) &&
+                  !planExt.MovedCells.ContainsKey("A"),
+                "External icon dropped between A and B must insert at B's slot and shift B->3, C->4 without moving A.");
+
+            // 4b. Intra-fence backward reorder in 100% FULL fence [A(1), B(2), C(3), D(4)]: drag C between A and B -> [A, C, B, D] (D untouched!)
+            var listFull = new List<DesktopIconInfo> { mkIcon("A", 1, 1), mkIcon("B", 2, 1), mkIcon("C", 3, 1), mkIcon("D", 4, 1) };
+            Point gapAB2 = new Point(205, 145); // left edge of col 2 right after col 1
+            var planFull = FenceManager.TryComputeInFenceInsertion(fence, "C", gapAB2, listFull, m, new Point(3, 1));
+            Check(planFull != null &&
+                  planFull.MovedCells["C"] == new Point(2, 1) &&
+                  planFull.MovedCells["B"] == new Point(3, 1) &&
+                  !planFull.MovedCells.ContainsKey("A") &&
+                  !planFull.MovedCells.ContainsKey("D"),
+                "Full-fence backward insertion of C between A and B must shift only B->3 and place C->2 leaving A & D untouched.");
+
+            // 4c. Intra-fence forward reorder [A(1), B(2), C(3), EMPTY(4)]: drag A between B and C -> closes col 1 gap cleanly into [B(1), A(2), C(3), EMPTY(4)]!
+            Point gapBC = new Point(295, 145); // right edge of col 2 approaching col 3
+            var planFwd = FenceManager.TryComputeInFenceInsertion(fence, "A", gapBC, listA, m, new Point(1, 1));
+            Check(planFwd != null &&
+                  planFwd.MovedCells["B"] == new Point(1, 1) &&
+                  planFwd.MovedCells["A"] == new Point(2, 1) &&
+                  !planFwd.MovedCells.ContainsKey("C"),
+                "Forward insertion of A between B and C must close A's old slot cleanly (B->1, A->2, C stays at 3).");
+
+            // 4d. Dropping onto genuinely empty cell (col 4) returns null (normal free-grid placement!)
+            var planEmpty = FenceManager.TryComputeInFenceInsertion(fence, "X", new Point(450, 145), listA, m, new Point(8, 1));
+            Check(planEmpty == null, "Dropping onto an empty cell must return null so normal free-grid drop leaves siblings untouched.");
+
+            // 4e. End-to-end ComCtl v6 PrivateDesktopView test: Explorer bounces dragged C back to its own cell (dx=0,dy=0),
+            //     EnforceAllRules detects the bounced insertion gesture and reflows [A, B, C, D] -> [A, C, B, D]!
+            string insDir = Path.Combine(dir, "ins_e2e");
+            Directory.CreateDirectory(insDir);
+            string[] names = new[] { "A.txt", "B.txt", "C.txt", "D.txt" };
+            var paths = names.Select(n => { string p = Path.Combine(insDir, n); File.WriteAllText(p, n); return p; }).ToArray();
+            PrivateDesktopView.OnPrivateDesktop(delegate
+            {
+                const int cell = 64;
+                using (var host = new Form { FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(0, 0, 1280, 520), AutoScaleMode = AutoScaleMode.None, ShowInTaskbar = false })
+                using (var panel = new Panel { Dock = DockStyle.Fill })
+                using (var view = new PrivateDesktopView(paths))
+                using (var controller = new DesktopIconController())
+                {
+                    host.Controls.Add(panel);
+                    panel.Controls.Add(view);
+                    host.Show();
+                    view.SetSnap(false);
+                    NativeMethods.SendMessage(view.Handle, 0x1000 + 53, IntPtr.Zero, new IntPtr(cell | (cell << 16)));
+                    view.SetWorkArea(new Rectangle(0, 0, 1280, 520));
+                    for (int i = 0; i < 4; i++) view.Items[i].Position = new Point((i + 1) * cell + 8, cell + 8);
+                    view.SetSnap(true);
+
+                    Check(controller.BindHandles(host.Handle, panel.Handle, view.Handle), "Bind private ListView for insertion test.");
+                    typeof(DesktopIconController).GetField("_shellView", Instance).SetValue(controller, new DesktopShellView(view));
+                    var icons = controller.GetAllIcons();
+                    var grid = controller.GetGridMetrics(icons);
+
+                    var cfg = new AppConfig();
+                    var f = new FenceConfig
+                    {
+                        Id = "e2e-ins", Title = "工具", OuterCol = 0, OuterRow = 0, OuterCols = 6, OuterRows = 3,
+                        MemberIconIds = icons.Select(x => x.Identity).ToList()
+                    };
+                    cfg.Fences.Add(f);
+
+                    var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                    typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+                    typeof(FenceManager).GetField("_controller", Instance).SetValue(mgr, controller);
+                    typeof(FenceManager).GetField("_attachedGeneration", Instance).SetValue(mgr, controller.HostGeneration);
+                    var known = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var ic in icons) known[ic.Identity] = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                    typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, known);
+                    typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(mgr, System.Diagnostics.Stopwatch.StartNew());
+                    typeof(FenceManager).GetField("_membership", Instance).SetValue(mgr, new DesktopMembership());
+                    typeof(FenceManager).GetField("_desktopMenu", Instance).SetValue(mgr, new DesktopMenuPlacement());
+                    typeof(FenceManager).GetField("_recentContextPlacements", Instance).SetValue(mgr,
+                        Activator.CreateInstance(typeof(FenceManager).GetField("_recentContextPlacements", Instance).FieldType, true));
+                    typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+                    typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, false);
+
+                    // Simulate user grabbing C (col 3) and dropping right between A (col 1) and B (col 2),
+                    // while Explorer bounces C back to col 3 (dx=0, dy=0) because col 1 & 2 are occupied!
+                    var gesture = new DesktopDragGesture();
+                    typeof(FenceManager).GetField("_desktopDrag", Instance).SetValue(mgr, gesture);
+                    var icC = icons[2];
+                    view.Items[2].Selected = true;
+                    Point pressC = new Point(icC.IconBounds.Left + 8, icC.IconBounds.Top + 8);
+                    Point dropBetweenAB = new Point(grid.OriginX + 2 * grid.CellWidth - 4, grid.OriginY + grid.CellHeight + grid.CellHeight / 2);
+                    gesture.Begin(pressC, icons);
+                    gesture.Release(dropBetweenAB, true, new Size(4, 4), 100);
+
+                    try
+                    {
+                        typeof(FenceManager).GetMethod("EnforceAllRules", Instance).Invoke(mgr, new object[] { true, false, false });
+                    }
+                    finally
+                    {
+                        typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+                        string cfgFile = AppConfig.GetConfigPath();
+                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile))
+                            File.Delete(cfgFile);
+                    }
+
+                    var after = controller.GetAllIcons();
+                    Check(after.Single(x => x.Identity == icons[0].Identity).GridCol(grid) == 1 &&
+                          after.Single(x => x.Identity == icons[2].Identity).GridCol(grid) == 2 &&
+                          after.Single(x => x.Identity == icons[1].Identity).GridCol(grid) == 3 &&
+                          after.Single(x => x.Identity == icons[3].Identity).GridCol(grid) == 4,
+                        "End-to-end ComCtl v6 bounced insertion must reflow [A,B,C,D] -> [A,C,B,D] cleanly!");
+                }
+            });
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
             CheckInlineTextPopupGeometryAndStyle();
             CheckMinSizeProtectionAndCompactLayouts(dir);
+            CheckAccentOpacityWinDAndInsertion(dir);
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
         }
     }

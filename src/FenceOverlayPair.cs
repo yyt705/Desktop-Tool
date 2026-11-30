@@ -121,8 +121,31 @@ namespace DeskFences
                     e.Graphics.FillPath(b, path);
             }
 
-            // Draw Windows 11 Segoe Fluent Icon glyph in the left margin when provided (and item is not checked)
+            // Draw color swatch dot OR Windows 11 Segoe Fluent Icon glyph in the left margin
             var mi = e.Item as ToolStripMenuItem;
+            if (e.Item.Tag is Color)
+            {
+                Color swatch = (Color)e.Item.Tag;
+                if (!swatch.IsEmpty)
+                {
+                    int iconBox = (int)(26 * _dpiScale);
+                    int dotSz = Math.Max(10, (int)Math.Round(12 * _dpiScale));
+                    int dx = (int)(6 * _dpiScale) + (iconBox - dotSz) / 2;
+                    int dy = (e.Item.Height - dotSz) / 2;
+                    Rectangle dotR = new Rectangle(dx, dy, dotSz, dotSz);
+                    using (Brush sb = new SolidBrush(swatch))
+                        e.Graphics.FillEllipse(sb, dotR);
+                    using (Pen ring = new Pen(_isLight ? Color.FromArgb(60, 0, 0, 0) : Color.FromArgb(95, 255, 255, 255), 1f))
+                        e.Graphics.DrawEllipse(ring, dotR);
+                    if (mi != null && mi.Checked)
+                    {
+                        Rectangle outer = Rectangle.Inflate(dotR, 2, 2);
+                        using (Pen sel = new Pen(swatch, Math.Max(1.4f, 1.5f * _dpiScale)))
+                            e.Graphics.DrawEllipse(sel, outer);
+                    }
+                }
+                return;
+            }
             string glyph = e.Item.Tag as string;
             if (!string.IsNullOrEmpty(glyph) && (mi == null || !mi.Checked))
             {
@@ -164,6 +187,7 @@ namespace DeskFences
 
         protected override void OnRenderItemCheck(ToolStripItemImageRenderEventArgs e)
         {
+            if (e.Item != null && e.Item.Tag is Color) return; // Swatch draws its own concentric active ring
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             Rectangle r = e.ImageRectangle;
             int cx = r.Left + r.Width / 2;
@@ -367,14 +391,14 @@ namespace DeskFences
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
         }
 
-        public void SyncVisuals(Rectangle screenBounds, Color bodyGlaze, Color topCaustic, Color bottomBounce, double tintScale, int cornerRadius)
+        public void SyncVisuals(Rectangle screenBounds, Color bodyGlaze, Color topCaustic, Color bottomBounce, int opacityPercent, int cornerRadius)
         {
             if (!IsHandleCreated)
             {
                 var ensure = Handle;
             }
 
-            if (tintScale <= 0.01)
+            if (opacityPercent <= 0)
             {
                 HideBackdrop();
                 return;
@@ -384,8 +408,8 @@ namespace DeskFences
             int h = Math.Max(4, screenBounds.Height);
             int cr = Math.Max(4, cornerRadius);
 
-            // Compute delicate frosted Liquid Glass opacity (~28% frosted for liquid_clear, scaled by preset)
-            int targetAlpha = Math.Max(22, Math.Min(185, (int)Math.Round((bodyGlaze.A + 20) * tintScale)));
+            // Smooth 0%..100% Liquid Glass body opacity (30% ~= classic 75 alpha frosted glaze, 100% ~= 250 rich glass)
+            int targetAlpha = Math.Max(4, Math.Min(250, (int)Math.Round(opacityPercent * 2.50)));
             byte alphaByte = (byte)targetAlpha;
 
             Color newTop = Color.FromArgb(255, topCaustic.R, topCaustic.G, topCaustic.B);
@@ -730,6 +754,7 @@ namespace DeskFences
 
         private Form _renamePopup;
         private bool _isHeaderRenaming;
+        private Rectangle _insertionBarRect = Rectangle.Empty;
         private Font _titleFont;
         private readonly WidgetRuntimeState _widgetState = new WidgetRuntimeState();
         internal WidgetRuntimeState WidgetState { get { return _widgetState; } }
@@ -784,6 +809,10 @@ namespace DeskFences
         internal bool HasActiveOldSlotMask
         {
             get { return _oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible; }
+        }
+        internal IntPtr OldSlotMaskHandle
+        {
+            get { return (_oldSlotMask != null && !_oldSlotMask.IsDisposed && _oldSlotMask.IsHandleCreated) ? _oldSlotMask.Handle : IntPtr.Zero; }
         }
         internal void GetDragStartGridOrigin(out int col, out int row)
         {
@@ -882,24 +911,54 @@ namespace DeskFences
             SendToDesktopBottom();
         }
 
+        private bool _applyingZOrderAnchor;
+
         public void SendToDesktopBottom()
         {
             if (IsHandleCreated)
             {
-                NativeMethods.SetWindowPos(
-                    Handle, NativeMethods.HWND_BOTTOM,
-                    0, 0, 0, 0,
-                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                IntPtr owner = _manager != null ? _manager.GetDesktopOwner() : IntPtr.Zero;
+                IntPtr after = _manager != null ? _manager.GetDesktopChromeInsertAfter(Handle) : NativeMethods.HWND_BOTTOM;
+                const uint flags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                                   NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+                _applyingZOrderAnchor = true;
+                try
+                {
+                    NativeMethods.SetWindowPos(Handle, after, 0, 0, 0, 0, flags);
+                    if (after != NativeMethods.HWND_TOP &&
+                        owner != IntPtr.Zero &&
+                        FenceManager.IsWindowBehindDesktop(Handle, owner))
+                    {
+                        NativeMethods.SetWindowPos(Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, flags);
+                    }
+                }
+                finally
+                {
+                    _applyingZOrderAnchor = false;
+                }
             }
             Backdrop.SendToDesktopBottom();
         }
 
         protected override void WndProc(ref Message m)
         {
-            if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
+            if (m.Msg == NativeMethods.WM_SYSCOMMAND)
+            {
+                // Never let Win+D / Win+M minimize a desktop fence overlay!
+                if ((m.WParam.ToInt64() & 0xFFF0) == NativeMethods.SC_MINIMIZE)
+                {
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
+            }
+            else if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
             {
                 var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
-                if (_oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible)
+                if (_applyingZOrderAnchor)
+                {
+                    wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
+                }
+                else if (_oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible)
                 {
                     // Preserve Z-order directly above OldSlotMaskForm during drag moves so the moving fence
                     // never slips behind the stationary old-slot wallpaper mask.
@@ -907,8 +966,11 @@ namespace DeskFences
                 }
                 else
                 {
-                    wp.hwndInsertAfter = NativeMethods.HWND_BOTTOM;
+                    // Anchor strictly above DesktopOwner (and below normal apps) instead of blind HWND_BOTTOM,
+                    // so Win+D (Show Desktop raising Progman/WorkerW) NEVER buries headers & titles behind the desktop!
+                    wp.hwndInsertAfter = _manager != null ? _manager.GetDesktopChromeInsertAfter(Handle) : NativeMethods.HWND_BOTTOM;
                     wp.flags &= ~NativeMethods.SWP_NOZORDER;
+                    wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
                 }
                 Marshal.StructureToPtr(wp, m.LParam, false);
             }
@@ -1140,6 +1202,22 @@ namespace DeskFences
             SyncBackdrop();
         }
 
+        internal void SetInsertionIndicator(Rectangle localBarRect)
+        {
+            if (_insertionBarRect == localBarRect) return;
+            _insertionBarRect = localBarRect;
+            if (_desktopVisible && !IsDisposed && IsHandleCreated)
+                RedrawLayeredSurface();
+        }
+
+        internal void ClearInsertionIndicator()
+        {
+            if (_insertionBarRect.IsEmpty) return;
+            _insertionBarRect = Rectangle.Empty;
+            if (_desktopVisible && !IsDisposed && IsHandleCreated)
+                RedrawLayeredSurface();
+        }
+
         private void OnAnimTimerTick(object sender, EventArgs e)
         {
             if (!_animTimer.Enabled) return;
@@ -1214,7 +1292,7 @@ namespace DeskFences
                     Bounds = new Rectangle(x, y, w, h);
                 }
 
-                if (!_oldSlotMaskActive && Config.BackdropOpacity > 0.01)
+                if (!_oldSlotMaskActive && Config.EffectiveOpacityPercent > 0)
                     SyncBackdrop();
             }
 
@@ -1402,12 +1480,13 @@ namespace DeskFences
         public void SyncBackdrop()
         {
             if (Backdrop == null || Backdrop.IsDisposed) return;
-            if (!_desktopVisible || Config.IsWidgetCard || Config.BackdropOpacity <= 0.01)
+            int opacityPct = Config.EffectiveOpacityPercent;
+            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0)
             {
                 Backdrop.HideBackdrop();
                 return;
             }
-            FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(Config);
             int inset = 2;
             int hh = HeaderHeight;
             Rectangle bodyRect = new Rectangle(
@@ -1415,7 +1494,7 @@ namespace DeskFences
                 Location.Y + hh,
                 Math.Max(4, Width - inset * 2),
                 Math.Max(4, Height - hh - inset));
-            Backdrop.SyncVisuals(bodyRect, theme.BodyGlaze, theme.TopCaustic, theme.BottomBounce, Config.BackdropOpacity, Math.Max(6, CornerRadius - inset));
+            Backdrop.SyncVisuals(bodyRect, theme.BodyGlaze, theme.TopCaustic, theme.BottomBounce, opacityPct, Math.Max(6, CornerRadius - inset));
         }
 
         internal void ClearDragPreWarm()
@@ -1746,9 +1825,18 @@ namespace DeskFences
                 // so Z-order is strictly: Normal Apps > FenceChromeForm > OldSlotMaskForm > SysListView32 > Wallpaper.
                 if (IsHandleCreated)
                 {
-                    NativeMethods.SetWindowPos(
-                        Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0,
-                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    IntPtr after = _manager != null ? _manager.GetDesktopChromeInsertAfter(Handle) : NativeMethods.HWND_BOTTOM;
+                    _applyingZOrderAnchor = true;
+                    try
+                    {
+                        NativeMethods.SetWindowPos(
+                            Handle, after, 0, 0, 0, 0,
+                            NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    }
+                    finally
+                    {
+                        _applyingZOrderAnchor = false;
+                    }
                 }
             }
 
@@ -1946,7 +2034,8 @@ namespace DeskFences
 
         internal void DrawLayeredSurface(Graphics g)
         {
-            FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            int opacityPct = Config.EffectiveOpacityPercent;
             int w = Width;
             int h = Height;
             int hh = HeaderHeight;
@@ -1957,23 +2046,37 @@ namespace DeskFences
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
 
-            // 1. Header bar: clearly legible frosted Liquid Glass (~65% opaque, unaffected by body 0% toggle)
+            // 1. Header bar: scales smoothly across 0%..100% (at 0%: ultra-sheer clickable glaze Alpha=18;
+            //    at 30%: classic Liquid Glass HeaderGlaze.A ~168; at 100%: rich opaque 250)
+            int hdrAlpha;
+            if (opacityPct <= 0)
+                hdrAlpha = 18;
+            else if (opacityPct <= 30)
+                hdrAlpha = (int)Math.Round(18.0 + (theme.HeaderGlaze.A - 18.0) * (opacityPct / 30.0));
+            else
+                hdrAlpha = (int)Math.Round(theme.HeaderGlaze.A + (250.0 - theme.HeaderGlaze.A) * ((opacityPct - 30.0) / 70.0));
+            hdrAlpha = Math.Max(14, Math.Min(250, hdrAlpha));
+
             using (GraphicsPath hdrPath = CreateTopRoundedPath(new Rectangle(1, 1, w - 2, hh - 1), Math.Max(6, cr - 1)))
             {
-                Color hdrGlaze = theme.HeaderGlaze;
+                Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
                 using (Brush hb = new SolidBrush(hdrGlaze))
                     g.FillPath(hb, hdrPath);
 
-                Color topCaustic = theme.TopCaustic;
-                using (LinearGradientBrush caustic = new LinearGradientBrush(
-                    new Rectangle(1, 1, w - 2, hh),
-                    topCaustic,
-                    Color.FromArgb(0, 255, 255, 255),
-                    90f))
+                if (opacityPct > 0)
                 {
-                    g.FillPath(caustic, hdrPath);
+                    int causticAlpha = Math.Max(4, (int)Math.Round(theme.TopCaustic.A * Math.Min(1.0, opacityPct / 30.0)));
+                    Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
+                    using (LinearGradientBrush caustic = new LinearGradientBrush(
+                        new Rectangle(1, 1, w - 2, hh),
+                        topCaustic,
+                        Color.FromArgb(0, 255, 255, 255),
+                        90f))
+                    {
+                        g.FillPath(caustic, hdrPath);
+                    }
+                    g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
                 }
-                g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
             }
 
             if (Config.IsWidgetCard)
@@ -1987,11 +2090,11 @@ namespace DeskFences
                 // When OldSlotMaskForm covers the stationary originals above SysListView32, FenceBackdropForm
                 // hides during drag and FenceChromeForm renders the exact 1x frosted glass body directly
                 // underneath the captured 32-bit ARGB icons (zero seam across overlap, zero double-glass!).
-                if (_oldSlotMaskActive && Config.BackdropOpacity > 0.01)
+                if (_oldSlotMaskActive && opacityPct > 0)
                 {
                     int inset = 2;
                     Rectangle glassRect = new Rectangle(inset, hh, Math.Max(4, w - inset * 2), Math.Max(4, h - hh - inset));
-                    int targetAlpha = Math.Max(22, Math.Min(185, (int)Math.Round((theme.BodyGlaze.A + 20) * Config.BackdropOpacity)));
+                    int targetAlpha = Math.Max(4, Math.Min(250, (int)Math.Round(opacityPct * 2.50)));
                     Color cTop = Color.FromArgb(targetAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
                     Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
                     Color cBot = Color.FromArgb(targetAlpha, theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
@@ -2041,6 +2144,28 @@ namespace DeskFences
                 using (Brush clearInterior = new SolidBrush(Color.Transparent))
                     g.FillRectangle(clearInterior, bt, hh, Math.Max(0, w - bt * 2), Math.Max(0, h - hh - bt));
                 g.CompositingMode = CompositingMode.SourceOver;
+
+                // Phone-style glowing vertical insertion indicator bar while dragging an icon between two icons
+                if (!_insertionBarRect.IsEmpty && _insertionBarRect.Width > 0 && _insertionBarRect.Height > 8)
+                {
+                    Rectangle barR = _insertionBarRect;
+                    Rectangle glowR = Rectangle.Inflate(barR, Math.Max(2, (int)Math.Round(2.5f * DpiScale)), Math.Max(2, (int)Math.Round(2f * DpiScale)));
+                    using (GraphicsPath glowP = CreateRoundRectPath(glowR, Math.Max(3, glowR.Width / 2)))
+                    using (Brush glowB = new SolidBrush(Color.FromArgb(72, theme.AccentColor)))
+                        g.FillPath(glowB, glowP);
+
+                    using (GraphicsPath barP = CreateRoundRectPath(barR, Math.Max(2, barR.Width / 2)))
+                    using (Brush barB = new SolidBrush(Color.FromArgb(240, theme.AccentColor)))
+                        g.FillPath(barB, barP);
+
+                    int dotSz = Math.Max(5, (int)Math.Round(6 * DpiScale));
+                    int dotX = barR.X + (barR.Width - dotSz) / 2;
+                    using (Brush dotB = new SolidBrush(Color.FromArgb(250, theme.AccentColor)))
+                    {
+                        g.FillEllipse(dotB, dotX, barR.Top - dotSz / 2, dotSz, dotSz);
+                        g.FillEllipse(dotB, dotX, barR.Bottom - dotSz / 2, dotSz, dotSz);
+                    }
+                }
             }
 
             // 3. Whisper-thin liquid glass hairline separating header & body
@@ -3221,7 +3346,7 @@ namespace DeskFences
             ClearDragPreWarm();
             if (!_manager.PrepareFenceInteraction()) return;
             if (_renamePopup != null) return;
-            FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(Config);
 
             // Align the rounded input pill seamlessly with the header title text & menu button
             bool ultraCompactHdr = Width < (int)Math.Round(110 * DpiScale);
@@ -3302,7 +3427,7 @@ namespace DeskFences
         private void ShowContextMenu(Point localPt)
         {
             ClearDragPreWarm();
-            FenceTheme theme = FenceTheme.Resolve(Config.ThemeId);
+            FenceTheme theme = FenceTheme.Resolve(Config);
             bool menuLight = theme.IsLightMenu;
             var menu = Win11MenuRenderer.CreateWin11Menu(menuLight, theme.AccentColor, DpiScale);
 
@@ -3401,28 +3526,33 @@ namespace DeskFences
             }
             menu.Items.Add(themeSub);
 
-            var bgSub = Win11MenuRenderer.CreateMenuItem("玻璃通透度", "\uE706", DpiScale);
-            Win11MenuRenderer.StyleSubMenu(bgSub, menuLight, theme.AccentColor, DpiScale);
-            var bgOptions = new[]
+            var accentSub = Win11MenuRenderer.CreateMenuItem("主题强调色", "\uE790", DpiScale);
+            Win11MenuRenderer.StyleSubMenu(accentSub, menuLight, theme.AccentColor, DpiScale);
+            string curAccentNorm = FenceTheme.NormalizeAccentSetting(Config.AccentColorHex);
+            foreach (var preset in FenceTheme.AccentPresetList)
             {
-                new KeyValuePair<string, double>("关闭底板（纯透明）", 0.0),
-                new KeyValuePair<string, double>("极清透（60%）", 0.60),
-                new KeyValuePair<string, double>("标准液态玻璃（推荐）", 1.0),
-                new KeyValuePair<string, double>("微润泽（140%）", 1.40),
-            };
-            foreach (var opt in bgOptions)
-            {
-                double val = opt.Value;
-                var mi = Win11MenuRenderer.CreateMenuItem(opt.Key, null, DpiScale, (s, e) =>
+                string val = preset.Value;
+                Color swatch = preset.Swatch.IsEmpty ? NativeMethods.GetSystemAccentColor() : preset.Swatch;
+                var mi = Win11MenuRenderer.CreateMenuItem(preset.Name, null, DpiScale, (s, e) =>
                 {
-                    Config.BackdropOpacity = val;
+                    Config.AccentColorHex = val;
                     _manager.SaveConfig();
                     RefreshVisuals();
                 });
-                mi.Checked = Math.Abs(Config.BackdropOpacity - val) < 0.08;
-                bgSub.DropDownItems.Add(mi);
+                mi.Tag = swatch;
+                mi.Checked = string.Equals(curAccentNorm, val, StringComparison.OrdinalIgnoreCase);
+                accentSub.DropDownItems.Add(mi);
             }
-            menu.Items.Add(bgSub);
+            accentSub.DropDownItems.Add(new ToolStripSeparator());
+            accentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", DpiScale, (s, e) => PickCustomAccentColor()));
+            accentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("将当前颜色应用到全部卡片", "\uE8FB", DpiScale, (s, e) => _manager.ApplyAccentColorToAll(Config.AccentColorHex)));
+            menu.Items.Add(accentSub);
+
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem(
+                string.Format("调节透明度 ({0}%)…", Config.EffectiveOpacityPercent),
+                "\uE706",
+                DpiScale,
+                (s, e) => OpenOpacitySliderPopup()));
 
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区（避开图标）", "\uE710", DpiScale, (s, e) => _manager.CreateNewFence()));
@@ -3449,6 +3579,80 @@ namespace DeskFences
             };
             menu.Show(this, localPt);
             if (menu.IsHandleCreated) NativeMethods.SetForegroundWindow(menu.Handle);
+        }
+
+        public void PickCustomAccentColor()
+        {
+            ClearDragPreWarm();
+            FenceTheme curTheme = FenceTheme.Resolve(Config);
+            using (var dlg = new ColorDialog
+            {
+                Color = curTheme.AccentColor,
+                FullOpen = true,
+                AnyColor = true
+            })
+            {
+                if (dlg.ShowDialog() == DialogResult.OK)
+                {
+                    Config.AccentColorHex = FenceTheme.ColorToHex(dlg.Color);
+                    _manager.SaveConfig();
+                    RefreshVisuals();
+                }
+            }
+            SendToDesktopBottom();
+        }
+
+        public void OpenOpacitySliderPopup()
+        {
+            ClearDragPreWarm();
+            if (IsDisposed || !IsHandleCreated) return;
+            CloseRenamePopup();
+
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            int popW = (int)Math.Round(256 * DpiScale);
+            int popH = (int)Math.Round(134 * DpiScale);
+            int px = Location.X + Math.Max(6, Width - popW - (int)Math.Round(8 * DpiScale));
+            int py = Location.Y + HeaderHeight + (int)Math.Round(6 * DpiScale);
+            try
+            {
+                Rectangle work = Screen.FromPoint(new Point(Location.X + Width / 2, Location.Y + HeaderHeight / 2)).WorkingArea;
+                if (work.Width > 0 && work.Height > 0)
+                {
+                    px = Math.Max(work.Left + 8, Math.Min(work.Right - popW - 8, px));
+                    py = Math.Max(work.Top + 8, Math.Min(work.Bottom - popH - 8, py));
+                }
+            }
+            catch { }
+
+            var popup = new OpacitySliderPopupForm(
+                new Rectangle(px, py, popW, popH),
+                Config.EffectiveOpacityPercent,
+                theme,
+                DpiScale,
+                pct =>
+                {
+                    Config.SetOpacityPercent(pct);
+                    RefreshVisuals();
+                },
+                pct =>
+                {
+                    _manager.ApplyOpacityPercentToAll(pct);
+                },
+                () =>
+                {
+                    _manager.SaveConfig();
+                    DetachInlinePopup(null);
+                    SendToDesktopBottom();
+                });
+            popup.FormClosed += (s, ev) =>
+            {
+                DetachInlinePopup(popup);
+                SendToDesktopBottom();
+            };
+
+            AttachInlinePopup(popup);
+            popup.Show();
+            popup.Activate();
         }
 
         protected override void Dispose(bool disposing)
@@ -3682,6 +3886,415 @@ namespace DeskFences
             using (GraphicsPath borderPath = FenceChromeForm.CreateRoundRectPath(borderRect, cornerR))
             using (Pen accentPen = new Pen(Color.FromArgb(215, _accentColor), stroke))
                 g.DrawPath(accentPen, borderPath);
+        }
+    }
+
+    /// <summary>
+    /// Apple Liquid Glass / Win11 Fluent interactive opacity popover:
+    /// smooth custom 0%-100% slider + direct numeric input box + quick presets + "Apply to All".
+    /// </summary>
+    internal sealed class OpacitySliderPopupForm : Form
+    {
+        private readonly Rectangle _requestedBounds;
+        private readonly bool _light;
+        private readonly Color _bgColor;
+        private readonly Color _fgColor;
+        private readonly Color _mutedColor;
+        private readonly Color _accentColor;
+        private readonly float _dpi;
+        private readonly Action<int> _onChanged;
+        private readonly Action<int> _onApplyAll;
+        private readonly Action _onCommit;
+
+        private readonly Font _fTitle;
+        private readonly Font _fInput;
+        private readonly Font _fSmall;
+        private readonly TextBox _numBox;
+        private readonly Rectangle _trackRect;
+        private readonly Rectangle _numBoxFrame;
+        private readonly Rectangle[] _presetRects;
+        private readonly int[] _presetValues = new[] { 0, 30, 60, 100 };
+        private readonly Rectangle _applyAllRect;
+
+        private int _percent;
+        private bool _draggingSlider;
+        private bool _updatingText;
+        private int _hoverPreset = -1;
+        private bool _hoverApplyAll;
+        private bool _closed;
+        private bool _dwmRounded;
+
+        public int CurrentPercent { get { return _percent; } }
+        public TextBox NumericInput { get { return _numBox; } }
+
+        public OpacitySliderPopupForm(
+            Rectangle bounds,
+            int initialPercent,
+            FenceTheme theme,
+            float dpi,
+            Action<int> onChanged,
+            Action<int> onApplyAll,
+            Action onCommit)
+        {
+            _requestedBounds = bounds;
+            _percent = Math.Max(0, Math.Min(100, initialPercent));
+            _dpi = Math.Max(1f, dpi);
+            _onChanged = onChanged;
+            _onApplyAll = onApplyAll;
+            _onCommit = onCommit;
+
+            _light = theme == null || theme.IsLightMenu;
+            _bgColor = _light ? Color.FromArgb(250, 252, 255) : Color.FromArgb(30, 35, 46);
+            _fgColor = _light ? Color.FromArgb(22, 28, 38) : Color.FromArgb(245, 248, 255);
+            _mutedColor = _light ? Color.FromArgb(110, 120, 136) : Color.FromArgb(165, 175, 192);
+            _accentColor = theme != null ? theme.AccentColor : FenceTheme.DefaultAccentColor;
+
+            SetStyle(
+                ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer |
+                ControlStyles.ResizeRedraw,
+                true);
+
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            ControlBox = false;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            ShowIcon = false;
+            Text = string.Empty;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            MinimumSize = new Size(1, 1);
+            BackColor = _bgColor;
+
+            _fTitle = new Font("Microsoft YaHei UI", 12.5f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fInput = new Font("Segoe UI", 12.5f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fSmall = new Font("Microsoft YaHei UI", 10.5f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+
+            int pad = (int)Math.Round(13 * _dpi);
+            int w = bounds.Width;
+            int h = bounds.Height;
+
+            // Row 1 (y = pad .. pad + 26): Title on left, numeric input box [0-100]% on right
+            int numBoxW = (int)Math.Round(54 * _dpi);
+            int numBoxH = Math.Max(22, (int)Math.Round(24 * _dpi));
+            int pctSuffixW = (int)Math.Round(16 * _dpi);
+            _numBoxFrame = new Rectangle(w - pad - pctSuffixW - numBoxW, pad - 1, numBoxW, numBoxH);
+
+            _numBox = new TextBox
+            {
+                Text = _percent.ToString(),
+                Font = _fInput,
+                BackColor = _light ? Color.White : Color.FromArgb(42, 48, 62),
+                ForeColor = _fgColor,
+                BorderStyle = BorderStyle.None,
+                TextAlign = HorizontalAlignment.Center,
+                MaxLength = 3
+            };
+            int prefH = Math.Max(14, _numBox.PreferredHeight);
+            _numBox.Bounds = new Rectangle(
+                _numBoxFrame.X + 4,
+                _numBoxFrame.Y + (_numBoxFrame.Height - prefH) / 2,
+                _numBoxFrame.Width - 8,
+                prefH);
+            _numBox.TextChanged += OnNumTextChanged;
+            _numBox.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; CloseAndCommit(); }
+                else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; CloseAndCommit(); }
+            };
+            Controls.Add(_numBox);
+
+            // Row 2: Smooth slider track
+            int sliderY = _numBoxFrame.Bottom + (int)Math.Round(18 * _dpi);
+            int thumbPad = (int)Math.Round(8 * _dpi);
+            _trackRect = new Rectangle(pad + thumbPad, sliderY, Math.Max(40, w - (pad + thumbPad) * 2), Math.Max(5, (int)Math.Round(6 * _dpi)));
+
+            // Row 3: Quick presets (0%, 30%, 60%, 100%) + "应用全部" button
+            int row3H = Math.Max(22, (int)Math.Round(24 * _dpi));
+            int row3Y = h - pad - row3H;
+            int applyW = (int)Math.Round(68 * _dpi);
+            _applyAllRect = new Rectangle(w - pad - applyW, row3Y, applyW, row3H);
+
+            int gap = (int)Math.Round(4 * _dpi);
+            int availPresetsW = _applyAllRect.Left - pad - (int)Math.Round(8 * _dpi);
+            int pw = Math.Max(26, (availPresetsW - gap * (_presetValues.Length - 1)) / _presetValues.Length);
+            _presetRects = new Rectangle[_presetValues.Length];
+            for (int i = 0; i < _presetValues.Length; i++)
+                _presetRects[i] = new Rectangle(pad + i * (pw + gap), row3Y, pw, row3H);
+
+            Bounds = bounds;
+            Deactivate += (s, ev) => CloseAndCommit();
+        }
+
+        public void SetPercent(int pct, bool notify = true)
+        {
+            int clamped = Math.Max(0, Math.Min(100, pct));
+            if (clamped == _percent && !notify) return;
+            _percent = clamped;
+            if (!_updatingText && _numBox != null && !_numBox.IsDisposed)
+            {
+                _updatingText = true;
+                try
+                {
+                    string s = _percent.ToString();
+                    if (_numBox.Text != s)
+                    {
+                        _numBox.Text = s;
+                        _numBox.SelectionStart = s.Length;
+                    }
+                }
+                finally { _updatingText = false; }
+            }
+            Invalidate();
+            if (notify && _onChanged != null)
+                _onChanged(_percent);
+        }
+
+        private void OnNumTextChanged(object sender, EventArgs e)
+        {
+            if (_updatingText) return;
+            string raw = (_numBox.Text ?? "").Trim();
+            if (raw.Length == 0) return;
+            int val;
+            if (int.TryParse(raw, out val))
+            {
+                int clamped = Math.Max(0, Math.Min(100, val));
+                _updatingText = true;
+                try
+                {
+                    if (val != clamped)
+                    {
+                        _numBox.Text = clamped.ToString();
+                        _numBox.SelectionStart = _numBox.Text.Length;
+                    }
+                    _percent = clamped;
+                }
+                finally { _updatingText = false; }
+                Invalidate();
+                if (_onChanged != null) _onChanged(_percent);
+            }
+        }
+
+        private void CloseAndCommit()
+        {
+            if (_closed) return;
+            _closed = true;
+            try { if (_onCommit != null) _onCommit(); } catch { }
+            try { Close(); Dispose(); } catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == NativeMethods.WM_GETMINMAXINFO && m.LParam != IntPtr.Zero)
+            {
+                var mmi = (NativeMethods.MINMAXINFO)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.MINMAXINFO));
+                mmi.ptMinTrackSize.X = 1;
+                mmi.ptMinTrackSize.Y = 1;
+                Marshal.StructureToPtr(mmi, m.LParam, false);
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (Bounds != _requestedBounds) Bounds = _requestedBounds;
+            _dwmRounded = NativeMethods.ApplyWin11RoundedCorners(Handle);
+            if (_dwmRounded) NativeMethods.SetWin11WindowBorderNone(Handle);
+        }
+
+        private Rectangle SliderHitRect()
+        {
+            return Rectangle.Inflate(_trackRect, (int)Math.Round(12 * _dpi), (int)Math.Round(13 * _dpi));
+        }
+
+        private void UpdateFromSliderX(int x)
+        {
+            double frac = (_trackRect.Width > 0) ? (x - _trackRect.X) / (double)_trackRect.Width : 0.0;
+            int pct = (int)Math.Round(Math.Max(0.0, Math.Min(1.0, frac)) * 100.0);
+            if (pct != _percent)
+                SetPercent(pct, true);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            if (SliderHitRect().Contains(e.Location))
+            {
+                _draggingSlider = true;
+                Capture = true;
+                UpdateFromSliderX(e.X);
+                return;
+            }
+            for (int i = 0; i < _presetRects.Length; i++)
+            {
+                if (_presetRects[i].Contains(e.Location))
+                {
+                    SetPercent(_presetValues[i], true);
+                    return;
+                }
+            }
+            if (_applyAllRect.Contains(e.Location))
+            {
+                if (_onApplyAll != null) _onApplyAll(_percent);
+                CloseAndCommit();
+                return;
+            }
+            if (_numBoxFrame.Contains(e.Location))
+            {
+                _numBox.Focus();
+                _numBox.SelectAll();
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (_draggingSlider)
+            {
+                UpdateFromSliderX(e.X);
+                return;
+            }
+            int nextHoverPreset = -1;
+            for (int i = 0; i < _presetRects.Length; i++)
+                if (_presetRects[i].Contains(e.Location)) { nextHoverPreset = i; break; }
+            bool nextApply = _applyAllRect.Contains(e.Location);
+            bool overSlider = SliderHitRect().Contains(e.Location);
+            Cursor = (overSlider || nextHoverPreset >= 0 || nextApply) ? Cursors.Hand : Cursors.Default;
+            if (nextHoverPreset != _hoverPreset || nextApply != _hoverApplyAll)
+            {
+                _hoverPreset = nextHoverPreset;
+                _hoverApplyAll = nextApply;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (_draggingSlider)
+            {
+                _draggingSlider = false;
+                if (Capture) Capture = false;
+            }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            int step = e.Delta > 0 ? 5 : -5;
+            SetPercent(_percent + step, true);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(_bgColor);
+
+            int w = ClientSize.Width;
+            int h = ClientSize.Height;
+            int pad = (int)Math.Round(13 * _dpi);
+
+            // Outer subtle card rim
+            int cornerR = Math.Max(7, (int)Math.Round(8 * _dpi));
+            using (GraphicsPath rimP = FenceChromeForm.CreateRoundRectPath(new Rectangle(1, 1, w - 3, h - 3), cornerR))
+            using (Pen rimPen = new Pen(_light ? Color.FromArgb(195, 206, 222) : Color.FromArgb(68, 76, 94), 1.25f))
+                g.DrawPath(rimPen, rimP);
+
+            // Title & "%" suffix
+            using (StringFormat sfL = new StringFormat(StringFormat.GenericTypographic) { LineAlignment = StringAlignment.Center })
+            using (StringFormat sfC = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                using (Brush tb = new SolidBrush(_fgColor))
+                    g.DrawString("卡片透明度", _fTitle, tb, new Rectangle(pad, _numBoxFrame.Y, _numBoxFrame.Left - pad - 6, _numBoxFrame.Height), sfL);
+
+                // Rounded input pill around numeric TextBox
+                Color boxBg = _light ? Color.White : Color.FromArgb(42, 48, 62);
+                using (GraphicsPath np = FenceChromeForm.CreateRoundRectPath(_numBoxFrame, Math.Max(5, (int)(6 * _dpi))))
+                using (Brush nb = new SolidBrush(boxBg))
+                using (Pen nPen = new Pen(Color.FromArgb(185, _accentColor), 1.25f))
+                {
+                    g.FillPath(nb, np);
+                    g.DrawPath(nPen, np);
+                }
+
+                using (Brush pb = new SolidBrush(_mutedColor))
+                    g.DrawString("%", _fTitle, pb, new Rectangle(_numBoxFrame.Right + 2, _numBoxFrame.Y, (int)Math.Round(16 * _dpi), _numBoxFrame.Height), sfC);
+
+                // Smooth slider track
+                int trackRad = Math.Max(2, _trackRect.Height / 2);
+                Color trackBg = _light ? Color.FromArgb(222, 228, 238) : Color.FromArgb(58, 66, 82);
+                using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(_trackRect, trackRad))
+                using (Brush tb = new SolidBrush(trackBg))
+                    g.FillPath(tb, tp);
+
+                int fillW = (int)Math.Round(_trackRect.Width * (_percent / 100.0));
+                if (fillW > 1)
+                {
+                    Rectangle fillR = new Rectangle(_trackRect.X, _trackRect.Y, Math.Max(_trackRect.Height, Math.Min(_trackRect.Width, fillW)), _trackRect.Height);
+                    using (GraphicsPath fp = FenceChromeForm.CreateRoundRectPath(fillR, trackRad))
+                    using (Brush fb = new SolidBrush(_accentColor))
+                        g.FillPath(fb, fp);
+                }
+
+                // Glowing circular slider thumb
+                int thumbSz = Math.Max(14, (int)Math.Round(16 * _dpi));
+                int thumbCx = _trackRect.X + fillW;
+                int thumbCy = _trackRect.Y + _trackRect.Height / 2;
+                Rectangle thumbR = new Rectangle(thumbCx - thumbSz / 2, thumbCy - thumbSz / 2, thumbSz, thumbSz);
+                using (Brush shadowB = new SolidBrush(Color.FromArgb(35, 0, 0, 0)))
+                    g.FillEllipse(shadowB, new Rectangle(thumbR.X, thumbR.Y + 1, thumbR.Width, thumbR.Height));
+                using (Brush thumbB = new SolidBrush(Color.White))
+                    g.FillEllipse(thumbB, thumbR);
+                using (Pen thumbP = new Pen(_accentColor, Math.Max(2f, 2.2f * _dpi)))
+                    g.DrawEllipse(thumbP, thumbR);
+
+                // Quick preset pills
+                for (int i = 0; i < _presetRects.Length; i++)
+                {
+                    bool active = _percent == _presetValues[i];
+                    bool hov = _hoverPreset == i;
+                    Color pillFill = active
+                        ? Color.FromArgb(220, _accentColor)
+                        : (_light
+                            ? (hov ? Color.FromArgb(232, 238, 248) : Color.FromArgb(240, 243, 249))
+                            : (hov ? Color.FromArgb(56, 64, 80) : Color.FromArgb(44, 50, 64)));
+                    Color pillFg = active ? Color.White : _fgColor;
+                    using (GraphicsPath pp = FenceChromeForm.CreateRoundRectPath(_presetRects[i], Math.Max(4, (int)(5 * _dpi))))
+                    using (Brush pb = new SolidBrush(pillFill))
+                        g.FillPath(pb, pp);
+                    using (Brush tf = new SolidBrush(pillFg))
+                        g.DrawString(_presetValues[i] + "%", _fSmall, tf, _presetRects[i], sfC);
+                }
+
+                // Apply to all button
+                Color allFill = _hoverApplyAll
+                    ? Color.FromArgb(245, _accentColor)
+                    : Color.FromArgb(215, _accentColor);
+                using (GraphicsPath ap = FenceChromeForm.CreateRoundRectPath(_applyAllRect, Math.Max(5, (int)(6 * _dpi))))
+                using (Brush ab = new SolidBrush(allFill))
+                    g.FillPath(ab, ap);
+                using (Brush af = new SolidBrush(Color.White))
+                    g.DrawString("应用全部", _fSmall, af, _applyAllRect, sfC);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                if (_fTitle != null) _fTitle.Dispose();
+                if (_fInput != null) _fInput.Dispose();
+                if (_fSmall != null) _fSmall.Dispose();
+            }
+            base.Dispose(disposing);
         }
     }
 }

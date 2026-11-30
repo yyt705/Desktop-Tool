@@ -23,6 +23,30 @@ namespace DeskFences
         public Color AccentColor;
         public bool IsLightMenu;
 
+        // Signature Alipay Blue (#1677FF) default accent color
+        public static readonly Color DefaultAccentColor = Color.FromArgb(22, 119, 255);
+        public const string DefaultAccentHex = "#1677FF";
+        public const string SystemAccentToken = "system";
+
+        public sealed class AccentPreset
+        {
+            public string Value; // "" (default Alipay Blue), "#RRGGBB", or "system"
+            public string Name;
+            public Color Swatch;
+        }
+
+        public static readonly AccentPreset[] AccentPresetList = new[]
+        {
+            new AccentPreset { Value = "",          Name = "支付宝蓝（默认）",   Swatch = Color.FromArgb(22, 119, 255) },
+            new AccentPreset { Value = "#007AFF",   Name = "苹果晴蓝",           Swatch = Color.FromArgb(0, 122, 255) },
+            new AccentPreset { Value = "#7C5CFF",   Name = "极光紫",             Swatch = Color.FromArgb(124, 92, 255) },
+            new AccentPreset { Value = "#10B981",   Name = "翡翠薄荷",           Swatch = Color.FromArgb(16, 185, 129) },
+            new AccentPreset { Value = "#FF6B4A",   Name = "珊瑚暖橙",           Swatch = Color.FromArgb(255, 107, 74) },
+            new AccentPreset { Value = "#EC4899",   Name = "樱花粉",             Swatch = Color.FromArgb(236, 72, 153) },
+            new AccentPreset { Value = "#F59E0B",   Name = "琥珀金",             Swatch = Color.FromArgb(245, 158, 11) },
+            new AccentPreset { Value = SystemAccentToken, Name = "跟随 Windows 系统色", Swatch = Color.Empty },
+        };
+
         public static readonly KeyValuePair<string, string>[] PresetList = new[]
         {
             new KeyValuePair<string, string>("liquid_clear",    "液态透明玻璃（默认）"),
@@ -32,9 +56,59 @@ namespace DeskFences
             new KeyValuePair<string, string>("liquid_champagne","液态晨曦玻璃"),
         };
 
-        public static FenceTheme Resolve(string themeId)
+        public static string ColorToHex(Color c)
         {
-            Color sysAccent = NativeMethods.GetSystemAccentColor();
+            return string.Format("#{0:X2}{1:X2}{2:X2}", c.R, c.G, c.B);
+        }
+
+        public static bool TryParseHexColor(string hex, out Color color)
+        {
+            color = Color.Empty;
+            if (string.IsNullOrWhiteSpace(hex)) return false;
+            string s = hex.Trim();
+            if (s.StartsWith("#")) s = s.Substring(1);
+            if (s.Length != 6) return false;
+            int rgb;
+            if (!int.TryParse(s, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out rgb))
+                return false;
+            color = Color.FromArgb(255, (rgb >> 16) & 0xFF, (rgb >> 8) & 0xFF, rgb & 0xFF);
+            return true;
+        }
+
+        public static string NormalizeAccentSetting(string accentColorHex)
+        {
+            if (string.IsNullOrWhiteSpace(accentColorHex)) return "";
+            string trimmed = accentColorHex.Trim();
+            if (string.Equals(trimmed, SystemAccentToken, StringComparison.OrdinalIgnoreCase))
+                return SystemAccentToken;
+            Color parsed;
+            if (TryParseHexColor(trimmed, out parsed))
+                return ColorToHex(parsed);
+            return "";
+        }
+
+        public static Color ResolveAccentColor(string themeId, string accentColorHex)
+        {
+            string norm = NormalizeAccentSetting(accentColorHex);
+            if (norm == SystemAccentToken)
+                return NativeMethods.GetSystemAccentColor();
+            Color custom;
+            if (TryParseHexColor(norm, out custom))
+                return custom;
+            if (string.Equals(themeId, "liquid_champagne", StringComparison.OrdinalIgnoreCase))
+                return Color.FromArgb(245, 185, 72);
+            return DefaultAccentColor;
+        }
+
+        public static FenceTheme Resolve(FenceConfig cfg)
+        {
+            if (cfg == null) return Resolve("liquid_clear", null);
+            return Resolve(cfg.ThemeId, cfg.AccentColorHex);
+        }
+
+        public static FenceTheme Resolve(string themeId, string accentColorHex = null)
+        {
+            Color accent = ResolveAccentColor(themeId, accentColorHex);
             switch (themeId)
             {
                 case "liquid_ice":
@@ -52,7 +126,7 @@ namespace DeskFences
                         DividerColor = Color.FromArgb(95, 255, 255, 255),
                         TextColor = Color.FromArgb(20, 26, 36),
                         TextShadow = false,
-                        AccentColor = sysAccent,
+                        AccentColor = accent,
                         IsLightMenu = true
                     };
                 case "liquid_obsidian":
@@ -70,7 +144,7 @@ namespace DeskFences
                         DividerColor = Color.FromArgb(62, 255, 255, 255),
                         TextColor = Color.FromArgb(248, 250, 255),
                         TextShadow = true,
-                        AccentColor = sysAccent,
+                        AccentColor = accent,
                         IsLightMenu = false
                     };
                 case "liquid_aqua":
@@ -88,7 +162,7 @@ namespace DeskFences
                         DividerColor = Color.FromArgb(72, 220, 242, 255),
                         TextColor = Color.FromArgb(250, 253, 255),
                         TextShadow = true,
-                        AccentColor = Color.FromArgb(96, 205, 255),
+                        AccentColor = accent,
                         IsLightMenu = false
                     };
                 case "liquid_champagne":
@@ -106,7 +180,7 @@ namespace DeskFences
                         DividerColor = Color.FromArgb(72, 255, 242, 226),
                         TextColor = Color.FromArgb(255, 252, 246),
                         TextShadow = true,
-                        AccentColor = Color.FromArgb(245, 185, 72),
+                        AccentColor = accent,
                         IsLightMenu = false
                     };
                 case "liquid_clear":
@@ -126,7 +200,7 @@ namespace DeskFences
                         DividerColor = Color.FromArgb(86, 255, 255, 255),
                         TextColor = Color.FromArgb(22, 28, 38),
                         TextShadow = false,
-                        AccentColor = sysAccent,
+                        AccentColor = accent,
                         IsLightMenu = true
                     };
             }
@@ -382,7 +456,9 @@ namespace DeskFences
         public int OuterCols { get; set; }
         public int OuterRows { get; set; }
         public string ThemeId { get; set; }
-        public double BackdropOpacity { get; set; } // 0.0 (off) or 0.5..1.5 (liquid glass glaze intensity)
+        public string AccentColorHex { get; set; } // "" (default Alipay Blue #1677FF), "#RRGGBB", or "system"
+        public double BackdropOpacity { get; set; } // Legacy scalar (0.0..1.6); kept synced with GlassOpacityPercent
+        public int? GlassOpacityPercent { get; set; } // Smooth user-facing 0..100% opacity
         public double HeaderOpacity { get; set; }
         public List<string> MemberIconNames { get; set; }
         public List<string> MemberIconIds { get; set; }
@@ -407,6 +483,26 @@ namespace DeskFences
             get { return CardKinds.GetMinGridSize(CardKind).Height; }
         }
 
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public int EffectiveOpacityPercent
+        {
+            get
+            {
+                if (GlassOpacityPercent.HasValue)
+                    return Math.Max(0, Math.Min(100, GlassOpacityPercent.Value));
+                if (BackdropOpacity <= 0.01) return 0;
+                double baseScale = IsWidgetCard ? 60.0 : 30.0;
+                return Math.Max(1, Math.Min(100, (int)Math.Round(BackdropOpacity * baseScale)));
+            }
+        }
+
+        public void SetOpacityPercent(int percent)
+        {
+            int clamped = Math.Max(0, Math.Min(100, percent));
+            GlassOpacityPercent = clamped;
+            BackdropOpacity = clamped == 0 ? 0.0 : Math.Round(clamped / 100.0, 2);
+        }
+
         public WidgetCardData EnsureWidgetData()
         {
             if (WidgetData == null) WidgetData = new WidgetCardData();
@@ -424,7 +520,9 @@ namespace DeskFences
             OuterCols = 5;
             OuterRows = 4;
             ThemeId = "liquid_clear";
+            AccentColorHex = "";
             BackdropOpacity = 1.0;
+            GlassOpacityPercent = null;
             HeaderOpacity = 1.0;
             MemberIconNames = new List<string>();
             MemberIconIds = new List<string>();
@@ -635,7 +733,10 @@ namespace DeskFences
                     }
                     if (string.IsNullOrEmpty(f.ThemeId) || !f.ThemeId.StartsWith("liquid_"))
                         f.ThemeId = "liquid_clear";
+                    f.AccentColorHex = FenceTheme.NormalizeAccentSetting(f.AccentColorHex);
                     if (f.BackdropOpacity < 0.0 || f.BackdropOpacity > 1.6) f.BackdropOpacity = 1.0;
+                    if (f.GlassOpacityPercent.HasValue)
+                        f.GlassOpacityPercent = Math.Max(0, Math.Min(100, f.GlassOpacityPercent.Value));
                     f.HeaderOpacity = 1.0;
                 }
                 var normalizedProfiles = new Dictionary<string, DisplayProfile>(StringComparer.OrdinalIgnoreCase);

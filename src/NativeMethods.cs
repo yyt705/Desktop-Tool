@@ -25,20 +25,28 @@ namespace DeskFences
         public const uint WS_CHILD = 0x40000000;
         public const uint WS_POPUP = 0x80000000;
         public const uint WS_CLIPSIBLINGS = 0x04000000;
+        public const int WS_EX_TOPMOST = 0x00000008;
         public const int WS_EX_TRANSPARENT = 0x00000020;
         public const int WS_EX_TOOLWINDOW = 0x00000080;
         public const int WS_EX_LAYERED = 0x00080000;
         public const int WS_EX_NOACTIVATE = 0x08000000;
 
-        // SetWindowPos
+        // SetWindowPos & GetWindow
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
         public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        public const uint GW_HWNDPREV = 3;
+        public const int SW_SHOWNOACTIVATE = 4;
+        public const int WM_SYSCOMMAND = 0x0112;
+        public const int SC_MINIMIZE = 0xF020;
+        public const uint EVENT_SYSTEM_FOREGROUND = 0x0003;
         public const uint SWP_NOSIZE = 0x0001;
         public const uint SWP_NOMOVE = 0x0002;
         public const uint SWP_NOZORDER = 0x0004;
         public const uint SWP_NOACTIVATE = 0x0010;
         public const uint SWP_SHOWWINDOW = 0x0040;
         public const uint SWP_FRAMECHANGED = 0x0020;
+        public const uint SWP_NOOWNERZORDER = 0x0200;
 
         public const uint SMTO_NORMAL = 0x0000;
         public const int WM_SPAWN_WORKER = 0x052C;
@@ -606,6 +614,12 @@ namespace DeskFences
 
         [DllImport("dwmapi.dll")]
         public static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
+        public static bool IsWindowCloaked(IntPtr hwnd)
+        {
+            int cloaked = 0;
+            return DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, out cloaked, sizeof(int)) == 0 && cloaked != 0;
+        }
 
         [DllImport("gdi32.dll")]
         public static extern IntPtr CreateRectRgn(int nLeftRect, int nTopRect, int nRightRect, int nBottomRect);
