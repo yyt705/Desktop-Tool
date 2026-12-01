@@ -1981,6 +1981,65 @@ namespace DeskFences
         }
 
         /// <summary>
+        /// Samples the rendered glass/wallpaper surface along <paramref name="screenRect"/> in O(1) (6 points, &lt;0.002ms)
+        /// and returns true when the local background is bright (relative luminance &gt;= 0.42), enabling crisp adaptive
+        /// header/body divider polarity over both bright and dark wallpapers across all transparent styles.
+        /// </summary>
+        internal static bool IsSurfaceRegionLight(
+            OpticalSurface surface,
+            Rectangle screenRect,
+            FenceTheme theme,
+            int opacityPct,
+            bool isHeader)
+        {
+            if (theme == null) return true;
+            if (surface == null || surface.IsLiveWallpaper || surface.BlurBgr == null ||
+                screenRect.Width <= 4 || screenRect.Height <= 0)
+            {
+                return theme.IsLightMenu;
+            }
+
+            float opFrac = Math.Max(0f, Math.Min(1f, opacityPct / 100f));
+            bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
+            float tintW = isLiquid
+                ? ComputeLiquidVariantTintWeight(theme, opFrac, isHeader)
+                : (float)Math.Pow(opFrac, 0.80);
+            float surfA = ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f;
+            byte[] layer = (isLiquid && opFrac <= 0.68f && surface.CrystalBgr != null)
+                ? surface.CrystalBgr
+                : (theme.StyleKind == CardStyleKind.Win11Mica && surface.MicaBgr != null && surface.MicaWidth > 1
+                    ? surface.MicaBgr
+                    : surface.BlurBgr);
+            int lw = (layer == surface.MicaBgr) ? surface.MicaWidth : surface.Width;
+            int lh = (layer == surface.MicaBgr) ? surface.MicaHeight : surface.Height;
+            float scaleX = (layer == surface.MicaBgr)
+                ? ((float)lw / Math.Max(1, surface.ScreenBounds.Width))
+                : (1f / surface.Scale);
+            float scaleY = (layer == surface.MicaBgr)
+                ? ((float)lh / Math.Max(1, surface.ScreenBounds.Height))
+                : (1f / surface.Scale);
+
+            Color glaze = isHeader ? theme.HeaderGlaze : theme.BodyGlaze;
+            float effT = tintW * surfA;
+            float invT = 1f - effT;
+            float offX = screenRect.X - surface.ScreenBounds.X;
+            float sy = (screenRect.Y + screenRect.Height * 0.5f - surface.ScreenBounds.Y) * scaleY;
+            double sumLum = 0.0;
+            const int samples = 6;
+            for (int i = 0; i < samples; i++)
+            {
+                float sx = (offX + (i + 0.5f) / samples * screenRect.Width) * scaleX;
+                float r, g, b;
+                SampleBilinear(layer, lw, lh, sx, sy, out r, out g, out b);
+                int cr = Math.Max(0, Math.Min(255, (int)(r * invT + glaze.R * effT + 0.5f)));
+                int cg = Math.Max(0, Math.Min(255, (int)(g * invT + glaze.G * effT + 0.5f)));
+                int cb = Math.Max(0, Math.Min(255, (int)(b * invT + glaze.B * effT + 0.5f)));
+                sumLum += RelativeLuminance(Color.FromArgb(cr, cg, cb));
+            }
+            return (sumLum / samples) >= 0.42;
+        }
+
+        /// <summary>
         /// Samples the underlying blurred wallpaper + Liquid Glass glaze in O(1) (12 sample points, <0.005ms)
         /// and picks an adaptive dark or luminous white ink guaranteeing WCAG >= 4.5:1 text legibility over
         /// ANY wallpaper, adding a crisp subtle halo only over mid-tone or split high-contrast backgrounds.
@@ -1998,18 +2057,38 @@ namespace DeskFences
             needsLightHalo = false;
             if (theme == null)
                 return Color.FromArgb(20, 26, 36);
-            if (theme.StyleKind != CardStyleKind.LiquidGlass || surface == null || surface.IsLiveWallpaper ||
+            if (surface == null || surface.IsLiveWallpaper ||
                 surface.BlurBgr == null || screenRect.Width <= 4 || screenRect.Height <= 4)
             {
                 return theme.TextColor;
             }
+            bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
+            bool isFrameless = theme.StyleKind == CardStyleKind.Frameless;
+            // For non-Liquid framed styles at high solidness (>55%), native card glaze already guarantees contrast
+            if (!isLiquid && !isFrameless && opacityPct > 55)
+                return theme.TextColor;
 
             float opFrac = Math.Max(0f, Math.Min(1f, opacityPct / 100f));
-            float tintW = ComputeLiquidVariantTintWeight(theme, opFrac, isHeader);
-            float surfA = ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, opacityPct, isHeader) / 255f;
-            byte[] sampleLayer = (opFrac <= 0.68f && surface.CrystalBgr != null) ? surface.CrystalBgr : surface.BlurBgr;
+            float tintW = isLiquid
+                ? ComputeLiquidVariantTintWeight(theme, opFrac, isHeader)
+                : (isFrameless ? (isHeader ? 1.0f : 0f) : (float)Math.Pow(opFrac, 0.80));
+            float surfA = isFrameless
+                ? (ComputeFallbackSurfaceAlpha(CardStyleKind.Frameless, opacityPct, isHeader) / 255f)
+                : (ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f);
+            byte[] sampleLayer = (isLiquid && opFrac <= 0.68f && surface.CrystalBgr != null)
+                ? surface.CrystalBgr
+                : (theme.StyleKind == CardStyleKind.Win11Mica && surface.MicaBgr != null && surface.MicaWidth > 1
+                    ? surface.MicaBgr
+                    : surface.BlurBgr);
+            int lw = (sampleLayer == surface.MicaBgr) ? surface.MicaWidth : surface.Width;
+            int lh = (sampleLayer == surface.MicaBgr) ? surface.MicaHeight : surface.Height;
+            float scaleX = (sampleLayer == surface.MicaBgr)
+                ? ((float)lw / Math.Max(1, surface.ScreenBounds.Width))
+                : (1f / surface.Scale);
+            float scaleY = (sampleLayer == surface.MicaBgr)
+                ? ((float)lh / Math.Max(1, surface.ScreenBounds.Height))
+                : (1f / surface.Scale);
             Color glaze = isHeader ? theme.HeaderGlaze : theme.BodyGlaze;
-            float invScale = 1f / surface.Scale;
             float offX = screenRect.X - surface.ScreenBounds.X;
             float offY = screenRect.Y - surface.ScreenBounds.Y;
 
@@ -2020,14 +2099,13 @@ namespace DeskFences
             for (int ry = 0; ry < rows; ry++)
             {
                 float py = (ry + 0.5f) / rows * screenRect.Height;
-                float sy = (offY + py) * invScale;
+                float sy = (offY + py) * scaleY;
                 for (int rx = 0; rx < cols; rx++)
                 {
                     float px = (rx + 0.5f) / cols * screenRect.Width;
-                    float sx = (offX + px) * invScale;
+                    float sx = (offX + px) * scaleX;
                     float r, g, b;
-                    SampleBilinear(sampleLayer, surface.Width, surface.Height, sx, sy, out r, out g, out b);
-                    // Account for glass tint blended onto underlying blurred wallpaper
+                    SampleBilinear(sampleLayer, lw, lh, sx, sy, out r, out g, out b);
                     float effT = tintW * surfA;
                     float invT = 1f - effT;
                     int cr = Math.Max(0, Math.Min(255, (int)(r * invT + glaze.R * effT + 0.5f)));
@@ -2044,6 +2122,15 @@ namespace DeskFences
                 (int)Math.Round(sumR / count),
                 (int)Math.Round(sumG / count),
                 (int)Math.Round(sumB / count));
+
+            // For non-Liquid styles, preserve curated theme ink whenever it already satisfies WCAG >= 4.5:1
+            if (!isLiquid)
+            {
+                double themeRatio = ComputeContrastRatio(theme.TextColor, avgBg);
+                if (themeRatio >= 4.5)
+                    return theme.TextColor;
+            }
+
             Color darkInk = Color.FromArgb(16, 22, 32);
             Color lightInk = Color.FromArgb(250, 252, 255);
             double cDark = ComputeContrastRatio(darkInk, avgBg);

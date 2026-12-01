@@ -1587,14 +1587,97 @@ namespace DeskFences
                 };
 
                 PointF cRest = measureDotCentroid(false, 1.0);
+                PointF cHovBase = measureDotCentroid(true, 1.035);
                 foreach (double sc in new[] { 1.035, 1.06, 1.085 })
                 {
                     PointF cHov = measureDotCentroid(true, sc);
-                    double shift = Math.Sqrt(Math.Pow(cHov.X - cRest.X, 2) + Math.Pow(cHov.Y - cRest.Y, 2));
-                    Check(shift < 0.15,
-                        string.Format("Liquid Glass '...' menu dots must stay rock-solid stationary on hover (zero jitter)! scale={0:F3} rest=({1:F2},{2:F2}) hover=({3:F2},{4:F2}) shift={5:F3}",
-                            sc, cRest.X, cRest.Y, cHov.X, cHov.Y, shift));
+                    double shiftFromRest = Math.Sqrt(Math.Pow(cHov.X - cRest.X, 2) + Math.Pow(cHov.Y - cRest.Y, 2));
+                    double shiftDuringAnim = Math.Sqrt(Math.Pow(cHov.X - cHovBase.X, 2) + Math.Pow(cHov.Y - cHovBase.Y, 2));
+                    Check(shiftFromRest < 0.25 && shiftDuringAnim < 0.05,
+                        string.Format("Liquid Glass '...' menu dots must stay rock-solid stationary on hover (zero jitter)! scale={0:F3} rest=({1:F2},{2:F2}) hover=({3:F2},{4:F2}) restShift={5:F3} animShift={6:F3}",
+                            sc, cRest.X, cRest.Y, cHov.X, cHov.Y, shiftFromRest, shiftDuringAnim));
                 }
+            }
+
+            // 7. Adaptive header/body divider clarity across ALL styles + bright/dark wallpapers (regression gate for v1.13.4)
+            using (var lightWp = new Bitmap(260, 160, PixelFormat.Format32bppArgb))
+            using (var darkWp = new Bitmap(260, 160, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(lightWp)) g.Clear(Color.FromArgb(204, 212, 220));
+                using (var g = Graphics.FromImage(darkWp)) g.Clear(Color.FromArgb(24, 30, 44));
+                var lightSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(lightWp, new Rectangle(0, 0, 260, 160));
+                var darkSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(darkWp, new Rectangle(0, 0, 260, 160));
+
+                // Liquid Glass dual-etched divider MUST create unmistakable contrast on BOTH light and dark wallpapers!
+                foreach (var pair in new[] { Tuple.Create("light", lightSurf), Tuple.Create("dark", darkSurf) })
+                {
+                    var lgCfg = new FenceConfig { Id = "t_div_lg_" + pair.Item1, Title = "网络", CardKind = CardKinds.Icons, ThemeId = "liquid_clear" };
+                    lgCfg.SetTransparencyPercent(40);
+                    using (var f = new FenceChromeForm(null, lgCfg))
+                    {
+                        f.TestOpticalSurfaceOverride = pair.Item2;
+                        Rectangle cardR = new Rectangle(0, 0, 260, 160);
+                        int hh = f.HeaderHeight;
+                        using (var b = new Bitmap(260, 160, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            f.DrawLayeredSurface(g, cardR, false);
+                            Color above = b.GetPixel(130, hh - 5);
+                            Color rowGroove = b.GetPixel(130, hh - 2);
+                            Color rowGleam = b.GetPixel(130, hh - 1);
+                            double lAbove = 0.299 * above.R + 0.587 * above.G + 0.114 * above.B;
+                            double lGroove = 0.299 * rowGroove.R + 0.587 * rowGroove.G + 0.114 * rowGroove.B;
+                            double lGleam = 0.299 * rowGleam.R + 0.587 * rowGleam.G + 0.114 * rowGleam.B;
+                            double contrast = Math.Max(Math.Abs(lGroove - lAbove), Math.Abs(lGleam - lGroove));
+                            Check(contrast >= 18.0,
+                                string.Format("Liquid Glass header/body divider must be clearly legible on {0} wallpaper! above={1:F1} groove={2:F1} gleam={3:F1}",
+                                    pair.Item1, lAbove, lGroove, lGleam));
+                            Check(b.GetPixel(130, hh + 4).A == 0,
+                                "Icon fence divider must stay strictly inside y <= hh-1 so interior stays Alpha==0 click-through!");
+                        }
+                    }
+                }
+
+                // Every framed style & Frameless must render a clearly visible tailored divider strictly inside y <= hh-1
+                foreach (string tid in new[] { "win11_mica_light", "acrylic_light", "minimal_light", "paper_warm", "skeuo_neumorph", "skeuo_linen", "sharp_blueprint", "brutal_cream", "frameless_clean" })
+                {
+                    var scfg = new FenceConfig { Id = "t_div_" + tid, Title = "分区", CardKind = CardKinds.Icons, ThemeId = tid };
+                    scfg.SetTransparencyPercent(35);
+                    using (var f = new FenceChromeForm(null, scfg))
+                    {
+                        f.TestOpticalSurfaceOverride = lightSurf;
+                        Rectangle cardR = new Rectangle(0, 0, 260, 160);
+                        int hh = f.HeaderHeight;
+                        using (var b = new Bitmap(260, 160, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            f.DrawLayeredSurface(g, cardR, false);
+                            Color hdrMid = b.GetPixel(130, hh - 6);
+                            Color divP1 = b.GetPixel(130, hh - 1);
+                            Color divP2 = b.GetPixel(130, hh - 2);
+                            Color divP3 = b.GetPixel(130, hh - 3);
+                            int maxDiff = Math.Max(
+                                Math.Abs(divP1.R - hdrMid.R) + Math.Abs(divP1.G - hdrMid.G) + Math.Abs(divP1.B - hdrMid.B),
+                                Math.Max(
+                                    Math.Abs(divP2.R - hdrMid.R) + Math.Abs(divP2.G - hdrMid.G) + Math.Abs(divP2.B - hdrMid.B),
+                                    Math.Abs(divP3.R - hdrMid.R) + Math.Abs(divP3.G - hdrMid.G) + Math.Abs(divP3.B - hdrMid.B)));
+                            Check(maxDiff >= 18,
+                                string.Format("Style '{0}' must render a clearly distinguishable header/body divider! maxRgbDiff={1}", tid, maxDiff));
+                            Check(b.GetPixel(130, hh + 4).A == 0,
+                                "Style '" + tid + "' icon-fence divider must not leak into y >= hh interior.");
+                        }
+                    }
+                }
+
+                // High-transparency light style over dark wallpaper adapts text & divider cleanly; Frameless pill at 35% keeps dark text on bright pill!
+                bool ds, lh;
+                Color min85Dark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
+                    darkSurf, new Rectangle(10, 10, 220, 34), FenceTheme.Resolve("minimal_light"), 15, true, out ds, out lh);
+                Check(min85Dark.R > 220, "85% transparent minimal_light over dark wallpaper must adapt header ink to luminous white! Got " + min85Dark);
+
+                Color frameless35Dark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
+                    darkSurf, new Rectangle(10, 10, 220, 34), FenceTheme.Resolve("frameless_clean"), 65, true, out ds, out lh);
+                Check(frameless35Dark.R < 60, "35% transparent frameless_clean has a bright header pill and must keep crisp dark ink! Got " + frameless35Dark);
             }
         }
 

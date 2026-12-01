@@ -3780,9 +3780,9 @@ namespace DeskFences
             int brutalShadow = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
             int faceW = Math.Max(8, w - brutalShadow);
             int faceH = Math.Max(8, h - brutalShadow);
-            // Keep optical surface active even during _isDragSurfaceActive so dragged cards preserve 100% identical
-            // Liquid Glass / Acrylic / Mica appearance and live-refract the real wallpaper as they move (zero color pop!).
-            var opticalSurface = opacityPct > 0 ? GetOpticalSurface(cardBounds) : null;
+            // Keep optical surface available at all opacities (including drag & 100% transparency) so optical glass
+            // live-refracts during drag AND header text/dividers adapt cleanly to underlying wallpaper brightness!
+            var opticalSurface = GetOpticalSurface(cardBounds);
 
             g.Clear(Color.FromArgb(0, 0, 0, 0));
             g.SmoothingMode = SmoothingMode.AntiAlias;
@@ -3883,7 +3883,29 @@ namespace DeskFences
                 }
             }
 
-            // 1a. Apple iOS 26 Liquid Glass flowing pointer specular sheen on hover (0% CPU when idle!)
+            // 1a. Liquid Glass delicate header zone separation sheen (makes header read cleanly as title band while staying one sculpted glass slab)
+            if (opacityPct > 0 && theme.StyleKind == CardStyleKind.LiquidGlass && drewOpticalHeader)
+            {
+                Rectangle hdrScreenProbe = new Rectangle(cardBounds.X + hdrRect.X, cardBounds.Y + hdrRect.Y, hdrRect.Width, hdrRect.Height);
+                bool hdrIsLight = LiquidGlassOpticalEngine.IsSurfaceRegionLight(opticalSurface, hdrScreenProbe, theme, opacityPct, true);
+                double sheenScale = Math.Min(1.0, opFrac / 0.60);
+                int topA = (int)Math.Round((hdrIsLight ? 44 : 28) * sheenScale);
+                int botA = (int)Math.Round((hdrIsLight ? 16 : 8) * sheenScale);
+                if (topA > 2)
+                {
+                    using (GraphicsPath hdrClip = CreateTopRoundedPath(hdrRect, innerCr))
+                    using (LinearGradientBrush hSheen = new LinearGradientBrush(
+                        hdrRect,
+                        Color.FromArgb(topA, 255, 255, 255),
+                        Color.FromArgb(botA, 255, 255, 255),
+                        90f))
+                    {
+                        g.FillPath(hSheen, hdrClip);
+                    }
+                }
+            }
+
+            // 1b. Apple iOS 26 Liquid Glass flowing pointer specular sheen on hover (0% CPU when idle!)
             if (theme.StyleKind == CardStyleKind.LiquidGlass && !_isDragSurfaceActive && _hoverSheenAlpha > 0.02 && faceW > 24)
             {
                 using (GraphicsPath hdrClip = CreateTopRoundedPath(hdrRect, innerCr))
@@ -4296,117 +4318,200 @@ namespace DeskFences
                 }
             }
 
-            // 3. Header/body divider tailored to each style's architectural grammar
-            int divA = (int)Math.Round(theme.DividerColor.A * (0.55 + 0.45 * Math.Pow(opFrac, 0.55)));
+            // 3. Header/body divider tailored to EVERY CardStyleKind's architectural grammar + adaptive wallpaper contrast!
+            //    Strictly stays inside y <= hh - 1 so icon-fence interior (y >= hh) remains 100% Alpha==0 click-through.
+            Rectangle divScreenStrip = new Rectangle(cardBounds.X + 4, cardBounds.Y + Math.Max(0, hh - 2), Math.Max(8, faceW - 8), 2);
+            bool divSurfaceIsLight = opticalSurface != null
+                ? LiquidGlassOpticalEngine.IsSurfaceRegionLight(opticalSurface, divScreenStrip, theme, opacityPct, true)
+                : theme.IsLightMenu;
+            int divA = (int)Math.Round(theme.DividerColor.A * (0.64 + 0.36 * Math.Pow(opFrac, 0.55)));
             if (clearOutlineBoost > 0.0 && theme.StyleKind != CardStyleKind.Frameless)
-                divA = Math.Max(divA, (int)Math.Round(42 * clearOutlineBoost));
-            if (divA > 1)
+                divA = Math.Max(divA, (int)Math.Round(56 * clearOutlineBoost));
+
+            if (theme.StyleKind == CardStyleKind.LiquidGlass)
             {
-                if (theme.StyleKind == CardStyleKind.NeoBrutalism)
+                // Authentic Apple Liquid Glass adaptive dual-etched divider:
+                // - Over bright/pastel wallpapers: crisp dark etched micro-groove (hh - 2) + bright crystal specular catch-light (hh - 1)!
+                // - Over dark wallpapers: soft recess shadow (hh - 2) + luminous frosted crystal hairline (hh - 1)!
+                // Tapers smoothly to zero inside the curved 24px lens bezel so it never slices the squircle rim.
+                int lInset = Math.Min(Math.Max((int)Math.Round(14 * DpiScale), (int)Math.Round(cr * 0.75)), Math.Max(6, faceW / 6));
+                int span = faceW - lInset * 2;
+                if (span > 16)
                 {
-                    // Full-width crisp graphic ink divider
-                    using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), Math.Max(1.6f, 1.8f * DpiScale)))
-                        g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
-                }
-                else if (theme.StyleKind == CardStyleKind.SharpIndustrial)
-                {
-                    // Full-width architectural hairline divider
-                    using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
-                        g.DrawLine(divPen, 2, hh - 1, faceW - 3, hh - 1);
-                }
-                else if (theme.StyleKind == CardStyleKind.Win11Acrylic)
-                {
-                    // Native Win11 Taskbar Flyout full-width ultra-subtle hairline separating header band & body
-                    using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
-                        g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
-                }
-                else if (theme.StyleKind == CardStyleKind.Skeuomorphic)
-                {
-                    if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
+                    double glassDivScale = 0.72 + 0.28 * Math.Pow(opFrac, 0.50);
+                    int grooveA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 64 : 58) * glassDivScale));
+                    int gleamA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 168 : 132) * glassDivScale));
+                    if (clearOutlineBoost > 0.0)
                     {
-                        // Physically debossed 2px carved groove (dark shadow line + 1px highlight below)
-                        int gInset = Math.Min((int)(14 * DpiScale), Math.Max(4, faceW / 6));
-                        bool darkNeu = theme.Id == "skeuo_neumorph_dark";
-                        using (Pen darkP = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
-                            g.DrawLine(darkP, gInset, hh - 2, faceW - gInset, hh - 2);
-                        using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((darkNeu ? 78 : 215) * rimScale)), 255, 255, 255), 1f))
-                            g.DrawLine(lightP, gInset, hh - 1, faceW - gInset, hh - 1);
+                        grooveA = Math.Max(grooveA, (int)Math.Round(58 * clearOutlineBoost));
+                        gleamA = Math.Max(gleamA, (int)Math.Round(118 * clearOutlineBoost));
                     }
-                    else
+                    Color grooveCol = divSurfaceIsLight ? Color.FromArgb(grooveA, 18, 28, 44) : Color.FromArgb(grooveA, 0, 0, 0);
+                    Color gleamCol = Color.FromArgb(gleamA, 255, 255, 255);
+                    Rectangle divRect = new Rectangle(lInset, hh - 2, span, 2);
+
+                    using (LinearGradientBrush gGrad = new LinearGradientBrush(divRect, Color.FromArgb(0, grooveCol), Color.FromArgb(0, grooveCol), 0f))
                     {
-                        // Full-width sculpted metallic/leather seam + soft downward cast shadow onto body
-                        using (Pen seamP = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
-                            g.DrawLine(seamP, 1, hh - 1, faceW - 2, hh - 1);
-                        if (opacityPct > 10 && Config.IsWidgetCard)
+                        gGrad.InterpolationColors = new ColorBlend(4)
                         {
-                            int castH = Math.Max(4, (int)Math.Round(5 * DpiScale));
-                            Rectangle castR = new Rectangle(2, hh, Math.Max(2, faceW - 4), castH);
-                            using (LinearGradientBrush cb = new LinearGradientBrush(
-                                castR,
-                                Color.FromArgb((int)Math.Round(36 * opFrac), 0, 0, 0),
-                                Color.FromArgb(0, 0, 0, 0),
-                                90f))
-                                g.FillRectangle(cb, castR);
-                        }
+                            Colors = new[] { Color.FromArgb(0, grooveCol), grooveCol, grooveCol, Color.FromArgb(0, grooveCol) },
+                            Positions = new[] { 0.0f, 0.12f, 0.88f, 1.0f }
+                        };
+                        using (Pen gp = new Pen(gGrad, 1f))
+                            g.DrawLine(gp, lInset, hh - 2, faceW - lInset, hh - 2);
                     }
-                }
-                else if (theme.StyleKind == CardStyleKind.WarmPaper)
-                {
-                    // Editorial stationery double-ruled ink line
-                    int pInset = Math.Min((int)(10 * DpiScale), Math.Max(4, faceW / 6));
-                    using (Pen p1 = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 52)), theme.DividerColor), 1f))
-                        g.DrawLine(p1, pInset, hh - 3, faceW - pInset, hh - 3);
-                    using (Pen p2 = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA / 2, 26)), theme.DividerColor), 1f))
-                        g.DrawLine(p2, pInset, hh - 1, faceW - pInset, hh - 1);
-                }
-                else if (theme.StyleKind == CardStyleKind.LiquidGlass)
-                {
-                    // One-piece sculpted Apple Liquid Glass slab: whisper-delicate etched hairline that stops
-                    // well inside the 24px curved lens bezel and fades softly to zero toward both flanks!
-                    int lInset = Math.Min(Math.Max((int)Math.Round(22 * DpiScale), cr), Math.Max(6, faceW / 5));
-                    int span = faceW - lInset * 2;
-                    int etchedA = Math.Min(255, (int)Math.Round(divA * 0.48));
-                    if (span > 16 && etchedA > 3)
+                    using (LinearGradientBrush lGrad = new LinearGradientBrush(divRect, Color.FromArgb(0, gleamCol), Color.FromArgb(0, gleamCol), 0f))
                     {
-                        Rectangle divRect = new Rectangle(lInset, hh - 1, span, 2);
-                        using (LinearGradientBrush divGrad = new LinearGradientBrush(
-                            divRect,
-                            Color.FromArgb(0, theme.DividerColor),
-                            Color.FromArgb(0, theme.DividerColor),
-                            0f))
+                        lGrad.InterpolationColors = new ColorBlend(4)
                         {
-                            divGrad.InterpolationColors = new ColorBlend(4)
-                            {
-                                Colors = new[]
-                                {
-                                    Color.FromArgb(0, theme.DividerColor),
-                                    Color.FromArgb(etchedA, theme.DividerColor),
-                                    Color.FromArgb(etchedA, theme.DividerColor),
-                                    Color.FromArgb(0, theme.DividerColor)
-                                },
-                                Positions = new[] { 0.0f, 0.16f, 0.84f, 1.0f }
-                            };
-                            using (Pen divPen = new Pen(divGrad, 1f))
-                                g.DrawLine(divPen, lInset, hh - 1, faceW - lInset, hh - 1);
-                        }
+                            Colors = new[] { Color.FromArgb(0, gleamCol), gleamCol, gleamCol, Color.FromArgb(0, gleamCol) },
+                            Positions = new[] { 0.0f, 0.12f, 0.88f, 1.0f }
+                        };
+                        using (Pen lp = new Pen(lGrad, 1f))
+                            g.DrawLine(lp, lInset, hh - 1, faceW - lInset, hh - 1);
                     }
+                }
+            }
+            else if (theme.StyleKind == CardStyleKind.Win11Mica)
+            {
+                // Native Windows 11 Fluent 2 Mica card: crisp full-width CardStrokeColorDefault hairline (1..faceW-2)
+                // with adaptive contrast polarity when pushed to ultra-high transparency!
+                Color baseC = (opacityPct <= 25 && opticalSurface != null)
+                    ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
+                    : Color.FromArgb(Math.Min(255, Math.Max(divA, 34)), theme.DividerColor);
+                if (theme.IsLightMenu && opacityPct > 25)
+                {
+                    using (Pen topLight = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(110 * opFrac)), 255, 255, 255), 1f))
+                        g.DrawLine(topLight, 2, hh - 2, faceW - 3, hh - 2);
+                }
+                using (Pen divPen = new Pen(baseC, 1f))
+                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
+            }
+            else if (theme.StyleKind == CardStyleKind.Win11Acrylic)
+            {
+                // Native Win11 Taskbar Calendar / Notification Flyout: clean edge-to-edge translucent divider
+                Color baseC = (opacityPct <= 25 && opticalSurface != null)
+                    ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
+                    : Color.FromArgb(Math.Min(255, Math.Max(divA, 34)), theme.DividerColor);
+                if (theme.IsLightMenu && opacityPct > 25)
+                {
+                    using (Pen sheen = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(96 * opFrac)), 255, 255, 255), 1f))
+                        g.DrawLine(sheen, 2, hh - 2, faceW - 3, hh - 2);
+                }
+                using (Pen divPen = new Pen(baseC, 1f))
+                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
+            }
+            else if (theme.StyleKind == CardStyleKind.NeoBrutalism)
+            {
+                // Full-width crisp bold graphic ink divider
+                using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 90)), theme.DividerColor), Math.Max(1.6f, 1.8f * DpiScale)))
+                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
+            }
+            else if (theme.StyleKind == CardStyleKind.SharpIndustrial)
+            {
+                // Full-width architectural CAD drafting hairline (+ blueprint precision registration end-ticks)
+                Color lineCol = Color.FromArgb(Math.Min(255, Math.Max(divA, 72)), theme.DividerColor);
+                using (Pen divPen = new Pen(lineCol, 1f))
+                {
+                    g.DrawLine(divPen, 2, hh - 1, faceW - 3, hh - 1);
+                    if (theme.Id == "sharp_blueprint" && faceW > 60)
+                    {
+                        int tx1 = Math.Max(6, (int)Math.Round(7 * DpiScale));
+                        int tx2 = faceW - 1 - tx1;
+                        g.DrawLine(divPen, tx1, hh - 3, tx1, hh - 1);
+                        g.DrawLine(divPen, tx2, hh - 3, tx2, hh - 1);
+                    }
+                }
+            }
+            else if (theme.StyleKind == CardStyleKind.Skeuomorphic)
+            {
+                if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
+                {
+                    // Physically debossed 2px carved Soft UI groove (dark shadow line + crisp highlight lip below)
+                    int gInset = Math.Min((int)Math.Round(12 * DpiScale), Math.Max(4, faceW / 6));
+                    bool darkNeu = theme.Id == "skeuo_neumorph_dark";
+                    using (Pen darkP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 68)), theme.DividerColor), 1f))
+                        g.DrawLine(darkP, gInset, hh - 2, faceW - gInset, hh - 2);
+                    using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((darkNeu ? 86 : 225) * rimScale)), 255, 255, 255), 1f))
+                        g.DrawLine(lightP, gInset, hh - 1, faceW - gInset, hh - 1);
                 }
                 else
                 {
-                    int divInset = Math.Min((int)(12 * DpiScale), Math.Max(4, faceW / 6));
-                    using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
-                        g.DrawLine(divPen, divInset, hh - 1, faceW - divInset, hh - 1);
+                    // Full-width machined brushed-aluminum / antique-brass leather seam (hh - 2 highlight + hh - 1 seam)
+                    bool isWalnut = theme.Id == "skeuo_walnut";
+                    using (Pen lipP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((isWalnut ? 84 : 155) * rimScale)), isWalnut ? Color.FromArgb(236, 198, 138) : Color.White), 1f))
+                        g.DrawLine(lipP, 2, hh - 2, faceW - 3, hh - 2);
+                    using (Pen seamP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 88)), theme.DividerColor), 1f))
+                        g.DrawLine(seamP, 1, hh - 1, faceW - 2, hh - 1);
+                    if (opacityPct > 10 && Config.IsWidgetCard)
+                    {
+                        int castH = Math.Max(4, (int)Math.Round(5 * DpiScale));
+                        Rectangle castR = new Rectangle(2, hh, Math.Max(2, faceW - 4), castH);
+                        using (LinearGradientBrush cb = new LinearGradientBrush(
+                            castR,
+                            Color.FromArgb((int)Math.Round(36 * opFrac), 0, 0, 0),
+                            Color.FromArgb(0, 0, 0, 0),
+                            90f))
+                            g.FillRectangle(cb, castR);
+                    }
                 }
+            }
+            else if (theme.StyleKind == CardStyleKind.WarmPaper)
+            {
+                // Editorial stationery double-ruled sepia ink line
+                int pInset = Math.Min((int)Math.Round(10 * DpiScale), Math.Max(4, faceW / 6));
+                int primaryA = Math.Min(255, Math.Max(divA, 62));
+                using (Pen p1 = new Pen(Color.FromArgb(primaryA, theme.DividerColor), 1f))
+                    g.DrawLine(p1, pInset, hh - 3, faceW - pInset, hh - 3);
+                using (Pen p2 = new Pen(Color.FromArgb(Math.Max(28, primaryA / 2), theme.DividerColor), 1f))
+                    g.DrawLine(p2, pInset, hh - 1, faceW - pInset, hh - 1);
+            }
+            else if (theme.StyleKind == CardStyleKind.Frameless)
+            {
+                // Borderless floating header: refined centered glowing accent underline pill right inside header bottom!
+                int barW = Math.Max(24, Math.Min(faceW - 16, (int)Math.Round(faceW * 0.42)));
+                int bx = (faceW - barW) / 2;
+                int barA = Math.Min(255, Math.Max(divA, 118));
+                Rectangle uRect = new Rectangle(bx, hh - 2, barW, 2);
+                using (LinearGradientBrush uGrad = new LinearGradientBrush(uRect, Color.FromArgb(0, theme.AccentColor), Color.FromArgb(0, theme.AccentColor), 0f))
+                {
+                    uGrad.InterpolationColors = new ColorBlend(4)
+                    {
+                        Colors = new[]
+                        {
+                            Color.FromArgb(0, theme.AccentColor),
+                            Color.FromArgb(barA, theme.AccentColor),
+                            Color.FromArgb(barA, theme.AccentColor),
+                            Color.FromArgb(0, theme.AccentColor)
+                        },
+                        Positions = new[] { 0.0f, 0.18f, 0.82f, 1.0f }
+                    };
+                    using (Pen up = new Pen(uGrad, Math.Max(1.4f, 1.6f * DpiScale)))
+                        g.DrawLine(up, bx, hh - 2, bx + barW, hh - 2);
+                }
+            }
+            else // MinimalMatte
+            {
+                // Clean Swiss-editorial inset hairline with crisp visibility + ultra-transparent wallpaper adaptation
+                int divInset = Math.Min((int)Math.Round(10 * DpiScale), Math.Max(4, faceW / 6));
+                Color lineC = (opacityPct <= 25 && opticalSurface != null)
+                    ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
+                    : Color.FromArgb(Math.Min(255, Math.Max(divA, 40)), theme.DividerColor);
+                using (Pen divPen = new Pen(lineC, 1f))
+                    g.DrawLine(divPen, divInset, hh - 1, faceW - divInset, hh - 1);
             }
 
             // 4. Signature card elevation / sculpted bevel / industrial brackets / graphic ink rim
             DrawLiquidGlassRim(g, theme, faceW, faceH, cr, rimScale, clearOutlineBoost);
 
-            // WCAG >= 4.5:1 adaptive header text/icon ink on ultra-clear Apple Liquid Glass
+            // WCAG >= 4.5:1 adaptive header text/icon ink across Liquid Glass & high-transparency / Frameless styles!
             Color hdrTextColor = theme.TextColor;
             bool hdrDarkShadow = theme.TextShadow;
             bool hdrLightHalo = false;
-            if (theme.StyleKind == CardStyleKind.LiquidGlass && opticalSurface != null)
+            if (opticalSurface != null &&
+                (theme.StyleKind == CardStyleKind.LiquidGlass ||
+                 theme.StyleKind == CardStyleKind.Frameless ||
+                 opacityPct <= 55))
             {
                 Rectangle hdrScreen = new Rectangle(cardBounds.X + hdrRect.X, cardBounds.Y + hdrRect.Y, hdrRect.Width, hdrRect.Height);
                 hdrTextColor = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
