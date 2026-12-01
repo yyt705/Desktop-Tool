@@ -1299,7 +1299,7 @@ namespace DeskFences
                     "Already-ordered interlayer FenceBackdropForm must perform ZERO SetWindowPos calls on SendToDesktopBottom (prevents Win+D Progman flash)!");
             }
 
-            // Win+D anti-flash regression #3: DWM peek/transition exclusion helper + WM_SHOWWINDOW guard
+            // Win+D anti-flash regression #3: DWM peek/transition exclusion helper + WM_SHOWWINDOW guard + buffered Win+D telemetry
             using (var dwmProbe = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 60, 60) })
             {
                 dwmProbe.CreateControl();
@@ -1310,6 +1310,21 @@ namespace DeskFences
                     Check(dwmOk, "ApplyDesktopOverlayDwmAttributes must succeed on DWM-composited Windows desktops.");
                 }
             }
+            var diagMgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(diagMgr, System.Diagnostics.Stopwatch.StartNew());
+            typeof(FenceManager).GetField("_winDDiagLines", Instance).SetValue(diagMgr, new List<string>());
+            typeof(FenceManager).GetField("_winDDiagLock", Instance).SetValue(diagMgr, new object());
+            typeof(FenceManager).GetField("_winDDiagUntilMs", Instance).SetValue(diagMgr, -1.0);
+            Check(!diagMgr.IsWinDDiagActive, "Win+D diagnostic window must stay inactive during steady-state usage.");
+            diagMgr.RecordWinDDiag("IGNORED_OUTSIDE_WINDOW");
+            Check(diagMgr.DrainWinDDiagBuffer(true) == null, "Inactive Win+D diagnostic window must drop events with zero buffering.");
+            diagMgr.OpenWinDDiagWindow("KEY_WIN_D", true);
+            Check(diagMgr.IsWinDDiagActive, "Opening Win+D diagnostic window must activate capture window.");
+            diagMgr.RecordWinDDiag("TEST_EVT");
+            Check(diagMgr.DrainWinDDiagBuffer(false) == null, "Non-forced drain must wait until the 900ms burst window settles (zero mid-Win+D disk I/O).");
+            string[] drained = diagMgr.DrainWinDDiagBuffer(true);
+            Check(drained != null && drained.Length == 2 && drained[0].Contains("KEY_WIN_D") && drained[1].Contains("TEST_EVT"),
+                "Forced drain must emit structured Win+D burst header and timestamped events.");
 
             // 4. Phone-style in-fence icon insertion & reflow planner (external drop, backward full-fence reorder, forward gap-closing reorder, empty cell no-op)
             var m = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 100, CellHeight = 100 };

@@ -1564,8 +1564,11 @@ namespace DeskFences
 
         protected override void WndProc(ref Message m)
         {
+            bool logDiag = IsWinDDiagActiveFunc != null && WinDDiagSink != null && IsWinDDiagActiveFunc();
             if (m.Msg == NativeMethods.WM_ERASEBKGND)
             {
+                if (logDiag)
+                    WinDDiagSink("BD_ERASE title=" + (DiagTitle ?? "?") + " dib=" + (_paintDib != null && _paintDib.IsReady ? 1 : 0));
                 // Paint the valid glass DIB immediately into any newly exposed strip during resize/expand
                 // so DWM NEVER composites zero-filled black edge pixels!
                 if (m.WParam != IntPtr.Zero)
@@ -1575,6 +1578,8 @@ namespace DeskFences
             }
             if (m.Msg == NativeMethods.WM_PAINT && _paintDib != null && _paintDib.IsReady && _paintSrcW > 0 && _paintSrcH > 0)
             {
+                if (logDiag)
+                    WinDDiagSink("BD_PAINT title=" + (DiagTitle ?? "?") + " sz=" + _paintSrcW + "x" + _paintSrcH);
                 NativeMethods.PAINTSTRUCT ps;
                 IntPtr hdc = NativeMethods.BeginPaint(Handle, out ps);
                 if (hdc != IntPtr.Zero)
@@ -1585,13 +1590,26 @@ namespace DeskFences
                 m.Result = IntPtr.Zero;
                 return;
             }
-            if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING && !_isEmbeddedInInterlayer)
+            if (logDiag && m.Msg == NativeMethods.WM_SHOWWINDOW)
             {
-                var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
-                wp.hwndInsertAfter = NativeMethods.HWND_BOTTOM;
-                wp.flags &= ~NativeMethods.SWP_NOZORDER;
-                wp.flags |= NativeMethods.SWP_NOACTIVATE;
-                Marshal.StructureToPtr(wp, m.LParam, false);
+                WinDDiagSink(string.Format("BD_SHOW title={0} show={1} reason={2}", DiagTitle ?? "?", m.WParam.ToInt64(), m.LParam.ToInt64()));
+            }
+            if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
+            {
+                if (logDiag)
+                {
+                    var dwp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                    if ((dwp.flags & NativeMethods.SWP_NOZORDER) == 0 || (dwp.flags & (NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_SHOWWINDOW)) != 0)
+                        WinDDiagSink(string.Format("BD_WPC title={0} flags=0x{1:X} after=0x{2:X} emb={3}", DiagTitle ?? "?", dwp.flags, dwp.hwndInsertAfter.ToInt64(), _isEmbeddedInInterlayer ? 1 : 0));
+                }
+                if (!_isEmbeddedInInterlayer)
+                {
+                    var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                    wp.hwndInsertAfter = NativeMethods.HWND_BOTTOM;
+                    wp.flags &= ~NativeMethods.SWP_NOZORDER;
+                    wp.flags |= NativeMethods.SWP_NOACTIVATE;
+                    Marshal.StructureToPtr(wp, m.LParam, false);
+                }
             }
             base.WndProc(ref m);
         }
@@ -1695,6 +1713,9 @@ namespace DeskFences
 
         internal bool IsEmbeddedInInterlayer { get { return _isEmbeddedInInterlayer; } }
         internal int SendToBottomSetWindowPosCount { get; private set; }
+        internal Func<bool> IsWinDDiagActiveFunc;
+        internal Action<string> WinDDiagSink;
+        internal string DiagTitle;
 
         internal bool IsOrderedInInterlayer()
         {
@@ -2302,6 +2323,12 @@ namespace DeskFences
             DpiScale = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
             RebuildFonts();
             Backdrop = new FenceBackdropForm();
+            Backdrop.DiagTitle = config != null ? config.Title : "?";
+            if (_manager != null)
+            {
+                Backdrop.IsWinDDiagActiveFunc = () => _manager.IsWinDDiagActive;
+                Backdrop.WinDDiagSink = _manager.RecordWinDDiag;
+            }
 
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -2508,18 +2535,28 @@ namespace DeskFences
                 m.Result = (IntPtr)NativeMethods.MA_NOACTIVATE;
                 return;
             }
-            if (m.Msg == NativeMethods.WM_SHOWWINDOW && m.WParam == IntPtr.Zero &&
-                _desktopVisible && !_hidingIntentionally && !Disposing && !IsDisposed)
+            if (m.Msg == NativeMethods.WM_SHOWWINDOW)
             {
-                // Prevent Windows Show-Desktop / parent-closing notifications from momentarily hiding visible cards.
-                m.Result = IntPtr.Zero;
-                return;
+                bool blockHide = m.WParam == IntPtr.Zero && _desktopVisible && !_hidingIntentionally && !Disposing && !IsDisposed;
+                if (_manager != null && _manager.IsWinDDiagActive)
+                {
+                    _manager.RecordWinDDiag(string.Format("SHOWWIN title={0} show={1} reason={2} blocked={3}",
+                        Config != null ? Config.Title : "?", m.WParam.ToInt64(), m.LParam.ToInt64(), blockHide ? 1 : 0));
+                }
+                if (blockHide)
+                {
+                    // Prevent Windows Show-Desktop / parent-closing notifications from momentarily hiding visible cards.
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
             }
             if (m.Msg == NativeMethods.WM_SYSCOMMAND)
             {
                 // Never let Win+D / Win+M minimize a desktop fence overlay!
                 if ((m.WParam.ToInt64() & 0xFFF0) == NativeMethods.SC_MINIMIZE)
                 {
+                    if (_manager != null && _manager.IsWinDDiagActive)
+                        _manager.RecordWinDDiag("SYS_MIN_BLOCKED title=" + (Config != null ? Config.Title : "?"));
                     m.Result = IntPtr.Zero;
                     return;
                 }
@@ -2527,30 +2564,39 @@ namespace DeskFences
             else if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
             {
                 var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                uint rawFlags = wp.flags;
+                IntPtr rawAfter = wp.hwndInsertAfter;
+                bool strippedHide = false;
                 if (_desktopVisible && !_hidingIntentionally && !Disposing && !IsDisposed && (wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
                 {
                     // Prevent Windows Win+D Show-Desktop transitions from momentarily hiding visible fence chrome.
                     wp.flags &= ~NativeMethods.SWP_HIDEWINDOW;
+                    strippedHide = true;
                 }
+                string branch;
                 if (_applyingZOrderAnchor)
                 {
                     wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
+                    branch = "applying";
                 }
                 else if (_oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible)
                 {
                     // Preserve Z-order directly above OldSlotMaskForm during drag moves so the moving fence
                     // never slips behind the stationary old-slot wallpaper mask and never moves DesktopOwner.
                     wp.flags |= NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOOWNERZORDER;
+                    branch = "mask";
                 }
                 else if ((wp.flags & NativeMethods.SWP_NOZORDER) != 0)
                 {
                     // Caller only moves/resizes/repaints without requesting Z-order change: do not churn Z-order.
+                    branch = "noz";
                 }
                 else if ((wp.flags & NativeMethods.SWP_NOACTIVATE) != 0)
                 {
                     // Windows is atomically raising/lowering DesktopOwner together with its owned fences
                     // (e.g. Win+D Show Desktop): do NOT fight Windows' atomic wp.hwndInsertAfter, eliminating
                     // the 1-frame header flicker on Win+D! EnsureChromeAboveDesktop repairs any edge cases.
+                    branch = "noact";
                 }
                 else
                 {
@@ -2558,6 +2604,15 @@ namespace DeskFences
                     wp.hwndInsertAfter = _manager != null ? _manager.GetDesktopChromeInsertAfter(Handle) : NativeMethods.HWND_BOTTOM;
                     wp.flags &= ~NativeMethods.SWP_NOZORDER;
                     wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
+                    branch = "reanchor";
+                }
+                if (_manager != null && _manager.IsWinDDiagActive &&
+                    (strippedHide || (rawFlags & NativeMethods.SWP_NOZORDER) == 0 || (rawFlags & (NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_SHOWWINDOW)) != 0))
+                {
+                    _manager.RecordWinDDiag(string.Format("WPC title={0} flags=0x{1:X} rawAfter={2} outAfter={3} br={4} stripH={5} v={6} ic={7}",
+                        Config != null ? Config.Title : "?", rawFlags,
+                        _manager.DescribeWindowBrief(rawAfter), _manager.DescribeWindowBrief(wp.hwndInsertAfter),
+                        branch, strippedHide ? 1 : 0, NativeMethods.IsWindowVisible(Handle) ? 1 : 0, NativeMethods.IsIconic(Handle) ? 1 : 0));
                 }
                 Marshal.StructureToPtr(wp, m.LParam, false);
             }
@@ -3807,6 +3862,8 @@ namespace DeskFences
         private void RedrawLayeredSurfaceAt(Rectangle targetBounds, bool fastAnim)
         {
             if (!IsHandleCreated || targetBounds.Width <= 4 || targetBounds.Height <= 4) return;
+            if (_manager != null && _manager.IsWinDDiagActive)
+                _manager.RecordWinDDiag("REDRAW title=" + (Config != null ? Config.Title : "?") + " fast=" + (fastAnim ? 1 : 0));
             _lastLayeredWasFastAnim = fastAnim;
             if (_layeredDib == null) _layeredDib = new NativeMethods.ReusableLayeredDib();
             bool ok = _layeredDib.DrawAndPresent(
