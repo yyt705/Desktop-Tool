@@ -3381,20 +3381,24 @@ namespace DeskFences
                 }
             }
 
-            // 3. Whisper-thin hairline separating header & body (fades cleanly to 0 at 100% transparency)
-            double rimScale = opacityPct <= 0 ? 0.0 : Math.Pow(Math.Max(0, Math.Min(100, opacityPct)) / 100.0, 0.45);
-            int divA = (int)Math.Round(theme.DividerColor.A * rimScale);
+            // 3. Whisper-thin hairline separating header & body (stays subtly visible even at 100% transparency)
+            double opFrac = Math.Max(0, Math.Min(100, opacityPct)) / 100.0;
+            double rimScale = 0.65 + 0.35 * Math.Pow(opFrac, 0.55);
+            double clearOutlineBoost = opacityPct >= 20 ? 0.0 : (20 - Math.Max(0, opacityPct)) / 20.0;
+            int divA = (int)Math.Round(theme.DividerColor.A * (0.55 + 0.45 * Math.Pow(opFrac, 0.55)));
+            if (clearOutlineBoost > 0.0 && theme.StyleKind != CardStyleKind.Frameless)
+                divA = Math.Max(divA, (int)Math.Round(42 * clearOutlineBoost));
             if (divA > 1)
             {
                 int divInset = Math.Min((int)(12 * DpiScale), Math.Max(4, w / 6));
-                using (Pen divPen = new Pen(Color.FromArgb(divA, theme.DividerColor), 1f))
+                using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
                 {
                     g.DrawLine(divPen, divInset, hh - 1, w - divInset, hh - 1);
                 }
             }
 
-            // 4. Signature card elevation / specular rim (fades smoothly to invisible at 100% transparency)
-            DrawLiquidGlassRim(g, theme, w, h, cr, rimScale);
+            // 4. Signature card elevation / specular rim (ALWAYS retains a refined, clearly legible boundary even at 100% transparency!)
+            DrawLiquidGlassRim(g, theme, w, h, cr, rimScale, clearOutlineBoost);
 
             // 5. Minimalist card type header icon (adapts smoothly even on double-flush 3x3 ~75px narrow cards)
             bool ultraCompactHdr = w < (int)Math.Round(110 * DpiScale);
@@ -3486,7 +3490,7 @@ namespace DeskFences
             }
         }
 
-        private void DrawLiquidGlassRim(Graphics g, FenceTheme theme, int w, int h, int cr, double rimScale = 1.0)
+        private void DrawLiquidGlassRim(Graphics g, FenceTheme theme, int w, int h, int cr, double rimScale = 1.0, double clearOutlineBoost = 0.0)
         {
             Rectangle outerR = new Rectangle(0, 0, w - 1, h - 1);
             if (outerR.Width <= 4 || outerR.Height <= 4) return;
@@ -3500,8 +3504,13 @@ namespace DeskFences
                 return;
             }
 
-            if (rimScale <= 0.01) return;
+            if (rimScale <= 0.01 && clearOutlineBoost <= 0.01) return;
             Func<Color, Color> sc = c => Color.FromArgb(Math.Max(0, Math.Min(255, (int)Math.Round(c.A * rimScale))), c.R, c.G, c.B);
+            // At ultra-high transparency (80%..100%), blend in a refined dual-tone contrast hairline
+            // (soft dark outer contact stroke + subtle luminous inner stroke) so card boundaries stay
+            // crisp and unmistakable over BOTH light and dark desktop wallpapers!
+            int minDarkEdgeA = (int)Math.Round(54 * clearOutlineBoost);
+            int minLightRimA = (int)Math.Round(122 * clearOutlineBoost);
 
             // Frameless style: no outer frame — just a refined glowing accent hairline beneath header
             if (theme.StyleKind == CardStyleKind.Frameless)
@@ -3510,22 +3519,30 @@ namespace DeskFences
             // Win11 Mica & Win11 Acrylic: authentic Fluent 2 ControlElevationBorder (soft ambient shadow + directional 1px card stroke)
             if (theme.StyleKind == CardStyleKind.Win11Mica || theme.StyleKind == CardStyleKind.Win11Acrylic)
             {
+                int darkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 24 : 62) * rimScale), minDarkEdgeA);
                 using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
-                using (Pen softEdge = new Pen(sc(Color.FromArgb(theme.IsLightMenu ? 20 : 62, 0, 0, 0)), 1f))
+                using (Pen softEdge = new Pen(Color.FromArgb(darkA, 0, 0, 0), 1f))
                     g.DrawPath(softEdge, shadowPath);
-                Color topStroke = sc(theme.IsLightMenu
-                    ? Color.FromArgb(205, 255, 255, 255)
-                    : Color.FromArgb(52, 255, 255, 255));
-                Color botStroke = sc(theme.IsLightMenu
+                Color topStroke = Color.FromArgb(
+                    Math.Max((int)Math.Round((theme.IsLightMenu ? 205 : 64) * rimScale), minLightRimA),
+                    255, 255, 255);
+                Color midRaw = sc(theme.RimMid);
+                Color midStroke = clearOutlineBoost > 0.0
+                    ? Color.FromArgb(Math.Max(midRaw.A, (int)Math.Round(96 * clearOutlineBoost)), 255, 255, 255)
+                    : midRaw;
+                Color botRaw = sc(theme.IsLightMenu
                     ? Color.FromArgb(32, 0, 0, 0)
-                    : Color.FromArgb(24, 255, 255, 255));
+                    : Color.FromArgb(30, 255, 255, 255));
+                Color botStroke = clearOutlineBoost > 0.0
+                    ? Color.FromArgb(Math.Max(botRaw.A, (int)Math.Round(84 * clearOutlineBoost)), 255, 255, 255)
+                    : botRaw;
                 using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
                 using (LinearGradientBrush elevGrad = new LinearGradientBrush(rimR, topStroke, botStroke, 90f))
                 {
                     elevGrad.InterpolationColors = new ColorBlend(3)
                     {
-                        Colors = new[] { topStroke, sc(theme.RimMid), botStroke },
-                        Positions = new[] { 0.0f, 0.16f, 1.0f }
+                        Colors = new[] { topStroke, midStroke, botStroke },
+                        Positions = new[] { 0.0f, 0.18f, 1.0f }
                     };
                     using (Pen elevPen = new Pen(elevGrad, Math.Max(1.0f, 1.05f * DpiScale)))
                         g.DrawPath(elevPen, rimPath);
@@ -3536,19 +3553,25 @@ namespace DeskFences
             // Minimal Matte / Warm Paper: clean architectural 1px border (no exaggerated glass glare)
             if (theme.StyleKind != CardStyleKind.LiquidGlass)
             {
+                int darkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 28 : 54) * rimScale), minDarkEdgeA);
                 using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
-                using (Pen softEdge = new Pen(sc(Color.FromArgb(theme.IsLightMenu ? 26 : 52, 0, 0, 0)), 1f))
+                using (Pen softEdge = new Pen(Color.FromArgb(darkA, 0, 0, 0), 1f))
                     g.DrawPath(softEdge, shadowPath);
+                Color flatBase = sc(theme.RimTopLeft);
+                Color flatStroke = clearOutlineBoost > 0.0
+                    ? Color.FromArgb(Math.Max(flatBase.A, minLightRimA), 255, 255, 255)
+                    : flatBase;
                 using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
-                using (Pen flatPen = new Pen(sc(theme.RimTopLeft), Math.Max(1.0f, 1.05f * DpiScale)))
+                using (Pen flatPen = new Pen(flatStroke, Math.Max(1.0f, 1.05f * DpiScale)))
                     g.DrawPath(flatPen, rimPath);
                 return;
             }
 
             // Authentic Apple iOS 26 Liquid Glass layered Fresnel specular rim:
             // 1. Subtle outer depth contact hairline so the glass lens floats in 3D over wallpaper
+            int glassDarkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 42 : 68) * rimScale), minDarkEdgeA);
             using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
-            using (Pen darkEdge = new Pen(sc(Color.FromArgb(theme.IsLightMenu ? 42 : 68, 0, 0, 0)), Math.Max(1f, 1.0f * DpiScale)))
+            using (Pen darkEdge = new Pen(Color.FromArgb(glassDarkA, 0, 0, 0), Math.Max(1f, 1.0f * DpiScale)))
                 g.DrawPath(darkEdge, shadowPath);
 
             // 2. Primary directional studio specular glass rim (135° bright key light + 315° bounce light,

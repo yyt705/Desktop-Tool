@@ -929,6 +929,31 @@ namespace DeskFences
                         Check(solidSlice != null && solidSlice.GetPixel(110, 90).A == 255,
                             "0% transparency (internal opacityPct=100) must render fully opaque (Alpha=255) interior.");
                     }
+
+                    // At 100% transparency (internal opacityPct=0), interior MUST remain pure transparent (Alpha==0 on icon fence)
+                    // while the outer/inner rounded card border MUST stay clearly visible (Alpha >= 45) across all framed styles!
+                    foreach (string borderThemeId in new[] { "win11_mica_light", "win11_mica_dark", "acrylic_light", "liquid_clear", "minimal_light" })
+                    {
+                        var transFc = new FenceConfig { Id = "t_border_" + borderThemeId, Title = "纯透明分区", CardKind = CardKinds.Icons, ThemeId = borderThemeId };
+                        transFc.SetTransparencyPercent(100);
+                        using (var tf = new FenceChromeForm(uniMgr, transFc))
+                        {
+                            tf.Size = new Size(220, 180);
+                            using (var tbmp = new Bitmap(220, 180, PixelFormat.Format32bppPArgb))
+                            {
+                                using (var tg = Graphics.FromImage(tbmp))
+                                    tf.DrawLayeredSurface(tg);
+                                Color interiorPx = tbmp.GetPixel(110, 110);
+                                Check(interiorPx.A == 0,
+                                    "100% transparent icon fence interior must remain strictly Alpha==0 click-through for " + borderThemeId);
+                                int maxBorderAlpha = Math.Max(
+                                    Math.Max(tbmp.GetPixel(0, 90).A, tbmp.GetPixel(1, 90).A),
+                                    Math.Max(tbmp.GetPixel(110, 179).A, tbmp.GetPixel(110, 178).A));
+                                Check(maxBorderAlpha >= 45,
+                                    "100% transparent card MUST still render a clearly visible boundary border (Alpha>=45) for " + borderThemeId + ", got " + maxBorderAlpha);
+                            }
+                        }
+                    }
                 }
             }
 
