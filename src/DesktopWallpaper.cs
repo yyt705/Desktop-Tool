@@ -1802,9 +1802,9 @@ namespace DeskFences
 
             int sw = sliceLocalRect.Width;
             int sh = sliceLocalRect.Height;
-            int step = renderDownscale >= 2 ? 2 : 1;
-            int outW = step == 1 ? sw : Math.Max(2, (sw + 1) / 2);
-            int outH = step == 1 ? sh : Math.Max(2, (sh + 1) / 2);
+            int step = Math.Max(1, Math.Min(4, renderDownscale));
+            int outW = step == 1 ? sw : Math.Max(2, (sw + step - 1) / step);
+            int outH = step == 1 ? sh : Math.Max(2, (sh + step - 1) / step);
             float stepScaleX = (float)sw / outW;
             float stepScaleY = (float)sh / outH;
             float d = Math.Max(1f, dpiScale);

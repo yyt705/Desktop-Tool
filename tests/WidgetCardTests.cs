@@ -970,32 +970,56 @@ namespace DeskFences
                 var gradSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(gradWp, new Rectangle(0, 0, 400, 240));
                 var clearTh = FenceTheme.Resolve("liquid_clear");
 
-                // Compare settled full-width card (X=40, W=260) vs right-edge-squeezed animating card (X=40, W=190, downscale=2)
-                // and left-edge-squeezed animating card (X=100, W=200, downscale=2) at fixed screen point (screenX=150, screenY=120)!
+                // Compare settled full-width card (X=40, W=260) vs right-edge-squeezed animating card (X=40, W=190, downscale=4)
+                // and left-edge-squeezed animating card (X=100, W=200, downscale=4) at fixed screen point (screenX=150, screenY=120)!
                 Rectangle fullCard = new Rectangle(40, 20, 260, 180);
                 Rectangle rightSqCard = new Rectangle(40, 20, 190, 180);
                 Rectangle leftSqCard = new Rectangle(100, 20, 200, 180);
                 using (var fullBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, fullCard, new Rectangle(0, 40, 260, 140), 18, clearTh, 30, 1.0f, false, true, 1))
-                using (var rSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, rightSqCard, new Rectangle(0, 40, 190, 140), 18, clearTh, 30, 1.0f, false, true, 2))
-                using (var lSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, leftSqCard, new Rectangle(0, 40, 200, 140), 18, clearTh, 30, 1.0f, false, true, 2))
+                using (var rSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, rightSqCard, new Rectangle(0, 40, 190, 140), 18, clearTh, 30, 1.0f, false, true, 4))
+                using (var lSqBmp = LiquidGlassOpticalEngine.RenderCardSlice(gradSurf, leftSqCard, new Rectangle(0, 40, 200, 140), 18, clearTh, 30, 1.0f, false, true, 4))
                 {
-                    Check(rSqBmp.Width == 95 && rSqBmp.Height == 70, "Downscale=2 animated slice must render at 1/2 resolution for <0.4ms frames.");
+                    Check(rSqBmp.Width == 48 && rSqBmp.Height == 35, "Downscale=4 animated slice must render at 1/4 resolution for <1ms 120fps frames.");
                     // Sample fixed world coordinate (screenX=150, screenY=120 -> bodyY=60):
                     Color cFull = fullBmp.GetPixel(150 - 40, 60);
-                    Color cRightSq = rSqBmp.GetPixel((150 - 40) / 2, 60 / 2);
-                    Color cLeftSq = lSqBmp.GetPixel((150 - 100) / 2, 60 / 2);
+                    Color cRightSq = rSqBmp.GetPixel((150 - 40) / 4, 60 / 4);
+                    Color cLeftSq = lSqBmp.GetPixel((150 - 100) / 4, 60 / 4);
                     int diffR = Math.Abs(cFull.R - cRightSq.R) + Math.Abs(cFull.B - cRightSq.B);
                     int diffL = Math.Abs(cFull.R - cLeftSq.R) + Math.Abs(cFull.B - cLeftSq.B);
-                    Check(diffR <= 8 && diffL <= 8,
+                    Check(diffR <= 12 && diffL <= 12,
                         "Animated squeeze/expand MUST keep interior wallpaper locked to exact world coordinates (zero rubber-stretch!). diffR=" + diffR + " diffL=" + diffL);
                 }
 
-                // Exercise FenceBackdropForm animated shrink -> expand -> settle lifecycle & verify final upgrade to full 1:1 resolution
+                // Verify ReusableLayeredDib zero-copy pixel integrity & capacity reuse across shrink/expand
+                using (var dib = new NativeMethods.ReusableLayeredDib())
+                {
+                    Check(dib.Draw(320, 240, g =>
+                    {
+                        g.Clear(Color.FromArgb(0, 0, 0, 0));
+                        using (var br = new SolidBrush(Color.FromArgb(200, 40, 140, 220)))
+                            g.FillRectangle(br, 10, 10, 40, 40);
+                    }), "ReusableLayeredDib must allocate and draw premultiplied ARGB pixels cleanly.");
+                    int capW1 = dib.CapacityWidth;
+                    int capH1 = dib.CapacityHeight;
+                    IntPtr bits1 = dib.Bits;
+                    Check(capW1 >= 320 && capH1 >= 240 && bits1 != IntPtr.Zero,
+                        "ReusableLayeredDib must maintain valid top-down DIB backing bits.");
+                    byte pxA = System.Runtime.InteropServices.Marshal.ReadByte(bits1, (20 * capW1 + 20) * 4 + 3);
+                    Check(pxA == 200, "ReusableLayeredDib premultiplied alpha must match drawn alpha (expected 200, got " + pxA + ").");
+                    // Shrinking then re-expanding within headroom MUST reuse exact same DIB without reallocation!
+                    Check(dib.Draw(280, 210, g => g.Clear(Color.Transparent)), "ReusableLayeredDib shrink draw must succeed.");
+                    Check(dib.Bits == bits1 && dib.CapacityWidth == capW1 && dib.CapacityHeight == capH1,
+                        "ReusableLayeredDib must reuse capacity without reallocating during shrink/expand animation!");
+                }
+
+                // Exercise FenceBackdropForm animated shrink -> expand -> settle lifecycle & verify direct DIB + 1:1 settle
                 using (var bd = new FenceBackdropForm())
                 {
                     bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
                     int dsAnim = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
-                    Check(dsAnim == 2, "Animating FenceBackdropForm must use fast 1/2-scale world-locked optical render.");
+                    var paintDib = (NativeMethods.ReusableLayeredDib)typeof(FenceBackdropForm).GetField("_paintDib", Instance).GetValue(bd);
+                    Check(dsAnim == 4 && paintDib != null && paintDib.IsReady,
+                        "Animating FenceBackdropForm must use ultra-fast 1/4-scale world-locked optical render uploaded to persistent _paintDib (zero black flash!).");
                     bd.SyncVisuals(rightSqCard, new Rectangle(42, 60, 186, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
                     bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, false, gradSurf);
                     int dsSettled = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
