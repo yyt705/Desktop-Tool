@@ -1304,6 +1304,35 @@ namespace DeskFences
                         Check(topPx.A > 0 && midPx.A > 0 && botPx.A > 0,
                             string.Format("Expanded Wing-on-Chrome must be continuous from header to bottom (straight border, zero zigzag)! Got A=({0},{1},{2})",
                                 topPx.A, midPx.A, botPx.A));
+                        // Verify exact pixel-by-pixel complementary partition around the old bottom-left rounded
+                        // corner arc of Backdrop (ZERO gap pixels -> no residual ghost corner arc, ZERO double-glass!)
+                        Rectangle coreScr = stationary.Backdrop.VisibleScreenBodyRect;
+                        int coreR = stationary.Backdrop.LastCornerRadius;
+                        Rectangle coreLoc = new Rectangle(
+                            coreScr.X - stationary.Left,
+                            coreScr.Y - stationary.Top,
+                            coreScr.Width,
+                            coreScr.Height);
+                        int cornerBand = Math.Min(coreR, Math.Min(coreLoc.Width / 2, coreLoc.Height));
+                        int gapPixels = 0, overlapPixels = 0;
+                        for (int ry = coreLoc.Height - cornerBand; ry < coreLoc.Height; ry++)
+                        {
+                            int k0, k1;
+                            NativeMethods.ReusableLayeredDib.ComputeBottomRoundedKeepRange(coreLoc.Width, coreLoc.Height, coreR, ry, out k0, out k1);
+                            bool onBottomBorderStroke = (ry >= coreLoc.Height - 2);
+                            for (int rx = 0; rx < cornerBand; rx++)
+                            {
+                                bool backdropOpaque = (rx >= k0 && rx < k1);
+                                // Glass wing pixels have Alpha >= 40; ignore invisible Alpha<=5 resize-hit rim & bottom 2px border stroke
+                                bool chromeGlass = surfaceBmp.GetPixel(coreLoc.X + rx, coreLoc.Y + ry).A > 15;
+                                if (!backdropOpaque && !chromeGlass) gapPixels++;
+                                if (!onBottomBorderStroke && backdropOpaque && chromeGlass) overlapPixels++;
+                            }
+                        }
+                        Check(gapPixels == 0 && overlapPixels == 0,
+                            string.Format("Old rounded corner arc must have ZERO gap pixels and ZERO double-glass overlap! Got gap={0} overlap={1}",
+                                gapPixels, overlapPixels));
+
                         // Inner col 9 center is over stationary Backdrop core -> must stay strictly Alpha==0 (no double-glass!)
                         int innerFreeX = Math.Max(stationary.RegionBorderThickness + 10, (grid.OriginX + 9 * Cell + Cell / 2) - stationary.Left);
                         int innerFreeY = stationary.HeaderHeight + Math.Max(10, (stationary.Height - stationary.HeaderHeight) / 2);

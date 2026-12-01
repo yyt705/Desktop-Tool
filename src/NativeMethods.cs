@@ -755,37 +755,66 @@ namespace DeskFences
                 }
             }
 
-            public void ApplyBottomRoundedColorKey(int width, int height, int cornerRadius)
+            /// <summary>
+            /// Single source of truth for the exact integer horizontal opaque pixel span [keepX0, keepX1)
+            /// on row <paramref name="y"/> of a bottom-rounded backdrop DIB. Shared by ApplyBottomRoundedColorKey,
+            /// ApplyHorizontalCropColorKey, and FenceChromeForm's Wing-on-Chrome exclusion so Backdrop and
+            /// Chrome wing form a mathematically exact complementary pixel partition (0 gap, 0 double-glass).
+            /// </summary>
+            internal static void ComputeBottomRoundedKeepRange(int width, int height, int cornerRadius, int y, out int keepX0, out int keepX1)
             {
-                if (!IsReady || width <= 0 || height <= 0 || cornerRadius <= 0) return;
+                keepX0 = 0;
+                keepX1 = width;
+                if (width <= 0 || height <= 0 || cornerRadius <= 0 || y < 0 || y >= height)
+                    return;
                 int r = Math.Min(cornerRadius, Math.Min(width / 2, height));
                 if (r <= 1) return;
+                int yStart = Math.Max(0, height - r);
+                if (y < yStart) return;
+
                 float rf = r - 0.35f;
                 float r2 = rf * rf;
                 float cxL = r - 0.5f;
                 float cxR = width - r - 0.5f;
                 float cyB = height - r - 0.5f;
+                float dy = y - cyB;
+                if (dy <= 0f) return;
+                float dy2 = dy * dy;
+
+                int x0 = 0;
+                while (x0 < r)
+                {
+                    float dx = cxL - x0;
+                    if (dx <= 0f || (dx * dx + dy2) <= r2) break;
+                    x0++;
+                }
+                int x1 = width;
+                while (x1 > width - r)
+                {
+                    int px = x1 - 1;
+                    float dx = px - cxR;
+                    if (dx <= 0f || (dx * dx + dy2) <= r2) break;
+                    x1--;
+                }
+                keepX0 = x0;
+                keepX1 = Math.Max(x0, x1);
+            }
+
+            public void ApplyBottomRoundedColorKey(int width, int height, int cornerRadius)
+            {
+                if (!IsReady || width <= 0 || height <= 0 || cornerRadius <= 0) return;
+                int r = Math.Min(cornerRadius, Math.Min(width / 2, height));
+                if (r <= 1) return;
                 int yStart = Math.Max(0, height - r);
                 for (int y = yStart; y < height; y++)
                 {
-                    float dy = y - cyB;
-                    if (dy <= 0f) continue;
-                    float dy2 = dy * dy;
+                    int keepX0, keepX1;
+                    ComputeBottomRoundedKeepRange(width, height, cornerRadius, y, out keepX0, out keepX1);
                     int rowByteOff = y * _capW * 4;
-                    // Bottom-left rounded corner cutout -> 0x00000000 (hardware transparent under LWA_COLORKEY=0)
-                    for (int x = 0; x < r; x++)
-                    {
-                        float dx = cxL - x;
-                        if (dx > 0f && (dx * dx + dy2) > r2)
-                            Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                    }
-                    // Bottom-right rounded corner cutout -> 0x00000000
-                    for (int x = width - r; x < width; x++)
-                    {
-                        float dx = x - cxR;
-                        if (dx > 0f && (dx * dx + dy2) > r2)
-                            Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                    }
+                    for (int x = 0; x < keepX0; x++)
+                        Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                    for (int x = keepX1; x < width; x++)
+                        Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
                 }
             }
 
@@ -802,40 +831,15 @@ namespace DeskFences
                 int keepW = kR - kL;
                 for (int y = 0; y < height; y++)
                 {
+                    int relX0, relX1;
+                    ComputeBottomRoundedKeepRange(keepW, height, cornerRadius, y, out relX0, out relX1);
+                    int absKeep0 = kL + relX0;
+                    int absKeep1 = kL + relX1;
                     int rowByteOff = y * _capW * 4;
-                    for (int x = 0; x < kL; x++)
+                    for (int x = 0; x < absKeep0; x++)
                         Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                    for (int x = kR; x < totalW; x++)
+                    for (int x = absKeep1; x < totalW; x++)
                         Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                }
-                int r = Math.Min(cornerRadius, Math.Min(keepW / 2, height));
-                if (r > 1 && keepW > 0)
-                {
-                    float rf = r - 0.35f;
-                    float r2 = rf * rf;
-                    float cxL = kL + r - 0.5f;
-                    float cxR = kR - r - 0.5f;
-                    float cyB = height - r - 0.5f;
-                    int yStart = Math.Max(0, height - r);
-                    for (int y = yStart; y < height; y++)
-                    {
-                        float dy = y - cyB;
-                        if (dy <= 0f) continue;
-                        float dy2 = dy * dy;
-                        int rowByteOff = y * _capW * 4;
-                        for (int x = kL; x < kL + r; x++)
-                        {
-                            float dx = cxL - x;
-                            if (dx > 0f && (dx * dx + dy2) > r2)
-                                Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                        }
-                        for (int x = kR - r; x < kR; x++)
-                        {
-                            float dx = x - cxR;
-                            if (dx > 0f && (dx * dx + dy2) > r2)
-                                Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
-                        }
-                    }
                 }
             }
 

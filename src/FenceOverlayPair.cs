@@ -3907,10 +3907,22 @@ namespace DeskFences
                                     _backdropCoreScreenRect.Y - cardBounds.Y,
                                     _backdropCoreScreenRect.Width,
                                     _backdropCoreScreenRect.Height);
-                                using (GraphicsPath coreClip = CreateBottomRoundedPath(coreLocal, Math.Max(1, _backdropCoreCornerR)))
+                                overlayReg.Union(bodyClip);
+                                // Exclude the EXACT per-row opaque pixel mask of FenceBackdropForm (shared with
+                                // ApplyBottomRoundedColorKey / ApplyHorizontalCropColorKey) so every single pixel
+                                // around the old rounded corner arc is partitioned 1:1 with ZERO gap & ZERO double-glass!
+                                int coreR = Math.Max(1, _backdropCoreCornerR);
+                                int effR = Math.Min(coreR, Math.Min(coreLocal.Width / 2, coreLocal.Height));
+                                int straightH = Math.Max(0, coreLocal.Height - (effR > 1 ? effR : 0));
+                                if (straightH > 0)
+                                    overlayReg.Exclude(new Rectangle(coreLocal.X, coreLocal.Y, coreLocal.Width, straightH));
+                                for (int rowY = straightH; rowY < coreLocal.Height; rowY++)
                                 {
-                                    overlayReg.Union(bodyClip);
-                                    overlayReg.Exclude(coreClip);
+                                    int keepX0, keepX1;
+                                    NativeMethods.ReusableLayeredDib.ComputeBottomRoundedKeepRange(
+                                        coreLocal.Width, coreLocal.Height, coreR, rowY, out keepX0, out keepX1);
+                                    if (keepX1 > keepX0)
+                                        overlayReg.Exclude(new Rectangle(coreLocal.X + keepX0, coreLocal.Y + rowY, keepX1 - keepX0, 1));
                                 }
                             }
                             if (hasBridge)
