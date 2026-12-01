@@ -1541,6 +1541,61 @@ namespace DeskFences
                     Check(bmp.GetPixel(2, 2).A > 0, "Liquid Glass popup menu must paint translucent surface and specular top rim.");
                 }
             }
+
+            // 6. Stationary 3-dots invariant during Liquid Glass capsule hover bloom (regression gate for v1.13.3):
+            //    Hovering the '...' menu button must bloom ONLY the translucent pill while keeping all 3 dots rock-solid in place!
+            var dotCfg = new FenceConfig { Id = "t_menu_dots", Title = "网络", CardKind = CardKinds.Icons, ThemeId = "liquid_clear" };
+            dotCfg.SetTransparencyPercent(40);
+            using (var dotForm = new FenceChromeForm(null, dotCfg))
+            using (var brightBg = new Bitmap(260, 160, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(brightBg)) g.Clear(Color.FromArgb(236, 240, 246));
+                dotForm.TestOpticalSurfaceOverride = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(brightBg, new Rectangle(0, 0, 260, 160));
+                Rectangle cardR = new Rectangle(0, 0, 260, 160);
+                var mGetMenuRect = typeof(FenceChromeForm).GetMethod("GetMenuButtonRect", Instance, null, new[] { typeof(int) }, null);
+                Rectangle menuR = (Rectangle)mGetMenuRect.Invoke(dotForm, new object[] { cardR.Width });
+                var fHover = typeof(FenceChromeForm).GetField("_hoverMenuBtn", Instance);
+                var fScale = typeof(FenceChromeForm).GetField("_menuPillScale", Instance);
+
+                Func<bool, double, PointF> measureDotCentroid = (hover, scale) =>
+                {
+                    fHover.SetValue(dotForm, hover);
+                    fScale.SetValue(dotForm, scale);
+                    using (var b = new Bitmap(cardR.Width, cardR.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(b))
+                    {
+                        dotForm.DrawLayeredSurface(g, cardR, false);
+                        double sx = 0, sy = 0, sw = 0;
+                        for (int y = menuR.Top + 2; y < menuR.Bottom - 2; y++)
+                        {
+                            for (int x = menuR.Left + 2; x < menuR.Right - 2; x++)
+                            {
+                                Color c = b.GetPixel(x, y);
+                                double luma = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                                double darkness = Math.Max(0.0, 200.0 - luma);
+                                if (darkness > 25.0)
+                                {
+                                    sx += x * darkness;
+                                    sy += y * darkness;
+                                    sw += darkness;
+                                }
+                            }
+                        }
+                        Check(sw > 100.0, "Menu '...' dots must be clearly rendered over bright Liquid Glass header.");
+                        return new PointF((float)(sx / sw), (float)(sy / sw));
+                    }
+                };
+
+                PointF cRest = measureDotCentroid(false, 1.0);
+                foreach (double sc in new[] { 1.035, 1.06, 1.085 })
+                {
+                    PointF cHov = measureDotCentroid(true, sc);
+                    double shift = Math.Sqrt(Math.Pow(cHov.X - cRest.X, 2) + Math.Pow(cHov.Y - cRest.Y, 2));
+                    Check(shift < 0.15,
+                        string.Format("Liquid Glass '...' menu dots must stay rock-solid stationary on hover (zero jitter)! scale={0:F3} rest=({1:F2},{2:F2}) hover=({3:F2},{4:F2}) shift={5:F3}",
+                            sc, cRest.X, cRest.Y, cHov.X, cHov.Y, shift));
+                }
+            }
         }
 
         internal static void Run(string dir)

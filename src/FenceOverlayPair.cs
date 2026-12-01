@@ -4502,30 +4502,28 @@ namespace DeskFences
                 }
             }
 
-            // 7. Floating Liquid Glass capsule button with jelly spring scale (or clean Win11 pill hover) + 3 dots
+            // 7. Floating Liquid Glass capsule button with sub-pixel centered pill bloom + rock-solid stationary 3 dots
             bool isLiquidCard = theme.StyleKind == CardStyleKind.LiquidGlass;
-            double pillScale = isLiquidCard ? Math.Max(0.84, Math.Min(1.22, _menuPillScale)) : 1.0;
-            Rectangle drawMenuRect = menuRect;
-            if (isLiquidCard && Math.Abs(pillScale - 1.0) > 0.005)
+            float cx = menuRect.Left + menuRect.Width / 2f;
+            float cy = menuRect.Top + menuRect.Height / 2f;
+            double pillScale = isLiquidCard ? Math.Max(0.88, Math.Min(1.16, _menuPillScale)) : 1.0;
+            if (isLiquidCard && (_hoverMenuBtn || Math.Abs(pillScale - 1.0) > 0.008))
             {
-                int sw = Math.Max(14, (int)Math.Round(menuRect.Width * pillScale));
-                int sh = Math.Max(14, (int)Math.Round(menuRect.Height * pillScale));
-                drawMenuRect = new Rectangle(
-                    menuRect.X + (menuRect.Width - sw) / 2,
-                    menuRect.Y + (menuRect.Height - sh) / 2,
-                    sw, sh);
-            }
-            if (isLiquidCard && (_hoverMenuBtn || Math.Abs(pillScale - 1.0) > 0.015))
-            {
-                int capR = Math.Max(6, drawMenuRect.Height / 2);
-                using (GraphicsPath mp = CreateRoundRectPath(drawMenuRect, capR))
+                float swF = Math.Max(14f, (float)(menuRect.Width * pillScale));
+                float shF = Math.Max(14f, (float)(menuRect.Height * pillScale));
+                RectangleF pillR = new RectangleF(cx - swF * 0.5f, cy - shF * 0.5f, swF, shF);
+                float vis = _hoverMenuBtn ? 1.0f : Math.Max(0f, Math.Min(1f, (float)(Math.Abs(pillScale - 1.0) / 0.06)));
+                using (GraphicsPath mp = CreateCapsulePathF(pillR))
                 {
-                    using (Brush hb = new SolidBrush(Color.FromArgb(hdrDarkShadow ? 62 : 118, 255, 255, 255)))
+                    int fillA = Math.Max(1, (int)Math.Round((hdrDarkShadow ? 58 : 112) * vis));
+                    using (Brush hb = new SolidBrush(Color.FromArgb(fillA, 255, 255, 255)))
                         g.FillPath(hb, mp);
+                    int rimA1 = Math.Max(1, (int)Math.Round((hdrDarkShadow ? 205 : 235) * vis));
+                    int rimA2 = Math.Max(0, (int)Math.Round(24 * vis));
                     using (LinearGradientBrush capRim = new LinearGradientBrush(
-                        drawMenuRect,
-                        Color.FromArgb(hdrDarkShadow ? 215 : 242, 255, 255, 255),
-                        Color.FromArgb(24, 220, 238, 255),
+                        pillR,
+                        Color.FromArgb(rimA1, 255, 255, 255),
+                        Color.FromArgb(rimA2, 220, 238, 255),
                         42f))
                     using (Pen cp = new Pen(capRim, 1f))
                         g.DrawPath(cp, mp);
@@ -4538,10 +4536,9 @@ namespace DeskFences
                     g.FillPath(hb, mp);
             }
 
-            float dotR = (ultraCompactHdr ? Math.Max(1.0f, 1.05f * DpiScale) : Math.Max(1.15f, 1.25f * DpiScale)) * (float)(0.5 + 0.5 * pillScale);
-            float dotGap = (ultraCompactHdr ? 3.1f : 4.4f) * DpiScale * (float)(0.6 + 0.4 * pillScale);
-            float cx = drawMenuRect.Left + drawMenuRect.Width / 2f;
-            float cy = drawMenuRect.Top + drawMenuRect.Height / 2f;
+            // Keep the 3 dots strictly fixed in place (exact constant center, radius & spacing — zero hover jitter!)
+            float dotR = ultraCompactHdr ? Math.Max(1.0f, 1.05f * DpiScale) : Math.Max(1.15f, 1.25f * DpiScale);
+            float dotGap = (ultraCompactHdr ? 3.1f : 4.4f) * DpiScale;
             using (Brush db = new SolidBrush(Color.FromArgb(_hoverMenuBtn ? 255 : 220, hdrTextColor)))
             {
                 for (int i = -1; i <= 1; i++)
@@ -4550,6 +4547,17 @@ namespace DeskFences
                     g.FillEllipse(db, dx, cy - dotR, dotR * 2, dotR * 2);
                 }
             }
+        }
+
+        private static GraphicsPath CreateCapsulePathF(RectangleF r)
+        {
+            var path = new GraphicsPath();
+            float d = Math.Min(r.Width, r.Height);
+            if (d <= 1f) { path.AddRectangle(r); return path; }
+            path.AddArc(r.X, r.Y, d, d, 90f, 180f);
+            path.AddArc(r.Right - d, r.Y, d, d, 270f, 180f);
+            path.CloseFigure();
+            return path;
         }
 
         private void DrawLiquidGlassRim(Graphics g, FenceTheme theme, int w, int h, int cr, double rimScale = 1.0, double clearOutlineBoost = 0.0)
@@ -5330,7 +5338,7 @@ namespace DeskFences
                 _hoverMenuBtn = hm;
                 if (isLiquid)
                 {
-                    _menuPillTargetScale = hm ? 1.12 : 1.0;
+                    _menuPillTargetScale = hm ? 1.06 : 1.0;
                     EnsureHoverFxRunning();
                 }
                 RedrawLayeredSurface();
