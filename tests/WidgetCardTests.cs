@@ -798,39 +798,51 @@ namespace DeskFences
                     "80% transparency must look genuinely sheer! Style=" + st + " alpha=" + aSheer);
             }
 
-            // 2d. Formal Win11 multi-style menu (Win11 Mica -> 4, Win11 Acrylic -> 3, Liquid Glass -> 7, Minimal -> 2, Warm Paper, Frameless)
+            // 2d. Canonical UI Design System taxonomy:
+            //   Section 1: Win11 亚克力 (3), Win11 云母 (4), 液态玻璃 (7)
+            //   Section 2: 新拟态 (2), 实体质感 (3), 极简主义 (5), 新粗野主义 (2)
             string pickedStyleId = null;
             var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("win11_mica_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
             Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动云母" && styleMenuItem.HasDropDownItems,
                 "Style menu must be formally titled '外观风格' with right-aligned active style hint.");
+            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
+            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3,
+                "Win11 Acrylic Flyout must expand into 3 variants (auto/light/dark).");
             var micaGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 云母");
             Check(micaGroupItem != null && micaGroupItem.HasDropDownItems && micaGroupItem.DropDownItems.Count == 4 && micaGroupItem.Checked,
                 "Win11 Mica must expand into 4 variants (auto/light/dark/tint) and show checked when active.");
-            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
-            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3,
-                "Win11 Acrylic must expand into 3 variants (auto/light/dark).");
             var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
             Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7,
                 "Liquid Glass must expand into a 7-color submenu.");
-            var skeuoGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "拟物卡片");
-            Check(skeuoGroupItem != null && skeuoGroupItem.HasDropDownItems && skeuoGroupItem.DropDownItems.Count == 3,
-                "Skeuomorphic style group must expand into 3 tactile physical card variants.");
-            var sharpGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "工业直角");
-            Check(sharpGroupItem != null && sharpGroupItem.HasDropDownItems && sharpGroupItem.DropDownItems.Count == 2,
-                "Sharp Industrial style group must expand into 2 sharp-corner architectural variants.");
-            var brutalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "波普硬边");
+            var neuGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "新拟态");
+            Check(neuGroupItem != null && neuGroupItem.HasDropDownItems && neuGroupItem.DropDownItems.Count == 2,
+                "Neumorphism (Soft UI) group must expand into light & dark variants.");
+            var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体质感");
+            Check(tactileGroupItem != null && tactileGroupItem.HasDropDownItems && tactileGroupItem.DropDownItems.Count == 3,
+                "Tactile Craft group must expand into 3 material variants (metal-linen, walnut-leather, warm paper).");
+            var minimalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "极简主义");
+            Check(minimalGroupItem != null && minimalGroupItem.HasDropDownItems && minimalGroupItem.DropDownItems.Count == 5,
+                "Minimalism group must expand into 5 variants (light, dark, Swiss sharp, blueprint sharp, frameless).");
+            var brutalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "新粗野主义");
             Check(brutalGroupItem != null && brutalGroupItem.HasDropDownItems && brutalGroupItem.DropDownItems.Count == 2,
-                "Neo-Brutalism style group must expand into 2 graphic hard-edge variants.");
-            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 12-18 DIP skeuo -> 20 DIP Liquid Glass)
+                "Neo-Brutalism group must expand into 2 graphic hard-edge variants.");
+            Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
+                "Style menu must cleanly separate Section 1 (OS & Glass) and Section 2 (Design Schools) with 1 separator.");
+            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 10-18 DIP tactile/neumorph -> 20 DIP Liquid Glass)
             Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
                   FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
                   FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
+                  FenceTheme.Resolve("acrylic_light").CornerRadiusDip == 8 &&
                   FenceTheme.Resolve("win11_mica_auto").CornerRadiusDip == 8 &&
-                  FenceTheme.Resolve("acrylic_auto").CornerRadiusDip == 10 &&
+                  FenceTheme.Resolve("skeuo_walnut").CornerRadiusDip == 10 &&
                   FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12 &&
                   FenceTheme.Resolve("skeuo_neumorph").CornerRadiusDip == 18 &&
+                  FenceTheme.Resolve("skeuo_neumorph_dark").CornerRadiusDip == 18 &&
                   FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 20,
                 "Distinct card styles must provide distinct corner-radius geometry across 2 DIP..20 DIP!");
+            Check(FenceTheme.Resolve("skeuo_walnut").EffectiveBodyTextColor.R < 80 &&
+                  FenceTheme.Resolve("skeuo_walnut").TextColor.R > 220,
+                "Walnut Leather dual-polarity theme must use cream ink on dark header and dark espresso ink on cream body.");
             var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
             Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
             roseVariantItem.PerformClick();
@@ -838,7 +850,7 @@ namespace DeskFences
             foreach (string themeId in new[] {
                 "win11_mica_auto", "win11_mica_light", "win11_mica_dark", "win11_mica_tint",
                 "acrylic_auto", "acrylic_light", "acrylic_dark",
-                "skeuo_linen", "skeuo_neumorph", "skeuo_walnut",
+                "skeuo_linen", "skeuo_neumorph", "skeuo_neumorph_dark", "skeuo_walnut",
                 "sharp_blueprint", "sharp_bauhaus",
                 "brutal_cream", "brutal_dark",
                 "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
@@ -856,6 +868,21 @@ namespace DeskFences
             var multiLoaded = AppConfig.Load(multiStylePath);
             Check(multiLoaded.GlobalThemeId == "win11_mica_auto" && multiLoaded.Fences.All(x => x.ThemeId == "win11_mica_auto"),
                 "Win11 Mica theme must persist cleanly across Save/Load without resetting to liquid_clear!");
+
+            // 2d-textbox. Native Win11 Fluent 2 inline TextBox: zero outer white ring around blue border + bottom 2px accent underline
+            using (var tbFont = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var popup = new InlineTextPopupForm(new Rectangle(40, 40, 180, 28), "工具", tbFont, FenceTheme.Resolve("acrylic_light", "#0078D4"), 1.0f, false, true))
+            using (var tbBmp = new Bitmap(180, 28, PixelFormat.Format32bppArgb))
+            {
+                popup.CreateControl();
+                popup.DrawToBitmap(tbBmp, new Rectangle(0, 0, 180, 28));
+                Color bottomAccentPx = tbBmp.GetPixel(90, 27);
+                Check(bottomAccentPx.R == 0 && bottomAccentPx.G == 120 && bottomAccentPx.B == 212,
+                    "Native Win11 Fluent 2 inline TextBox must render the 2px accent focus underline flush at the bottom edge (got " + bottomAccentPx + ").");
+                Color topInnerPx = tbBmp.GetPixel(90, 2);
+                Check(topInnerPx.R > 240 && topInnerPx.G > 240 && topInnerPx.B > 240,
+                    "Inline TextBox top edge must stay clean pure surface (no inset blue ring with white outer halo!).");
+            }
 
             // 2d-backup. Automatic rolling backup recovery & duplicate FenceConfig.Id deduplication!
             Check(File.Exists(AppConfig.GetBackupPath(multiStylePath)),

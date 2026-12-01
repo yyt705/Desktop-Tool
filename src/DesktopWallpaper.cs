@@ -2048,58 +2048,83 @@ namespace DeskFences
                             else
                             {
                                 SampleBilinear(blurBgr, surfW, surfH, baseSx, baseSy, out r, out g, out b);
-                                if (isLiquid)
-                                {
-                                    // Subtle 14% optical transmission keeps Liquid Glass lush & crystalline vs heavier frosted Acrylic
-                                    float rC, gC, bC;
-                                    SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
-                                    float cMix = 0.14f * (1f - opFrac * 0.55f);
-                                    float invCMix = 1f - cMix;
-                                    r = r * invCMix + rC * cMix;
-                                    g = g * invCMix + gC * cMix;
-                                    b = b * invCMix + bC * cMix;
-                                }
-                                r = r * invTint + tR * tintW;
-                                g = g * invTint + tG * tintW;
-                                b = b * invTint + tB * tintW;
-
                                 if (isAcrylic)
                                 {
+                                    // Authentic WinUI 3 Fluent Acrylic (Taskbar Calendar / Notification Flyout):
+                                    // Luminosity-lift + ambient chroma vibrancy boost (~1.40x light / ~1.24x dark) BEFORE milky tint
+                                    // so colorful desktop wallpapers glow in dreamy pastel tones behind the frosted panel!
+                                    float lum = r * 0.299f + g * 0.587f + b * 0.114f;
+                                    float sat = isDark ? 1.24f : 1.40f;
+                                    r = lum + (r - lum) * sat;
+                                    g = lum + (g - lum) * sat;
+                                    b = lum + (b - lum) * sat;
+                                    if (!isDark)
+                                    {
+                                        r = r * 0.62f + 96f;
+                                        g = g * 0.62f + 97f;
+                                        b = b * 0.62f + 99f;
+                                    }
+                                    else
+                                    {
+                                        r = r * 0.56f + 14f;
+                                        g = g * 0.56f + 15f;
+                                        b = b * 0.56f + 18f;
+                                    }
+                                    // Slightly denser top header vs luminous airy body (matches Win11 Flyout hierarchy)
+                                    float acrTint = isHeaderSlice ? Math.Min(1f, tintW * 1.12f) : tintW * 0.86f;
+                                    float invAcr = 1f - acrTint;
+                                    r = r * invAcr + tR * acrTint;
+                                    g = g * invAcr + tG * acrTint;
+                                    b = b * invAcr + tB * acrTint;
+
                                     // Authentic isotropic Win11 Acrylic micro-grain (32-bit Murmur-style avalanche, zero moire!)
                                     uint hNoise = unchecked((uint)(x * 374761393 + y * 668265263));
                                     hNoise = unchecked((hNoise ^ (hNoise >> 13)) * 1274126177u);
                                     hNoise ^= hNoise >> 16;
-                                    float grain = ((int)(hNoise & 31u) - 15.5f) * (isDark ? 0.34f : 0.28f);
+                                    float grain = ((int)(hNoise & 31u) - 15.5f) * (isDark ? 0.30f : 0.22f);
                                     r += grain; g += grain; b += grain;
                                 }
-                                else if (isSkeuo)
+                                else
                                 {
-                                    // Subtle physical material micro-craft for Skeuomorphic cards
+                                    if (isLiquid)
+                                    {
+                                        // Subtle 14% optical transmission keeps Liquid Glass lush & crystalline vs heavier frosted Acrylic
+                                        float rC, gC, bC;
+                                        SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
+                                        float cMix = 0.14f * (1f - opFrac * 0.55f);
+                                        float invCMix = 1f - cMix;
+                                        r = r * invCMix + rC * cMix;
+                                        g = g * invCMix + gC * cMix;
+                                        b = b * invCMix + bC * cMix;
+                                    }
+                                    r = r * invTint + tR * tintW;
+                                    g = g * invTint + tG * tintW;
+                                    b = b * invTint + tB * tintW;
+                                }
+                                if (isSkeuo)
+                                {
+                                    // Subtle physical material micro-craft for Skeuomorphic & Neumorphic cards
                                     int ix = (int)cx;
                                     int iy = (int)cy;
                                     if (theme.Id == "skeuo_linen" && !isHeaderSlice)
                                     {
-                                        // Fine woven linen cross-hatch texture
                                         float weave = (((ix & 3) == 0 ? 3.5f : 0f) + ((iy & 3) == 0 ? -3.0f : 0f)) * tintW;
                                         r += weave; g += weave; b += weave * 0.8f;
                                     }
-                                    else if (theme.Id == "skeuo_neumorph")
+                                    else if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
                                     {
-                                        // Soft top-left-to-bottom-right sculpted clay shading
                                         float normX = cx / Math.Max(1f, cardW);
-                                        float clay = (0.5f - (normX * 0.45f + normYFrac * 0.55f)) * 14f * tintW;
+                                        float clay = (0.5f - (normX * 0.45f + normYFrac * 0.55f)) * (isDark ? 12f : 14f) * tintW;
                                         r += clay; g += clay; b += clay * 1.05f;
                                     }
                                     else if (theme.Id == "skeuo_walnut" && !isHeaderSlice)
                                     {
-                                        // Warm subtle horizontal parchment grain
                                         float fiber = (((iy % 5) == 0) ? -2.4f : (((iy % 5) == 2) ? 1.8f : 0f)) * tintW;
                                         r += fiber; g += fiber * 0.9f; b += fiber * 0.7f;
                                     }
                                 }
                                 else if (isSharp && theme.Id == "sharp_blueprint" && !isHeaderSlice && step <= 2)
                                 {
-                                    // Faint architectural drafting-board dot grid (22px spacing)
                                     int gx = ((int)cx) % 22;
                                     int gy = ((int)cy) % 22;
                                     if (gx <= 1 && gy <= 1)

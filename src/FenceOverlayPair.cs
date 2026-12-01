@@ -514,6 +514,11 @@ namespace DeskFences
                     botCol = Color.FromArgb(252, 222, 228, 238);
                     rimCol = Color.FromArgb(180, 168, 178, 196);
                     break;
+                case "skeuo_neumorph_dark":
+                    topCol = Color.FromArgb(252, 54, 58, 68);
+                    botCol = Color.FromArgb(252, 32, 34, 40);
+                    rimCol = Color.FromArgb(175, 96, 102, 118);
+                    break;
                 case "skeuo_walnut":
                     topCol = Color.FromArgb(252, 78, 54, 38);
                     botCol = Color.FromArgb(252, 244, 236, 220);
@@ -593,7 +598,7 @@ namespace DeskFences
                         Positions = new[] { 0.0f, 0.49f, 0.51f, 1.0f }
                     };
                 }
-                else if (isSkeuo && themeId != "skeuo_neumorph")
+                else if (isSkeuo && themeId != "skeuo_neumorph" && themeId != "skeuo_neumorph_dark")
                 {
                     lb.InterpolationColors = new ColorBlend(4)
                     {
@@ -1167,15 +1172,11 @@ namespace DeskFences
             styleSub.HintText = FenceTheme.GetShortDisplayName(normActive);
             StyleSubMenu(styleSub, isLight, accent, dpiScale, true);
 
-            bool addedDivider = false;
             foreach (var grp in FenceTheme.StyleCatalog)
             {
-                bool isMulti = grp.Variants != null && grp.Variants.Length > 1;
-                if (!isMulti && !addedDivider)
-                {
+                if (grp.StartsNewSection && styleSub.DropDownItems.Count > 0)
                     styleSub.DropDownItems.Add(CreateSeparator(dpiScale));
-                    addedDivider = true;
-                }
+                bool isMulti = grp.Variants != null && grp.Variants.Length > 1;
                 bool groupActive = FenceTheme.ThemeMatchesGroup(normActive, grp);
                 string previewId = groupActive ? normActive : grp.PreviewThemeId;
                 if (isMulti)
@@ -3731,15 +3732,22 @@ namespace DeskFences
                     using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
                         g.DrawLine(divPen, 2, hh - 1, faceW - 3, hh - 1);
                 }
+                else if (theme.StyleKind == CardStyleKind.Win11Acrylic)
+                {
+                    // Native Win11 Taskbar Flyout full-width ultra-subtle hairline separating header band & body
+                    using (Pen divPen = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
+                        g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
+                }
                 else if (theme.StyleKind == CardStyleKind.Skeuomorphic)
                 {
-                    if (theme.Id == "skeuo_neumorph")
+                    if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
                     {
-                        // Physically debossed 2px carved groove (dark shadow line + 1px white highlight below)
+                        // Physically debossed 2px carved groove (dark shadow line + 1px highlight below)
                         int gInset = Math.Min((int)(14 * DpiScale), Math.Max(4, faceW / 6));
+                        bool darkNeu = theme.Id == "skeuo_neumorph_dark";
                         using (Pen darkP = new Pen(Color.FromArgb(Math.Min(255, divA), theme.DividerColor), 1f))
                             g.DrawLine(darkP, gInset, hh - 2, faceW - gInset, hh - 2);
-                        using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(215 * rimScale)), 255, 255, 255), 1f))
+                        using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((darkNeu ? 78 : 215) * rimScale)), 255, 255, 255), 1f))
                             g.DrawLine(lightP, gInset, hh - 1, faceW - gInset, hh - 1);
                     }
                     else
@@ -3930,17 +3938,18 @@ namespace DeskFences
                 return;
             }
 
-            // Skeuomorphic physical cards: tactile 3D sculpted double-bevel / extruded Neumorphism / walnut hardwood rim
+            // Skeuomorphic & Neumorphism physical cards: tactile 3D sculpted double-bevel / extruded Soft UI / walnut rim
             if (theme.StyleKind == CardStyleKind.Skeuomorphic)
             {
-                if (theme.Id == "skeuo_neumorph")
+                if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
                 {
-                    // Soft sculpted extruded dual-light rim (luminous white top-left + velvety slate bottom-right)
+                    bool darkNeu = theme.Id == "skeuo_neumorph_dark";
+                    // Soft sculpted extruded dual-light rim (luminous top-left + deep ambient shadow bottom-right)
                     using (GraphicsPath outerP = CreateRoundRectPath(outerR, cr))
                     using (LinearGradientBrush outG = new LinearGradientBrush(
                         outerR,
-                        sc(Color.FromArgb(145, 255, 255, 255)),
-                        Color.FromArgb(Math.Max((int)Math.Round(140 * rimScale), minDarkEdgeA), 140, 152, 174),
+                        sc(darkNeu ? Color.FromArgb(92, 120, 128, 146) : Color.FromArgb(145, 255, 255, 255)),
+                        Color.FromArgb(Math.Max((int)Math.Round((darkNeu ? 210 : 140) * rimScale), minDarkEdgeA), darkNeu ? 12 : 140, darkNeu ? 14 : 152, darkNeu ? 18 : 174),
                         45f))
                     using (Pen outPen = new Pen(outG, Math.Max(1.2f, 1.25f * DpiScale)))
                         g.DrawPath(outPen, outerP);
@@ -3948,8 +3957,8 @@ namespace DeskFences
                     using (GraphicsPath innerP = CreateRoundRectPath(rimR, Math.Max(2, cr - 1)))
                     using (LinearGradientBrush inG = new LinearGradientBrush(
                         rimR,
-                        Color.FromArgb(Math.Max((int)Math.Round(245 * rimScale), minLightRimA), 255, 255, 255),
-                        sc(Color.FromArgb(165, 168, 178, 198)),
+                        Color.FromArgb(Math.Max((int)Math.Round((darkNeu ? 108 : 245) * rimScale), minLightRimA), darkNeu ? 115 : 255, darkNeu ? 122 : 255, darkNeu ? 138 : 255),
+                        sc(darkNeu ? Color.FromArgb(185, 20, 22, 28) : Color.FromArgb(165, 168, 178, 198)),
                         45f))
                     using (Pen inPen = new Pen(inG, Math.Max(2.0f, 2.2f * DpiScale)))
                         g.DrawPath(inPen, innerP);
@@ -5506,17 +5515,22 @@ namespace DeskFences
     /// single-line popups to SM_CYMIN (~39-48px), completely eliminating the blank
     /// gray/white strip beneath single-line TextBoxes on High-DPI Windows 11.
     /// </summary>
+    /// <summary>
+    /// Authentic Windows 11 Fluent 2 inline TextBox popup:
+    ///   - 4 DIP ControlCornerRadius (DWMWCP_ROUNDSMALL)
+    ///   - Native DWM 1px neutral perimeter stroke (ZERO white outer halo outside the border!)
+    ///   - Clean input-active fill + signature 2 DIP bottom accent focus bar (TextControlBorderThemeThicknessFocused)
+    /// </summary>
     internal sealed class InlineTextPopupForm : Form
     {
         private readonly Rectangle _requestedBounds;
         private readonly Color _fillColor;
         private readonly Color _accentColor;
-        private readonly Color _innerRimColor;
+        private readonly Color _outerBorderColor;
         private readonly float _dpi;
         private readonly bool _multiline;
         private readonly int _padX;
         private readonly int _padY;
-        private readonly bool _useSmallRadius;
         private bool _dwmRounded;
 
         public TextBox InputBox { get; private set; }
@@ -5533,14 +5547,13 @@ namespace DeskFences
             _requestedBounds = bounds;
             _dpi = Math.Max(1f, dpi);
             _multiline = multiline;
-            _useSmallRadius = useSmallRadius;
-            _padX = Math.Max(8, (int)Math.Round((multiline ? 11 : 9) * _dpi));
-            _padY = Math.Max(4, (int)Math.Round((multiline ? 9 : 4) * _dpi));
+            _padX = Math.Max(8, (int)Math.Round((multiline ? 10 : 8) * _dpi));
+            _padY = Math.Max(4, (int)Math.Round((multiline ? 8 : 4) * _dpi));
 
             bool light = theme != null && theme.IsLightMenu;
-            _fillColor = light ? Color.FromArgb(252, 253, 255) : Color.FromArgb(30, 35, 46);
+            _fillColor = light ? Color.FromArgb(255, 255, 255) : Color.FromArgb(38, 40, 46);
             _accentColor = theme != null ? theme.AccentColor : Color.FromArgb(0, 103, 192);
-            _innerRimColor = light ? Color.FromArgb(190, 255, 255, 255) : Color.FromArgb(34, 255, 255, 255);
+            _outerBorderColor = light ? Color.FromArgb(204, 208, 214) : Color.FromArgb(78, 82, 92);
 
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -5568,7 +5581,7 @@ namespace DeskFences
                 Text = initialText ?? string.Empty,
                 Font = font,
                 BackColor = _fillColor,
-                ForeColor = light ? Color.FromArgb(22, 28, 38) : Color.FromArgb(245, 248, 255),
+                ForeColor = light ? Color.FromArgb(24, 26, 30) : Color.FromArgb(245, 247, 252),
                 BorderStyle = BorderStyle.None,
                 Multiline = multiline,
                 AcceptsReturn = multiline,
@@ -5591,9 +5604,9 @@ namespace DeskFences
         {
             float d = Math.Max(1f, dpi);
             int textH = font != null ? Math.Max(14, font.Height) : (int)Math.Round(18 * d);
-            int padV = Math.Max(4, (int)Math.Round(5 * d));
-            int desired = textH + padV * 2;
-            int ceiling = Math.Max(textH + 4, maxHeight);
+            int padV = Math.Max(4, (int)Math.Round(4.5f * d));
+            int desired = textH + padV * 2 + Math.Max(2, (int)Math.Round(2f * d));
+            int ceiling = Math.Max(textH + 6, maxHeight);
             return Math.Min(ceiling, Math.Max((int)Math.Round(26 * d), desired));
         }
 
@@ -5614,9 +5627,10 @@ namespace DeskFences
             base.OnHandleCreated(e);
             if (Bounds != _requestedBounds)
                 Bounds = _requestedBounds;
-            _dwmRounded = NativeMethods.ApplyWin11RoundedCorners(Handle, _useSmallRadius);
+            // Native Win11 Fluent 2 TextBox: 4 DIP ControlCornerRadius + exact DWM 1px neutral outer border (zero white halo!)
+            _dwmRounded = NativeMethods.ApplyWin11RoundedCorners(Handle, true);
             if (_dwmRounded)
-                NativeMethods.SetWin11WindowBorderNone(Handle);
+                NativeMethods.SetWin11WindowBorderColor(Handle, _outerBorderColor);
             else
                 ApplyFallbackRoundRegion();
             LayoutInputBox();
@@ -5633,9 +5647,7 @@ namespace DeskFences
         private void ApplyFallbackRoundRegion()
         {
             if (Width <= 4 || Height <= 4) return;
-            int r = _useSmallRadius
-                ? Math.Max(4, (int)Math.Round(4f * _dpi))
-                : Math.Min(Height / 2, Math.Max(6, (int)Math.Round(8f * _dpi)));
+            int r = Math.Max(4, (int)Math.Round(4f * _dpi));
             using (GraphicsPath gp = FenceChromeForm.CreateRoundRectPath(new Rectangle(0, 0, Width, Height), r))
             {
                 Region old = Region;
@@ -5647,17 +5659,19 @@ namespace DeskFences
         private void LayoutInputBox()
         {
             if (InputBox == null || InputBox.IsDisposed) return;
+            int barH = Math.Max(2, (int)Math.Round(2f * _dpi));
             int availW = Math.Max(16, ClientSize.Width - _padX * 2);
+            int usableH = Math.Max(12, ClientSize.Height - barH);
             if (_multiline)
             {
-                int availH = Math.Max(16, ClientSize.Height - _padY * 2);
+                int availH = Math.Max(16, usableH - _padY * 2);
                 InputBox.Bounds = new Rectangle(_padX, _padY, availW, availH);
             }
             else
             {
                 int prefH = Math.Max(12, InputBox.PreferredHeight);
-                int top = Math.Max(2, (ClientSize.Height - prefH) / 2);
-                int h = Math.Min(prefH, Math.Max(12, ClientSize.Height - top - 1));
+                int top = Math.Max(2, (usableH - prefH) / 2);
+                int h = Math.Min(prefH, Math.Max(12, usableH - top));
                 InputBox.Bounds = new Rectangle(_padX, top, availW, h);
             }
         }
@@ -5671,25 +5685,21 @@ namespace DeskFences
 
             int w = ClientSize.Width;
             int h = ClientSize.Height;
-            if (w <= 6 || h <= 6) return;
+            if (w <= 4 || h <= 4) return;
 
-            float stroke = Math.Max(1.25f, 1.5f * _dpi);
-            int cornerR = _useSmallRadius
-                ? Math.Max(4, (int)Math.Round(4f * _dpi))
-                : Math.Min((h - 3) / 2, Math.Max(5, (int)Math.Round(7.5f * _dpi)));
-
-            Rectangle innerRect = new Rectangle(2, 2, w - 5, h - 5);
-            if (innerRect.Width > 4 && innerRect.Height > 4)
+            // On non-Win11 fallback (no DWM border), draw flush 1px outer border at (0,0)-(w-1,h-1) with zero white halo
+            if (!_dwmRounded)
             {
-                using (GraphicsPath innerPath = FenceChromeForm.CreateRoundRectPath(innerRect, Math.Max(2, cornerR - 1)))
-                using (Pen innerPen = new Pen(_innerRimColor, 1f))
-                    g.DrawPath(innerPen, innerPath);
+                int cornerR = Math.Max(4, (int)Math.Round(4f * _dpi));
+                using (GraphicsPath borderPath = FenceChromeForm.CreateRoundRectPath(new Rectangle(0, 0, w - 1, h - 1), cornerR))
+                using (Pen borderPen = new Pen(_outerBorderColor, 1f))
+                    g.DrawPath(borderPen, borderPath);
             }
 
-            Rectangle borderRect = new Rectangle(1, 1, w - 3, h - 3);
-            using (GraphicsPath borderPath = FenceChromeForm.CreateRoundRectPath(borderRect, cornerR))
-            using (Pen accentPen = new Pen(Color.FromArgb(215, _accentColor), stroke))
-                g.DrawPath(accentPen, borderPath);
+            // Iconic Win11 Fluent 2 focused TextBox 2 DIP bottom accent underline (curves cleanly into DWMWCP_ROUNDSMALL corners!)
+            int barH = Math.Max(2, (int)Math.Round(2f * _dpi));
+            using (Brush accBrush = new SolidBrush(_accentColor))
+                g.FillRectangle(accBrush, 0, h - barH, w, barH);
         }
     }
 
