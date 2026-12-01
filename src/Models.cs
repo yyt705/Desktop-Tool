@@ -8,12 +8,15 @@ namespace DeskFences
 {
     public enum CardStyleKind
     {
-        Win11Mica,     // Windows 11 native Fluent 2 Mica / Mica Alt (ultra-soft atmospheric wallpaper hue wash + 1px elevation stroke)
-        Win11Acrylic,  // Windows 11 Fluent Acrylic matte frosted surface + isotropic micro-grain + neutral 1px elevation rim
-        LiquidGlass,   // Apple iOS 26 optical Liquid Glass (blur + vibrancy + SDF curved lens refraction + RGB dispersion + Fresnel rim)
-        MinimalMatte,  // Clean calm matte card + refined hairline border (zero gloss/refraction)
-        WarmPaper,     // Warm editorial ivory paper card + soft sepia-charcoal ink
-        Frameless      // Ultra-minimal borderless floating title bar + subtle accent underline
+        Win11Mica,       // Windows 11 native Fluent 2 Mica / Mica Alt (8 DIP Win11 corners + atmospheric hue wash + 1px elevation stroke)
+        Win11Acrylic,    // Windows 11 Fluent Acrylic (10 DIP corners + frosted surface + isotropic micro-grain + neutral 1px rim)
+        LiquidGlass,     // Apple iOS 26 optical Liquid Glass (20 DIP super-rounded corners + curved lens refraction + RGB dispersion + Fresnel rim)
+        Skeuomorphic,    // Tactile 3D physical cards (brushed metal / soft neumorphism / stitched walnut leather with sculpted bevels & shadows)
+        SharpIndustrial, // Crisp 2 DIP architectural sharp corners (blueprint L-brackets / Swiss Bauhaus accent bar)
+        NeoBrutalism,    // Bold 6 DIP graphic pop cards (thick ink outline + crisp hard offset drop shadow)
+        MinimalMatte,    // Clean calm matte card (12 DIP corners + refined hairline border)
+        WarmPaper,       // Editorial stationery index card (4 DIP corners + warm ivory paper + ruled hairline)
+        Frameless        // Ultra-minimal borderless floating title bar + subtle accent underline
     }
 
     public class FenceTheme
@@ -21,6 +24,7 @@ namespace DeskFences
         public string Id;
         public string Name;
         public CardStyleKind StyleKind;
+        public int CornerRadiusDip = 16; // Style-specific outer corner radius in DIP (2=sharp, 4=paper, 6=pop, 8=Win11, 12-18=tactile, 20=Liquid Glass)
         public Color BodyGlaze;       // Base surface glaze tint on body
         public Color HeaderGlaze;     // Slightly brighter glaze on header
         public Color TopCaustic;      // Curved glass top light reflection
@@ -30,9 +34,22 @@ namespace DeskFences
         public Color RimBottomRight;  // Secondary specular reflection (bottom-right)
         public Color DividerColor;    // Whisper-thin header/body divider
         public Color TextColor;
+        public Color BodyTextColor;   // Optional body ink override for dual-polarity cards (e.g. dark leather header + cream parchment body)
         public bool TextShadow;       // Crisp subtle shadow for light text on dark/vivid glass
         public Color AccentColor;
         public bool IsLightMenu;
+
+        public Color EffectiveBodyTextColor
+        {
+            get { return BodyTextColor.IsEmpty ? TextColor : BodyTextColor; }
+        }
+
+        public int GetCornerRadius(float dpiScale)
+        {
+            float d = Math.Max(1f, dpiScale);
+            if (CornerRadiusDip <= 2) return Math.Max(1, (int)Math.Round(CornerRadiusDip * d));
+            return Math.Max(2, (int)Math.Round(CornerRadiusDip * d));
+        }
 
         public sealed class StyleGroup
         {
@@ -69,6 +86,25 @@ namespace DeskFences
             new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
         };
 
+        public static readonly KeyValuePair<string, string>[] SkeuoVariants = new[]
+        {
+            new KeyValuePair<string, string>("skeuo_linen",    "经典亚麻金属"),
+            new KeyValuePair<string, string>("skeuo_neumorph", "柔光新拟态"),
+            new KeyValuePair<string, string>("skeuo_walnut",   "胡桃木皮质"),
+        };
+
+        public static readonly KeyValuePair<string, string>[] SharpVariants = new[]
+        {
+            new KeyValuePair<string, string>("sharp_blueprint", "建筑蓝图（直角）"),
+            new KeyValuePair<string, string>("sharp_bauhaus",   "瑞士极简（直角）"),
+        };
+
+        public static readonly KeyValuePair<string, string>[] BrutalVariants = new[]
+        {
+            new KeyValuePair<string, string>("brutal_cream", "波普奶油（硬边）"),
+            new KeyValuePair<string, string>("brutal_dark",  "暗夜赛博（硬边）"),
+        };
+
         public static readonly KeyValuePair<string, string>[] MinimalVariants = new[]
         {
             new KeyValuePair<string, string>("minimal_light", "极简浅白"),
@@ -77,12 +113,15 @@ namespace DeskFences
 
         public static readonly StyleGroup[] StyleCatalog = new[]
         {
-            new StyleGroup { Key = "mica",      Name = "Win11 云母",   PreviewThemeId = "win11_mica_auto", Kind = CardStyleKind.Win11Mica,    Variants = Win11MicaVariants },
-            new StyleGroup { Key = "acrylic",   Name = "Win11 亚克力", PreviewThemeId = "acrylic_auto",    Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
-            new StyleGroup { Key = "liquid",    Name = "液态玻璃",     PreviewThemeId = "liquid_clear",    Kind = CardStyleKind.LiquidGlass,  Variants = LiquidGlassColors },
-            new StyleGroup { Key = "minimal",   Name = "极简磨砂",     PreviewThemeId = "minimal_light",   Kind = CardStyleKind.MinimalMatte, Variants = MinimalVariants },
-            new StyleGroup { Key = "paper",     Name = "暖白纸感",     PreviewThemeId = "paper_warm",      Kind = CardStyleKind.WarmPaper,    Variants = new[] { new KeyValuePair<string, string>("paper_warm", "暖白纸感") } },
-            new StyleGroup { Key = "frameless", Name = "极简无框",     PreviewThemeId = "frameless_clean", Kind = CardStyleKind.Frameless,    Variants = new[] { new KeyValuePair<string, string>("frameless_clean", "极简无框") } },
+            new StyleGroup { Key = "mica",      Name = "Win11 云母",   PreviewThemeId = "win11_mica_auto", Kind = CardStyleKind.Win11Mica,       Variants = Win11MicaVariants },
+            new StyleGroup { Key = "acrylic",   Name = "Win11 亚克力", PreviewThemeId = "acrylic_auto",    Kind = CardStyleKind.Win11Acrylic,    Variants = AcrylicVariants },
+            new StyleGroup { Key = "liquid",    Name = "液态玻璃",     PreviewThemeId = "liquid_clear",    Kind = CardStyleKind.LiquidGlass,     Variants = LiquidGlassColors },
+            new StyleGroup { Key = "skeuo",     Name = "拟物卡片",     PreviewThemeId = "skeuo_linen",     Kind = CardStyleKind.Skeuomorphic,    Variants = SkeuoVariants },
+            new StyleGroup { Key = "sharp",     Name = "工业直角",     PreviewThemeId = "sharp_blueprint", Kind = CardStyleKind.SharpIndustrial, Variants = SharpVariants },
+            new StyleGroup { Key = "brutal",    Name = "波普硬边",     PreviewThemeId = "brutal_cream",    Kind = CardStyleKind.NeoBrutalism,    Variants = BrutalVariants },
+            new StyleGroup { Key = "minimal",   Name = "极简磨砂",     PreviewThemeId = "minimal_light",   Kind = CardStyleKind.MinimalMatte,    Variants = MinimalVariants },
+            new StyleGroup { Key = "paper",     Name = "暖白纸感",     PreviewThemeId = "paper_warm",      Kind = CardStyleKind.WarmPaper,       Variants = new[] { new KeyValuePair<string, string>("paper_warm", "暖白纸感") } },
+            new StyleGroup { Key = "frameless", Name = "极简无框",     PreviewThemeId = "frameless_clean", Kind = CardStyleKind.Frameless,       Variants = new[] { new KeyValuePair<string, string>("frameless_clean", "极简无框") } },
         };
 
         // Fallback accent color if system DWM accent cannot be read
@@ -126,6 +165,13 @@ namespace DeskFences
             new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
             new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
             new KeyValuePair<string, string>("liquid_emerald",   "翠岚玉绿"),
+            new KeyValuePair<string, string>("skeuo_linen",      "经典亚麻金属"),
+            new KeyValuePair<string, string>("skeuo_neumorph",   "柔光新拟态"),
+            new KeyValuePair<string, string>("skeuo_walnut",     "胡桃木皮质"),
+            new KeyValuePair<string, string>("sharp_blueprint",  "建筑蓝图"),
+            new KeyValuePair<string, string>("sharp_bauhaus",    "瑞士极简"),
+            new KeyValuePair<string, string>("brutal_cream",     "波普奶油"),
+            new KeyValuePair<string, string>("brutal_dark",      "暗夜赛博"),
             new KeyValuePair<string, string>("minimal_light",    "极简浅白"),
             new KeyValuePair<string, string>("minimal_dark",     "极简深空"),
             new KeyValuePair<string, string>("paper_warm",       "暖白纸感"),
@@ -151,6 +197,13 @@ namespace DeskFences
                 case "liquid_champagne": return "晨曦香槟";
                 case "liquid_rose":      return "樱绯粉晶";
                 case "liquid_emerald":   return "翠岚玉绿";
+                case "skeuo_linen":      return "亚麻金属";
+                case "skeuo_neumorph":   return "柔光拟态";
+                case "skeuo_walnut":     return "胡桃皮质";
+                case "sharp_blueprint":  return "建筑蓝图";
+                case "sharp_bauhaus":    return "瑞士直角";
+                case "brutal_cream":     return "波普奶油";
+                case "brutal_dark":      return "暗夜赛博";
                 case "minimal_light":    return "极简浅白";
                 case "minimal_dark":     return "极简深空";
                 case "paper_warm":       return "暖白纸感";
@@ -247,6 +300,7 @@ namespace DeskFences
                         Id = "liquid_ice",
                         Name = "冰晶蓝白",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(62, 236, 246, 255),
                         HeaderGlaze = Color.FromArgb(148, 242, 249, 255),
                         TopCaustic = Color.FromArgb(130, 255, 255, 255),
@@ -266,6 +320,7 @@ namespace DeskFences
                         Id = "liquid_obsidian",
                         Name = "深曜黑曜",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(92, 16, 20, 30),
                         HeaderGlaze = Color.FromArgb(158, 20, 24, 36),
                         TopCaustic = Color.FromArgb(84, 255, 255, 255),
@@ -285,6 +340,7 @@ namespace DeskFences
                         Id = "liquid_aqua",
                         Name = "晴海蔚蓝",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(64, 96, 182, 255),
                         HeaderGlaze = Color.FromArgb(152, 30, 96, 168),
                         TopCaustic = Color.FromArgb(108, 232, 248, 255),
@@ -304,6 +360,7 @@ namespace DeskFences
                         Id = "liquid_champagne",
                         Name = "晨曦香槟",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(62, 255, 218, 176),
                         HeaderGlaze = Color.FromArgb(152, 122, 86, 54),
                         TopCaustic = Color.FromArgb(108, 255, 248, 236),
@@ -323,6 +380,7 @@ namespace DeskFences
                         Id = "liquid_rose",
                         Name = "樱绯粉晶",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(62, 255, 206, 226),
                         HeaderGlaze = Color.FromArgb(148, 158, 72, 108),
                         TopCaustic = Color.FromArgb(110, 255, 242, 248),
@@ -342,6 +400,7 @@ namespace DeskFences
                         Id = "liquid_emerald",
                         Name = "翠岚玉绿",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(60, 148, 234, 206),
                         HeaderGlaze = Color.FromArgb(148, 24, 112, 88),
                         TopCaustic = Color.FromArgb(106, 236, 255, 248),
@@ -377,6 +436,7 @@ namespace DeskFences
                                 Id = norm,
                                 Name = "主题色云母",
                                 StyleKind = CardStyleKind.Win11Mica,
+                                CornerRadiusDip = 8,
                                 BodyGlaze = Color.FromArgb(206, br, bg, bb),
                                 HeaderGlaze = Color.FromArgb(228, hr, hg, hb),
                                 TopCaustic = Color.FromArgb(44, 255, 255, 255),
@@ -404,6 +464,7 @@ namespace DeskFences
                                 Id = norm,
                                 Name = "主题色云母",
                                 StyleKind = CardStyleKind.Win11Mica,
+                                CornerRadiusDip = 8,
                                 BodyGlaze = Color.FromArgb(210, br, bg, bb),
                                 HeaderGlaze = Color.FromArgb(230, hr, hg, hb),
                                 TopCaustic = Color.FromArgb(24, 255, 255, 255),
@@ -426,6 +487,7 @@ namespace DeskFences
                             Id = norm,
                             Name = norm == "win11_mica_auto" ? "跟随系统云母" : "浅色云母",
                             StyleKind = CardStyleKind.Win11Mica,
+                            CornerRadiusDip = 8,
                             BodyGlaze = Color.FromArgb(204, 243, 245, 249),
                             HeaderGlaze = Color.FromArgb(228, 250, 251, 253),
                             TopCaustic = Color.FromArgb(46, 255, 255, 255),
@@ -445,6 +507,7 @@ namespace DeskFences
                         Id = norm,
                         Name = norm == "win11_mica_auto" ? "跟随系统云母" : "深色云母",
                         StyleKind = CardStyleKind.Win11Mica,
+                        CornerRadiusDip = 8,
                         BodyGlaze = Color.FromArgb(208, 32, 33, 38),
                         HeaderGlaze = Color.FromArgb(228, 40, 41, 47),
                         TopCaustic = Color.FromArgb(24, 255, 255, 255),
@@ -472,6 +535,7 @@ namespace DeskFences
                             Id = norm,
                             Name = norm == "acrylic_auto" ? "跟随系统亚克力" : "浅色亚克力",
                             StyleKind = CardStyleKind.Win11Acrylic,
+                            CornerRadiusDip = 10,
                             BodyGlaze = Color.FromArgb(172, 248, 249, 251),
                             HeaderGlaze = Color.FromArgb(206, 251, 251, 252),
                             TopCaustic = Color.FromArgb(32, 255, 255, 255),
@@ -491,6 +555,7 @@ namespace DeskFences
                         Id = norm,
                         Name = norm == "acrylic_auto" ? "跟随系统亚克力" : "深色亚克力",
                         StyleKind = CardStyleKind.Win11Acrylic,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(178, 38, 39, 43),
                         HeaderGlaze = Color.FromArgb(212, 44, 45, 50),
                         TopCaustic = Color.FromArgb(22, 255, 255, 255),
@@ -505,12 +570,166 @@ namespace DeskFences
                         IsLightMenu = false
                     };
                 }
+                case "skeuo_linen":
+                    // Tactile brushed anodized aluminum header + woven warm linen body + 3D raised double-bevel rim
+                    return new FenceTheme
+                    {
+                        Id = "skeuo_linen",
+                        Name = "经典亚麻金属",
+                        StyleKind = CardStyleKind.Skeuomorphic,
+                        CornerRadiusDip = 12,
+                        BodyGlaze = Color.FromArgb(236, 236, 233, 226),
+                        HeaderGlaze = Color.FromArgb(248, 226, 230, 236),
+                        TopCaustic = Color.FromArgb(248, 246, 248, 251),
+                        BottomBounce = Color.FromArgb(230, 214, 210, 202),
+                        RimTopLeft = Color.FromArgb(235, 255, 255, 255),
+                        RimMid = Color.FromArgb(165, 186, 190, 198),
+                        RimBottomRight = Color.FromArgb(150, 118, 122, 132),
+                        DividerColor = Color.FromArgb(125, 118, 124, 134),
+                        TextColor = Color.FromArgb(38, 42, 48),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "skeuo_neumorph":
+                    // Soft sculpted clay/porcelain Neumorphism (extruded 18 DIP pillow + dual light/shadow rim + debossed divider)
+                    return new FenceTheme
+                    {
+                        Id = "skeuo_neumorph",
+                        Name = "柔光新拟态",
+                        StyleKind = CardStyleKind.Skeuomorphic,
+                        CornerRadiusDip = 18,
+                        BodyGlaze = Color.FromArgb(242, 232, 236, 243),
+                        HeaderGlaze = Color.FromArgb(246, 236, 240, 247),
+                        TopCaustic = Color.FromArgb(248, 245, 248, 253),
+                        BottomBounce = Color.FromArgb(236, 220, 225, 235),
+                        RimTopLeft = Color.FromArgb(248, 255, 255, 255),
+                        RimMid = Color.FromArgb(120, 214, 220, 232),
+                        RimBottomRight = Color.FromArgb(175, 168, 178, 196),
+                        DividerColor = Color.FromArgb(95, 166, 176, 194),
+                        TextColor = Color.FromArgb(44, 52, 66),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "skeuo_walnut":
+                    // Rich saddle-stitched espresso walnut leather header + warm tactile cream parchment body
+                    return new FenceTheme
+                    {
+                        Id = "skeuo_walnut",
+                        Name = "胡桃木皮质",
+                        StyleKind = CardStyleKind.Skeuomorphic,
+                        CornerRadiusDip = 10,
+                        BodyGlaze = Color.FromArgb(240, 243, 235, 220),
+                        HeaderGlaze = Color.FromArgb(250, 74, 52, 38),
+                        TopCaustic = Color.FromArgb(245, 96, 68, 50),
+                        BottomBounce = Color.FromArgb(235, 226, 214, 194),
+                        RimTopLeft = Color.FromArgb(195, 214, 176, 128),
+                        RimMid = Color.FromArgb(165, 128, 94, 64),
+                        RimBottomRight = Color.FromArgb(215, 58, 40, 28),
+                        DividerColor = Color.FromArgb(175, 196, 152, 98),
+                        TextColor = Color.FromArgb(252, 244, 230),
+                        BodyTextColor = Color.FromArgb(48, 34, 24),
+                        TextShadow = true,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "sharp_blueprint":
+                    // Crisp 2 DIP sharp corners, architectural slate-navy drafting board + technical L-corner accent brackets
+                    return new FenceTheme
+                    {
+                        Id = "sharp_blueprint",
+                        Name = "建筑蓝图",
+                        StyleKind = CardStyleKind.SharpIndustrial,
+                        CornerRadiusDip = 2,
+                        BodyGlaze = Color.FromArgb(228, 22, 34, 49),
+                        HeaderGlaze = Color.FromArgb(242, 28, 44, 64),
+                        TopCaustic = Color.FromArgb(40, accent.R, accent.G, accent.B),
+                        BottomBounce = Color.FromArgb(16, 14, 22, 34),
+                        RimTopLeft = Color.FromArgb(185, 76, 114, 154),
+                        RimMid = Color.FromArgb(145, 56, 88, 124),
+                        RimBottomRight = Color.FromArgb(185, 76, 114, 154),
+                        DividerColor = Color.FromArgb(135, accent.R, accent.G, accent.B),
+                        TextColor = Color.FromArgb(232, 242, 255),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
+                case "sharp_bauhaus":
+                    // Crisp 2 DIP sharp corners, Dieter Rams / Swiss gallery white + bold 3px top accent bar + stark graphite frame
+                    return new FenceTheme
+                    {
+                        Id = "sharp_bauhaus",
+                        Name = "瑞士极简",
+                        StyleKind = CardStyleKind.SharpIndustrial,
+                        CornerRadiusDip = 2,
+                        BodyGlaze = Color.FromArgb(236, 250, 251, 253),
+                        HeaderGlaze = Color.FromArgb(248, 255, 255, 255),
+                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(0, 240, 242, 246),
+                        RimTopLeft = Color.FromArgb(215, 42, 48, 58),
+                        RimMid = Color.FromArgb(215, 42, 48, 58),
+                        RimBottomRight = Color.FromArgb(215, 42, 48, 58),
+                        DividerColor = Color.FromArgb(95, 42, 48, 58),
+                        TextColor = Color.FromArgb(20, 24, 30),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                case "brutal_cream":
+                {
+                    // Bold 6 DIP Neo-Brutalist graphic card: warm buttercream + vibrant accent-tinted header + 2px ink border + hard offset shadow
+                    int hr = (255 * 74 + accent.R * 26) / 100;
+                    int hg = (252 * 74 + accent.G * 26) / 100;
+                    int hb = (242 * 74 + accent.B * 26) / 100;
+                    return new FenceTheme
+                    {
+                        Id = "brutal_cream",
+                        Name = "波普奶油",
+                        StyleKind = CardStyleKind.NeoBrutalism,
+                        CornerRadiusDip = 6,
+                        BodyGlaze = Color.FromArgb(244, 255, 251, 240),
+                        HeaderGlaze = Color.FromArgb(252, hr, hg, hb),
+                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
+                        BottomBounce = Color.FromArgb(0, 255, 248, 232),
+                        RimTopLeft = Color.FromArgb(250, 24, 24, 27),
+                        RimMid = Color.FromArgb(250, 24, 24, 27),
+                        RimBottomRight = Color.FromArgb(250, 24, 24, 27),
+                        DividerColor = Color.FromArgb(235, 24, 24, 27),
+                        TextColor = Color.FromArgb(22, 22, 26),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = true
+                    };
+                }
+                case "brutal_dark":
+                    // Bold 6 DIP Cyber-Pop obsidian card + vivid accent hard ink border + hard offset accent shadow
+                    return new FenceTheme
+                    {
+                        Id = "brutal_dark",
+                        Name = "暗夜赛博",
+                        StyleKind = CardStyleKind.NeoBrutalism,
+                        CornerRadiusDip = 6,
+                        BodyGlaze = Color.FromArgb(238, 18, 19, 26),
+                        HeaderGlaze = Color.FromArgb(248, 26, 28, 38),
+                        TopCaustic = Color.FromArgb(0, accent.R, accent.G, accent.B),
+                        BottomBounce = Color.FromArgb(0, 12, 14, 20),
+                        RimTopLeft = Color.FromArgb(245, accent.R, accent.G, accent.B),
+                        RimMid = Color.FromArgb(245, accent.R, accent.G, accent.B),
+                        RimBottomRight = Color.FromArgb(245, accent.R, accent.G, accent.B),
+                        DividerColor = Color.FromArgb(205, accent.R, accent.G, accent.B),
+                        TextColor = Color.FromArgb(244, 246, 255),
+                        TextShadow = false,
+                        AccentColor = accent,
+                        IsLightMenu = false
+                    };
                 case "minimal_light":
                     return new FenceTheme
                     {
                         Id = "minimal_light",
                         Name = "极简浅白",
                         StyleKind = CardStyleKind.MinimalMatte,
+                        CornerRadiusDip = 12,
                         BodyGlaze = Color.FromArgb(218, 247, 248, 250),
                         HeaderGlaze = Color.FromArgb(236, 252, 252, 254),
                         TopCaustic = Color.FromArgb(0, 255, 255, 255),
@@ -530,6 +749,7 @@ namespace DeskFences
                         Id = "minimal_dark",
                         Name = "极简深空",
                         StyleKind = CardStyleKind.MinimalMatte,
+                        CornerRadiusDip = 12,
                         BodyGlaze = Color.FromArgb(220, 28, 31, 38),
                         HeaderGlaze = Color.FromArgb(238, 34, 38, 46),
                         TopCaustic = Color.FromArgb(0, 255, 255, 255),
@@ -549,6 +769,7 @@ namespace DeskFences
                         Id = "paper_warm",
                         Name = "暖白纸感",
                         StyleKind = CardStyleKind.WarmPaper,
+                        CornerRadiusDip = 4,
                         BodyGlaze = Color.FromArgb(228, 250, 246, 238),
                         HeaderGlaze = Color.FromArgb(244, 253, 250, 244),
                         TopCaustic = Color.FromArgb(18, 255, 252, 245),
@@ -568,6 +789,7 @@ namespace DeskFences
                         Id = "frameless_clean",
                         Name = "极简无框",
                         StyleKind = CardStyleKind.Frameless,
+                        CornerRadiusDip = 14,
                         BodyGlaze = Color.FromArgb(22, 255, 255, 255),
                         HeaderGlaze = Color.FromArgb(128, 248, 250, 254),
                         TopCaustic = Color.FromArgb(0, 255, 255, 255),
@@ -589,6 +811,7 @@ namespace DeskFences
                         Id = "liquid_clear",
                         Name = "清透玻璃",
                         StyleKind = CardStyleKind.LiquidGlass,
+                        CornerRadiusDip = 20,
                         BodyGlaze = Color.FromArgb(48, 244, 248, 255),
                         HeaderGlaze = Color.FromArgb(132, 246, 250, 255),
                         TopCaustic = Color.FromArgb(126, 255, 255, 255),

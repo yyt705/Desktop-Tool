@@ -812,11 +812,36 @@ namespace DeskFences
             var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
             Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7,
                 "Liquid Glass must expand into a 7-color submenu.");
+            var skeuoGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "拟物卡片");
+            Check(skeuoGroupItem != null && skeuoGroupItem.HasDropDownItems && skeuoGroupItem.DropDownItems.Count == 3,
+                "Skeuomorphic style group must expand into 3 tactile physical card variants.");
+            var sharpGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "工业直角");
+            Check(sharpGroupItem != null && sharpGroupItem.HasDropDownItems && sharpGroupItem.DropDownItems.Count == 2,
+                "Sharp Industrial style group must expand into 2 sharp-corner architectural variants.");
+            var brutalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "波普硬边");
+            Check(brutalGroupItem != null && brutalGroupItem.HasDropDownItems && brutalGroupItem.DropDownItems.Count == 2,
+                "Neo-Brutalism style group must expand into 2 graphic hard-edge variants.");
+            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 12-18 DIP skeuo -> 20 DIP Liquid Glass)
+            Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
+                  FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
+                  FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
+                  FenceTheme.Resolve("win11_mica_auto").CornerRadiusDip == 8 &&
+                  FenceTheme.Resolve("acrylic_auto").CornerRadiusDip == 10 &&
+                  FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12 &&
+                  FenceTheme.Resolve("skeuo_neumorph").CornerRadiusDip == 18 &&
+                  FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 20,
+                "Distinct card styles must provide distinct corner-radius geometry across 2 DIP..20 DIP!");
             var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
             Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
             roseVariantItem.PerformClick();
             Check(pickedStyleId == "liquid_rose", "Clicking a nested style variant must invoke callback with exact theme ID.");
-            foreach (string themeId in new[] { "win11_mica_auto", "win11_mica_light", "win11_mica_dark", "win11_mica_tint", "acrylic_auto", "acrylic_light", "acrylic_dark", "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
+            foreach (string themeId in new[] {
+                "win11_mica_auto", "win11_mica_light", "win11_mica_dark", "win11_mica_tint",
+                "acrylic_auto", "acrylic_light", "acrylic_dark",
+                "skeuo_linen", "skeuo_neumorph", "skeuo_walnut",
+                "sharp_blueprint", "sharp_bauhaus",
+                "brutal_cream", "brutal_dark",
+                "minimal_light", "minimal_dark", "paper_warm", "frameless_clean", "liquid_emerald" })
             {
                 Check(FenceTheme.IsValidThemeId(themeId), "Theme ID must be recognized as valid: " + themeId);
                 var resolvedTh = FenceTheme.Resolve(themeId);
@@ -908,8 +933,8 @@ namespace DeskFences
                     Check(maxChromaticSplit >= 6,
                         "Curved Liquid Glass bevel must produce genuine RGB chromatic dispersion on monochrome contrast edges! Got max |R-B|=" + maxChromaticSplit);
 
-                    // Verify all 5 CardStyleKind styles render cleanly (and Frameless body returns null)
-                    foreach (string sid in new[] { "liquid_obsidian", "acrylic_light", "minimal_dark", "paper_warm" })
+                    // Verify all CardStyleKind styles render cleanly (and Frameless body returns null)
+                    foreach (string sid in new[] { "liquid_obsidian", "acrylic_light", "skeuo_linen", "skeuo_neumorph", "skeuo_walnut", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark", "minimal_dark", "paper_warm" })
                     {
                         using (var sb = LiquidGlassOpticalEngine.RenderCardSlice(
                             optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve(sid), 45, 1.0f, false, true))
@@ -932,7 +957,7 @@ namespace DeskFences
 
                     // At 100% transparency (internal opacityPct=0), interior MUST remain pure transparent (Alpha==0 on icon fence)
                     // while the outer/inner rounded card border MUST stay clearly visible (Alpha >= 45) across all framed styles!
-                    foreach (string borderThemeId in new[] { "win11_mica_light", "win11_mica_dark", "acrylic_light", "liquid_clear", "minimal_light" })
+                    foreach (string borderThemeId in new[] { "win11_mica_light", "win11_mica_dark", "acrylic_light", "liquid_clear", "skeuo_linen", "skeuo_neumorph", "skeuo_walnut", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark", "minimal_light" })
                     {
                         var transFc = new FenceConfig { Id = "t_border_" + borderThemeId, Title = "纯透明分区", CardKind = CardKinds.Icons, ThemeId = borderThemeId };
                         transFc.SetTransparencyPercent(100);

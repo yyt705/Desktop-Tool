@@ -1769,6 +1769,8 @@ namespace DeskFences
                 gamma = isHeader ? 0.50 : 0.58;
             else if (style == CardStyleKind.Frameless)
                 gamma = isHeader ? 0.85 : 1.00;
+            else if (style == CardStyleKind.Skeuomorphic || style == CardStyleKind.NeoBrutalism)
+                gamma = isHeader ? 0.68 : 0.78;
             else
                 gamma = isHeader ? 0.78 : 0.86;
             int a = (int)Math.Round(255.0 * Math.Pow(s, gamma));
@@ -1812,11 +1814,14 @@ namespace DeskFences
             float cardH = cardScreenRect.Height;
             float halfW = cardW * 0.5f;
             float halfH = cardH * 0.5f;
-            float cr = Math.Max(6f, Math.Min(Math.Min(halfW, halfH) - 1f, cornerRadius));
+            float cr = Math.Max(1f, Math.Min(Math.Min(halfW, halfH) - 1f, cornerRadius));
 
             bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
             bool isMica = theme.StyleKind == CardStyleKind.Win11Mica;
             bool isAcrylic = theme.StyleKind == CardStyleKind.Win11Acrylic;
+            bool isSkeuo = theme.StyleKind == CardStyleKind.Skeuomorphic;
+            bool isSharp = theme.StyleKind == CardStyleKind.SharpIndustrial;
+            bool isBrutal = theme.StyleKind == CardStyleKind.NeoBrutalism;
             bool isDark = !theme.IsLightMenu;
 
             float opFrac = Math.Max(0f, Math.Min(1f, opacityPct / 100f));
@@ -1843,6 +1848,19 @@ namespace DeskFences
                 tintW = isHeaderSlice
                     ? Math.Min(1f, (float)Math.Pow(opFrac, 0.85) * 1.06f)
                     : (float)Math.Pow(opFrac, 0.96);
+            }
+            else if (isSkeuo || isBrutal)
+            {
+                // Tactile physical & Neo-Brutalist cards hold richer surface pigments while still scaling cleanly to 100% transparent
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.56) * 1.06f)
+                    : (float)Math.Pow(opFrac, 0.66);
+            }
+            else if (isSharp)
+            {
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.65) * 1.05f)
+                    : (float)Math.Pow(opFrac, 0.76);
             }
             else if (theme.StyleKind == CardStyleKind.Frameless)
             {
@@ -2053,6 +2071,42 @@ namespace DeskFences
                                     hNoise ^= hNoise >> 16;
                                     float grain = ((int)(hNoise & 31u) - 15.5f) * (isDark ? 0.34f : 0.28f);
                                     r += grain; g += grain; b += grain;
+                                }
+                                else if (isSkeuo)
+                                {
+                                    // Subtle physical material micro-craft for Skeuomorphic cards
+                                    int ix = (int)cx;
+                                    int iy = (int)cy;
+                                    if (theme.Id == "skeuo_linen" && !isHeaderSlice)
+                                    {
+                                        // Fine woven linen cross-hatch texture
+                                        float weave = (((ix & 3) == 0 ? 3.5f : 0f) + ((iy & 3) == 0 ? -3.0f : 0f)) * tintW;
+                                        r += weave; g += weave; b += weave * 0.8f;
+                                    }
+                                    else if (theme.Id == "skeuo_neumorph")
+                                    {
+                                        // Soft top-left-to-bottom-right sculpted clay shading
+                                        float normX = cx / Math.Max(1f, cardW);
+                                        float clay = (0.5f - (normX * 0.45f + normYFrac * 0.55f)) * 14f * tintW;
+                                        r += clay; g += clay; b += clay * 1.05f;
+                                    }
+                                    else if (theme.Id == "skeuo_walnut" && !isHeaderSlice)
+                                    {
+                                        // Warm subtle horizontal parchment grain
+                                        float fiber = (((iy % 5) == 0) ? -2.4f : (((iy % 5) == 2) ? 1.8f : 0f)) * tintW;
+                                        r += fiber; g += fiber * 0.9f; b += fiber * 0.7f;
+                                    }
+                                }
+                                else if (isSharp && theme.Id == "sharp_blueprint" && !isHeaderSlice && step <= 2)
+                                {
+                                    // Faint architectural drafting-board dot grid (22px spacing)
+                                    int gx = ((int)cx) % 22;
+                                    int gy = ((int)cy) % 22;
+                                    if (gx <= 1 && gy <= 1)
+                                    {
+                                        float dot = 18f * tintW;
+                                        r += dot * 0.65f; g += dot * 0.90f; b += dot * 1.15f;
+                                    }
                                 }
                             }
                         }

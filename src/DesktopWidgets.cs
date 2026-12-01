@@ -253,9 +253,15 @@ namespace DeskFences
             }
         }
 
+        private static Color BodyInk(FenceTheme theme)
+        {
+            return theme.EffectiveBodyTextColor;
+        }
+
         private static Color MutedInk(FenceTheme theme, int alpha = 155)
         {
-            return Color.FromArgb(alpha, theme.TextColor.R, theme.TextColor.G, theme.TextColor.B);
+            Color ink = theme.EffectiveBodyTextColor;
+            return Color.FromArgb(alpha, ink.R, ink.G, ink.B);
         }
 
         private static Color SoftPillFill(FenceTheme theme, bool hover)
@@ -414,7 +420,7 @@ namespace DeskFences
             if (theme.StyleKind == CardStyleKind.Frameless)
             {
                 int framelessA = pct <= 0 ? 1 : Math.Max(4, Math.Min(110, (int)Math.Round(pct * 0.95)));
-                using (GraphicsPath fp = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                using (GraphicsPath fp = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
                 using (Brush fb = new SolidBrush(Color.FromArgb(framelessA, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
                     g.FillPath(fb, fp);
                 return;
@@ -423,7 +429,7 @@ namespace DeskFences
             if (pct <= 0)
             {
                 // 100% pure transparent widget: invisible Alpha=1 fill keeps clicks interactive while showing raw wallpaper!
-                using (GraphicsPath clearPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                using (GraphicsPath clearPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
                 using (Brush hitBrush = new SolidBrush(Color.FromArgb(1, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
                     g.FillPath(hitBrush, clearPath);
                 return;
@@ -431,7 +437,7 @@ namespace DeskFences
 
             if (pct > 0 && cachedOpticalSlice != null)
             {
-                using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
                 {
                     GraphicsState saved = g.Save();
                     g.SetClip(glassPath, CombineMode.Intersect);
@@ -462,7 +468,7 @@ namespace DeskFences
                 {
                     if (slice != null)
                     {
-                        using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                        using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
                         {
                             GraphicsState saved = g.Save();
                             g.SetClip(glassPath, CombineMode.Intersect);
@@ -481,7 +487,7 @@ namespace DeskFences
             Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
             Color cBot = Color.FromArgb(Math.Min(255, targetAlpha + 8), theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
 
-            using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+            using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
             using (LinearGradientBrush gb = new LinearGradientBrush(bodyRect, cTop, cBot, 90f))
             {
                 gb.InterpolationColors = new ColorBlend(3)
@@ -607,7 +613,7 @@ namespace DeskFences
             Color fill = accentFill
                 ? (hover ? Color.FromArgb(245, theme.AccentColor) : Color.FromArgb(212, theme.AccentColor))
                 : SoftPillFill(theme, hover);
-            Color fg = accentFill ? AccentOnText(theme.AccentColor) : theme.TextColor;
+            Color fg = accentFill ? AccentOnText(theme.AccentColor) : BodyInk(theme);
 
             using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
             using (Brush bg = new SolidBrush(fill))
@@ -649,7 +655,7 @@ namespace DeskFences
 
             using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.5f : 11.5f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-            using (Brush tb = new SolidBrush(theme.TextColor))
+            using (Brush tb = new SolidBrush(BodyInk(theme)))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
                 string title = area.Width < (int)Math.Round(168 * dpi)
@@ -746,7 +752,7 @@ namespace DeskFences
                             ? AccentOnText(theme.AccentColor)
                             : (!inMonth
                                 ? MutedInk(theme, 85)
-                                : (col >= 5 ? Color.FromArgb(230, theme.TextColor.R, theme.TextColor.G, theme.TextColor.B) : theme.TextColor));
+                                : (col >= 5 ? Color.FromArgb(230, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
 
                         string hol = inMonth ? GetSolarHoliday(d.Month, d.Day) : null;
                         RectangleF dayRect = showSub && hol != null
@@ -796,7 +802,7 @@ namespace DeskFences
                 string prefix = state.SelectedDate.ToString("M月d日");
                 string display = hasSelNote ? (prefix + " · " + noteText) : (prefix + " · 点击添加日程…");
                 using (Font fn = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11.8f * dpi), hasSelNote ? FontStyle.Regular : FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Brush fb = new SolidBrush(hasSelNote ? theme.TextColor : MutedInk(theme, 145)))
+                using (Brush fb = new SolidBrush(hasSelNote ? BodyInk(theme) : MutedInk(theme, 145)))
                 using (StringFormat sfL = new StringFormat { LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                     g.DrawString(display, fn, fb, new Rectangle(noteR.X + pad, noteR.Y, Math.Max(16, noteR.Width - pad * 2), noteR.Height), sfL);
             }
@@ -947,7 +953,7 @@ namespace DeskFences
                         }
 
                         // Text
-                        using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : theme.TextColor))
+                        using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : BodyInk(theme)))
                             g.DrawString(item.Text, item.Done ? fDone : fItem, tb, textR, sfL);
 
                         // Priority dot (normal subtle, high amber, urgent coral)
@@ -1023,7 +1029,7 @@ namespace DeskFences
                 g.SetClip(viewR, CombineMode.Intersect);
                 try
                 {
-                    using (Brush tb = new SolidBrush(empty ? MutedInk(theme, 130) : theme.TextColor))
+                    using (Brush tb = new SolidBrush(empty ? MutedInk(theme, 130) : BodyInk(theme)))
                         g.DrawString(display, fNote, tb, new RectangleF(viewR.X, viewR.Y - state.ScrollOffsetPx, viewR.Width, Math.Max(viewR.Height, contentH)));
                 }
                 finally { g.Restore(saved); }
@@ -1135,7 +1141,7 @@ namespace DeskFences
                     float blockH = szHm.Height + dateH + weekH + (showDayBar ? 26f * dpi : 2f * dpi);
                     float timeY = body.Y + Math.Max(0f, (body.Height - blockH) / 2f);
 
-                    using (Brush tb = new SolidBrush(theme.TextColor))
+                    using (Brush tb = new SolidBrush(BodyInk(theme)))
                         g.DrawString(hm, fTime, tb, startX, timeY, sfTypo);
                     if (showSec)
                     {
@@ -1205,7 +1211,7 @@ namespace DeskFences
                             g.DrawArc(arcPen, ringR, -90f, sweep);
                     }
                     using (Font fRing = new Font("Segoe UI", Math.Max(11f, Math.Min(ringDiam * 0.27f, 17f * dpi)), FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (Brush nb = new SolidBrush(theme.TextColor))
+                    using (Brush nb = new SolidBrush(BodyInk(theme)))
                     using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                         g.DrawString(remainStr, fRing, nb, ringR, sfC);
 
@@ -1257,7 +1263,7 @@ namespace DeskFences
                     int barY = ctrlY - gap - barH - 2;
                     Rectangle numRect = new Rectangle(body.X, body.Y, body.Width, Math.Max(18, barY - body.Y - 2));
                     using (Font fNum = new Font("Segoe UI", numPx, FontStyle.Bold, GraphicsUnit.Pixel))
-                    using (Brush nb = new SolidBrush(theme.TextColor))
+                    using (Brush nb = new SolidBrush(BodyInk(theme)))
                     using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                         g.DrawString(remainStr, fNum, nb, numRect, sfC);
 
@@ -1312,7 +1318,7 @@ namespace DeskFences
                 using (Font fSub = new Font("Microsoft YaHei UI", Math.Max(8.5f, 10.5f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
                 {
-                    using (Brush nb = new SolidBrush(theme.TextColor))
+                    using (Brush nb = new SolidBrush(BodyInk(theme)))
                         g.DrawString(remainStr, fNum, nb,
                             showRingSub
                                 ? new RectangleF(ringRStd.X, ringRStd.Y + ringDiamStd * 0.24f, ringDiamStd, ringDiamStd * 0.42f)
@@ -1431,7 +1437,7 @@ namespace DeskFences
                         using (Font fD = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.5f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                         {
                             int midY = heroRect.Y + heroRect.Height / 2;
-                            using (Brush tb = new SolidBrush(theme.TextColor))
+                            using (Brush tb = new SolidBrush(BodyInk(theme)))
                                 g.DrawString(heroMini.Title, fT, tb, new Rectangle(heroRect.X + mPad, heroRect.Y + mPad, leftW, Math.Max(18, midY - heroRect.Y - mPad + 4)), sfL);
                             using (Brush db = new SolidBrush(MutedInk(theme, 160)))
                                 g.DrawString(mBadgeTxt + " · " + heroMini.TargetDate, fD, db, new Rectangle(heroRect.X + mPad, midY + 2, leftW, Math.Max(16, heroRect.Bottom - midY - mPad)), sfL);
@@ -1460,7 +1466,7 @@ namespace DeskFences
                         using (StringFormat sfTypoM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                         {
                             using (Font fT = new Font("Microsoft YaHei UI", Math.Max(9.5f, (ultraTight ? 10.5f : 11.5f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-                            using (Brush tb = new SolidBrush(theme.TextColor))
+                            using (Brush tb = new SolidBrush(BodyInk(theme)))
                                 g.DrawString(heroMini.Title, fT, tb, new Rectangle(heroRect.X + tightPad, heroRect.Y + Math.Max(4, (int)(5 * dpi)), Math.Max(20, heroRect.Width - tightPad * 2 - (miniHov ? miniAddSz : 0)), titleH), sfTypoC);
 
                             string bigText = miniDays == 0 ? "TODAY" : (mNumTxt + "天");
@@ -1573,7 +1579,7 @@ namespace DeskFences
             using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
             {
                 Rectangle titleR = new Rectangle(heroR.X + pad, heroR.Y + Math.Max(6, (int)(7 * dpi)), Math.Max(20, heroDel.Left - heroR.X - pad - 4), Math.Max(18, (int)(22 * dpi)));
-                using (Brush tb = new SolidBrush(theme.TextColor))
+                using (Brush tb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hero.Title, fTitle, tb, titleR, sfL);
 
                 if (heroHov)
@@ -1647,7 +1653,7 @@ namespace DeskFences
                         Rectangle dRect = new Rectangle(dBtn.Left - dWidth - 2, r.Y, dWidth, itemH);
                         Rectangle tRect = new Rectangle(r.X + 8, r.Y, Math.Max(16, dRect.Left - r.X - 10), itemH);
 
-                        using (Brush tb = new SolidBrush(theme.TextColor))
+                        using (Brush tb = new SolidBrush(BodyInk(theme)))
                             g.DrawString(it.Title, fRow, tb, tRect, sfL);
                         using (Brush db = new SolidBrush(days >= 0 ? theme.AccentColor : MutedInk(theme, 145)))
                             g.DrawString(dText, fDays, db, dRect, sfR);
@@ -1751,7 +1757,7 @@ namespace DeskFences
                         int textH = Math.Max(14, tile.Height - pad * 2 - barH - 3);
                         using (Brush lb = new SolidBrush(MutedInk(theme, 195)))
                             g.DrawString(item.Label, fLabel, lb, new Rectangle(tile.X + pad, tile.Y + pad - 1, labelW, textH), sfL);
-                        using (Brush vb = new SolidBrush(theme.TextColor))
+                        using (Brush vb = new SolidBrush(BodyInk(theme)))
                             g.DrawString(item.Detail, fVal, vb, new Rectangle(tile.Right - pad - valW, tile.Y + pad - 1, valW, textH), sfR);
 
                         Rectangle barBg = new Rectangle(tile.X + pad, tile.Bottom - pad - barH, innerW, barH);
@@ -1798,7 +1804,7 @@ namespace DeskFences
                     int labelW = Math.Max(14, r.Width - detailW - 2);
                     Rectangle leftR = new Rectangle(r.X, r.Y, labelW, textH);
                     Rectangle rightR = new Rectangle(r.Right - detailW, r.Y, detailW, textH);
-                    using (Brush lb = new SolidBrush(theme.TextColor))
+                    using (Brush lb = new SolidBrush(BodyInk(theme)))
                         g.DrawString(item.Label, fLabel, lb, leftR, sfL);
                     using (Brush vb = new SolidBrush(MutedInk(theme, 195)))
                         g.DrawString(item.Detail, fVal, vb, rightR, sfR);
