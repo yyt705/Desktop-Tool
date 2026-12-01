@@ -4183,10 +4183,10 @@ namespace DeskFences
                                 overlayReg.Union(bodyClip);
                                 // Exclude the EXACT per-row opaque pixel mask of FenceBackdropForm (shared with
                                 // ApplyBottomRoundedColorKey / ApplyHorizontalCropColorKey) so every single pixel
-                                // around the old rounded corner arc is partitioned 1:1 with ZERO gap & ZERO double-glass!
+                                // around the Apple continuous bottom corner is partitioned 1:1 with ZERO gap & ZERO double-glass!
                                 int coreR = Math.Max(1, _backdropCoreCornerR);
-                                int effR = Math.Min(coreR, Math.Min(coreLocal.Width / 2, coreLocal.Height));
-                                int straightH = Math.Max(0, coreLocal.Height - (effR > 1 ? effR : 0));
+                                int cornerRows = NativeMethods.ReusableLayeredDib.ComputeBottomCornerRowSpan(coreLocal.Width, coreLocal.Height, coreR);
+                                int straightH = Math.Max(0, coreLocal.Height - cornerRows);
                                 if (straightH > 0)
                                     overlayReg.Exclude(new Rectangle(coreLocal.X, coreLocal.Y, coreLocal.Width, straightH));
                                 for (int rowY = straightH; rowY < coreLocal.Height; rowY++)
@@ -4712,27 +4712,27 @@ namespace DeskFences
                 return;
             }
 
-            // Authentic Apple iOS 26 Liquid Glass dual-corner Fresnel specular rim + multi-layer inner glow:
-            // 1. Whisper-soft outer floating contact shadow hairline so the crystal lens lifts cleanly off wallpaper
-            int glassDarkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 20 : 44) * rimScale), minDarkEdgeA);
+            // Authentic Apple iOS 26 Liquid Glass wafer-thin dual-corner Fresnel specular rim:
+            // 1. Ultra-delicate outer floating contact hairline (never a heavy dark border; boosts cleanly at 80%..100% transparency)
+            int glassDarkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 14 : 32) * rimScale), minDarkEdgeA);
             using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
-            using (Pen darkEdge = new Pen(Color.FromArgb(glassDarkA, 0, 0, 0), Math.Max(1f, 1.0f * DpiScale)))
+            using (Pen darkEdge = new Pen(Color.FromArgb(glassDarkA, 0, 0, 0), 1f))
                 g.DrawPath(darkEdge, shadowPath);
 
-            // 2. Iconic Apple 135° / 315° dual-opposing-corner Fresnel specular rim:
-            //    Radiant primary catch-light at Top-Left (pos 0.0), dropping to quiet translucent glass at
-            //    Top-Right & Bottom-Left flanks (pos ~0.30..0.66), rising to a refined secondary caustic at Bottom-Right (pos 1.0)!
-            float strokeW = Math.Max(1.05f, 1.15f * DpiScale);
-            Color rimTL = Color.FromArgb(Math.Max(sc(theme.RimTopLeft).A, minLightRimA), theme.RimTopLeft.R, theme.RimTopLeft.G, theme.RimTopLeft.B);
+            // 2. Iconic Apple 135° / 315° dual-opposing-corner Fresnel specular hairline (wafer-thin 1.0px):
+            //    Crisp primary catch-light at Top-Left (pos 0.0), dissolving into ultra-sheer glass at
+            //    Top-Right & Bottom-Left flanks (pos ~0.30..0.66), rising to a refined secondary reflection at Bottom-Right (pos 1.0).
+            float strokeW = Math.Max(1.0f, 1.05f * DpiScale);
+            Color rimTL = Color.FromArgb(Math.Max((int)Math.Round(sc(theme.RimTopLeft).A * 0.94), minLightRimA), theme.RimTopLeft.R, theme.RimTopLeft.G, theme.RimTopLeft.B);
             Color rimMidC = clearOutlineBoost > 0.0
                 ? Color.FromArgb(Math.Max(sc(theme.RimMid).A, (int)Math.Round(96 * clearOutlineBoost)), 255, 255, 255)
-                : sc(theme.RimMid);
+                : Color.FromArgb(Math.Max(14, (int)Math.Round(sc(theme.RimMid).A * 0.72)), theme.RimMid.R, theme.RimMid.G, theme.RimMid.B);
             Color rimQuietC = clearOutlineBoost > 0.0
                 ? Color.FromArgb(Math.Max(22, (int)Math.Round(84 * clearOutlineBoost)), 255, 255, 255)
-                : Color.FromArgb(Math.Max(18, rimMidC.A / 2), rimMidC.R, rimMidC.G, rimMidC.B);
+                : Color.FromArgb(Math.Max(12, rimMidC.A / 2), rimMidC.R, rimMidC.G, rimMidC.B);
             Color rimBR = clearOutlineBoost > 0.0
                 ? Color.FromArgb(Math.Max(sc(theme.RimBottomRight).A, (int)Math.Round(96 * clearOutlineBoost)), 255, 255, 255)
-                : sc(theme.RimBottomRight);
+                : Color.FromArgb(Math.Max(16, (int)Math.Round(sc(theme.RimBottomRight).A * 0.82)), theme.RimBottomRight.R, theme.RimBottomRight.G, theme.RimBottomRight.B);
             using (GraphicsPath rimPath = CreateRoundRectPath(rimR, Math.Max(4, cr - 1)))
             using (LinearGradientBrush rimGrad = new LinearGradientBrush(rimR, rimTL, rimBR, 42f))
             {
@@ -4745,7 +4745,7 @@ namespace DeskFences
                         rimQuietC,
                         rimBR
                     },
-                    Positions = new[] { 0.0f, 0.28f, 0.62f, 1.0f }
+                    Positions = new[] { 0.0f, 0.24f, 0.64f, 1.0f }
                 };
                 using (Pen rimPen = new Pen(rimGrad, strokeW))
                     g.DrawPath(rimPen, rimPath);
@@ -4763,104 +4763,61 @@ namespace DeskFences
                         Color.FromArgb(0, 255, 255, 255),
                         0f))
                     {
-                        int hotA = Math.Min(255, (int)Math.Round(210 * _hoverSheenAlpha));
+                        int hotA = Math.Min(255, (int)Math.Round(195 * _hoverSheenAlpha));
                         hotGrad.InterpolationColors = new ColorBlend(3)
                         {
                             Colors = new[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(hotA, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) },
                             Positions = new[] { 0.0f, 0.5f, 1.0f }
                         };
-                        using (Pen hotPen = new Pen(hotGrad, Math.Max(1.35f, 1.5f * DpiScale)))
+                        using (Pen hotPen = new Pen(hotGrad, Math.Max(1.25f, 1.35f * DpiScale)))
                             g.DrawPath(hotPen, rimPath);
                     }
                     g.Restore(rimSt);
                 }
             }
 
-            // 3. Multi-layer inner specular glow (1px top-left inner meniscus + opposing bottom-right internal bounce,
-            //    strictly on the 2px bezel with ZERO interior overlap!)
+            // 3. Whisper-subtle 1px inner crystal glint (zero thick pillow band, zero interior overlap!)
             Rectangle innerR = new Rectangle(2, 2, w - 5, h - 5);
             if (innerR.Width > 10 && innerR.Height > 10)
             {
                 int innerCrR = Math.Max(3, cr - 2);
                 using (GraphicsPath innerPath = CreateRoundRectPath(innerR, innerCrR))
+                using (LinearGradientBrush innerSpecGrad = new LinearGradientBrush(
+                    innerR,
+                    sc(Color.FromArgb(theme.IsLightMenu ? 46 : 42, 255, 255, 255)),
+                    sc(Color.FromArgb(theme.IsLightMenu ? 24 : 22, 232, 244, 255)),
+                    42f))
                 {
-                    using (LinearGradientBrush innerSpecGrad = new LinearGradientBrush(
-                        innerR,
-                        sc(Color.FromArgb(theme.IsLightMenu ? 126 : 98, 255, 255, 255)),
-                        sc(Color.FromArgb(theme.IsLightMenu ? 68 : 52, 224, 240, 255)),
-                        42f))
+                    innerSpecGrad.InterpolationColors = new ColorBlend(4)
                     {
-                        innerSpecGrad.InterpolationColors = new ColorBlend(4)
+                        Colors = new[]
                         {
-                            Colors = new[]
-                            {
-                                sc(Color.FromArgb(theme.IsLightMenu ? 126 : 98, 255, 255, 255)),
-                                sc(Color.FromArgb(theme.IsLightMenu ? 18 : 14, 255, 255, 255)),
-                                Color.FromArgb(0, 255, 255, 255),
-                                sc(Color.FromArgb(theme.IsLightMenu ? 68 : 52, 224, 240, 255))
-                            },
-                            Positions = new[] { 0.0f, 0.34f, 0.68f, 1.0f }
-                        };
-                        using (Pen innerPen = new Pen(innerSpecGrad, 1f))
-                            g.DrawPath(innerPen, innerPath);
-                    }
-
-                    // Layer B: whisper-subtle 4px inner top meniscus sheen hugging the upper header curve (strictly inside Header!)
-                    int menH = Math.Max(3, (int)Math.Round(4.0f * DpiScale));
-                    if (innerR.Height > menH * 3)
-                    {
-                        GraphicsState ms = g.Save();
-                        g.SetClip(innerPath, CombineMode.Intersect);
-                        Rectangle topBand = new Rectangle(innerR.X, innerR.Y, innerR.Width, menH);
-                        using (LinearGradientBrush topMen = new LinearGradientBrush(
-                            topBand,
-                            sc(Color.FromArgb(theme.IsLightMenu ? 48 : 36, 255, 255, 255)),
+                            sc(Color.FromArgb(theme.IsLightMenu ? 46 : 42, 255, 255, 255)),
                             Color.FromArgb(0, 255, 255, 255),
-                            90f))
-                            g.FillRectangle(topMen, topBand);
-                        g.Restore(ms);
-                    }
+                            Color.FromArgb(0, 255, 255, 255),
+                            sc(Color.FromArgb(theme.IsLightMenu ? 24 : 22, 232, 244, 255))
+                        },
+                        Positions = new[] { 0.0f, 0.24f, 0.76f, 1.0f }
+                    };
+                    using (Pen innerPen = new Pen(innerSpecGrad, 1f))
+                        g.DrawPath(innerPen, innerPath);
                 }
             }
         }
 
         private static GraphicsPath CreateTopRoundedPath(Rectangle r, int radius)
         {
-            int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height * 2));
-            var path = new GraphicsPath();
-            if (d <= 1) { path.AddRectangle(r); return path; }
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddLine(r.Right, r.Bottom, r.X, r.Bottom);
-            path.CloseFigure();
-            return path;
+            return AppleCornerGeometry.CreateContinuousTopRoundedPath(r, radius);
         }
 
         internal static GraphicsPath CreateBottomRoundedPath(Rectangle r, int radius)
         {
-            var path = new GraphicsPath();
-            if (radius <= 1) { path.AddRectangle(r); return path; }
-            int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-            if (d <= 1) { path.AddRectangle(r); return path; }
-            path.AddLine(r.X, r.Y, r.Right, r.Y);
-            path.AddLine(r.Right, r.Y, r.Right, r.Bottom - radius);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
+            return AppleCornerGeometry.CreateContinuousBottomRoundedPath(r, radius);
         }
 
         public static GraphicsPath CreateRoundRectPath(Rectangle r, int radius)
         {
-            int d = Math.Min(radius * 2, Math.Min(r.Width, r.Height));
-            var path = new GraphicsPath();
-            if (d <= 1) { path.AddRectangle(r); return path; }
-            path.AddArc(r.X, r.Y, d, d, 180, 90);
-            path.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
+            return AppleCornerGeometry.CreateContinuousRoundRectPath(r, radius);
         }
 
         private static void DrawZoneGridIcon(Graphics g, Rectangle r, FenceTheme theme)

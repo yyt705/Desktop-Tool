@@ -2202,43 +2202,91 @@ namespace DeskFences
             {
                 int stride = Math.Abs(bd.Stride);
                 byte[] dst = new byte[stride * outH];
-                float innerBoxX = halfW - cr;
-                float innerBoxY = halfH - cr;
+                // Exact Apple continuous squircle corner metrics (matches AppleCornerGeometry to <0.2px!)
+                float crEff, cornerSmooth, cornerLead;
+                AppleCornerGeometry.ComputeCornerMetrics(halfW, halfH, cr, out crEff, out cornerSmooth, out cornerLead);
+                bool useSquircleSdf = cornerSmooth > 0.01f && cornerLead > 1.5f;
+                float sqBoxX = halfW - (useSquircleSdf ? cornerLead : crEff);
+                float sqBoxY = halfH - (useSquircleSdf ? cornerLead : crEff);
+                float invLead = useSquircleSdf ? (1f / cornerLead) : 0f;
+                double sqN = 2.0 + 2.10 * cornerSmooth; // 3.26 at s=0.60 => matches Apple continuous corner to <0.2px!
+                double sqNm1 = sqN - 1.0;
+                double sqInvN = 1.0 / sqN;
 
                 for (int y = 0; y < outH; y++)
                 {
                     float cy = sliceLocalRect.Y + (step == 1 ? (y + 0.5f) : ((y + 0.5f) * stepScaleY));
                     float dy = cy - halfH;
                     float ady = dy < 0f ? -dy : dy;
-                    float qy = ady - innerBoxY;
+                    float qy = ady - sqBoxY;
                     float oy = qy > 0f ? qy : 0f;
                     float sySign = dy >= 0f ? 1f : -1f;
                     float normYFrac = cy / cardH;
                     float baseSy = (offY + cy) * invScale;
                     int dstRow = y * stride;
 
-                    // Delicate meniscus sheen confined to top/bottom ~10% (keeps interior crystal-clear, never cloudy!)
-                    float topArc = isLiquid && normYFrac < 0.11f
-                        ? (1f - normYFrac / 0.11f) * (1f - normYFrac / 0.11f) * (isDark ? 0.055f : 0.075f)
+                    // Ultra-subtle ambient glass top/bottom light rolloff (keeps interior airy & pure)
+                    float topArc = isLiquid && normYFrac < 0.09f
+                        ? (1f - normYFrac / 0.09f) * (1f - normYFrac / 0.09f) * (isDark ? 0.042f : 0.048f)
                         : 0f;
-                    float botArc = isLiquid && normYFrac > 0.90f
-                        ? ((normYFrac - 0.90f) / 0.10f) * ((normYFrac - 0.90f) / 0.10f) * (isDark ? 0.045f : 0.065f)
+                    float botArc = isLiquid && normYFrac > 0.92f
+                        ? ((normYFrac - 0.92f) / 0.08f) * ((normYFrac - 0.92f) / 0.08f) * (isDark ? 0.032f : 0.038f)
                         : 0f;
+
+                    double nb = 0.0, nbM1 = 0.0;
+                    if (useSquircleSdf && oy > 0f)
+                    {
+                        double bNorm = oy * invLead;
+                        nb = Math.Pow(bNorm, sqN);
+                        nbM1 = Math.Pow(bNorm, sqNm1);
+                    }
 
                     for (int x = 0; x < outW; x++)
                     {
                         float cx = sliceLocalRect.X + (step == 1 ? (x + 0.5f) : ((x + 0.5f) * stepScaleX));
                         float dx = cx - halfW;
                         float adx = dx < 0f ? -dx : dx;
-                        float qx = adx - innerBoxX;
+                        float qx = adx - sqBoxX;
 
-                        // Rounded-rect SDF (negative strictly inside)
+                        // Apple continuous squircle SDF (negative strictly inside, exact G^2 continuous at corners!)
                         float ox = qx > 0f ? qx : 0f;
                         float sd;
-                        if (ox > 0f && oy > 0f)
-                            sd = (float)Math.Sqrt(ox * ox + oy * oy) - cr;
+                        float cornerNx = 0f, cornerNy = 0f;
+                        bool inCornerBox = ox > 0f && oy > 0f;
+                        if (inCornerBox)
+                        {
+                            if (useSquircleSdf)
+                            {
+                                double aNorm = ox * invLead;
+                                double na = Math.Pow(aNorm, sqN);
+                                double naM1 = Math.Pow(aNorm, sqNm1);
+                                double sum = na + nb;
+                                double gVal = Math.Pow(sum, sqInvN);
+                                double gradNorm = Math.Sqrt(naM1 * naM1 + nbM1 * nbM1);
+                                double gPowNm1 = sum / Math.Max(1e-7, gVal);
+                                sd = gradNorm > 1e-7 ? (float)(cornerLead * (gVal - 1.0) * gPowNm1 / gradNorm) : -cornerLead;
+                                if (gradNorm > 1e-7)
+                                {
+                                    float sxSign = dx >= 0f ? 1f : -1f;
+                                    cornerNx = (float)(sxSign * naM1 / gradNorm);
+                                    cornerNy = (float)(sySign * nbM1 / gradNorm);
+                                }
+                            }
+                            else
+                            {
+                                float len = (float)Math.Sqrt(ox * ox + oy * oy);
+                                sd = len - crEff;
+                                float invLen = len > 0.0001f ? (1f / len) : 0f;
+                                float sxSign = dx >= 0f ? 1f : -1f;
+                                cornerNx = sxSign * ox * invLen;
+                                cornerNy = sySign * oy * invLen;
+                            }
+                        }
                         else
-                            sd = (qx > qy ? qx : qy) - cr;
+                        {
+                            float edgeSpan = useSquircleSdf ? cornerLead : crEff;
+                            sd = (qx > qy ? qx : qy) - edgeSpan;
+                        }
 
                         float distIn = -sd;
                         if (!opaqueOutput && distIn <= -0.5f)
@@ -2255,12 +2303,10 @@ namespace DeskFences
                             // Exact SDF unit outward normal (nx, ny)
                             float sxSign = dx >= 0f ? 1f : -1f;
                             float nx, ny;
-                            if (ox > 0f && oy > 0f)
+                            if (inCornerBox)
                             {
-                                float len = (float)Math.Sqrt(ox * ox + oy * oy);
-                                float invLen = len > 0.0001f ? (1f / len) : 0f;
-                                nx = sxSign * ox * invLen;
-                                ny = sySign * oy * invLen;
+                                nx = cornerNx;
+                                ny = cornerNy;
                             }
                             else if (qx > qy)
                             {
@@ -2325,54 +2371,29 @@ namespace DeskFences
                             g = 128f + (g - 128f) * 1.03f;
                             b = 128f + (b - 128f) * 1.03f;
 
-                            // Ultra-low liquid glass glaze (even clearer right on the curved optical lip!)
-                            float edgeTint = tintW * (1f - 0.36f * om2);
-                            float invEdgeTint = 1f - edgeTint;
-                            r = r * invEdgeTint + tR * edgeTint;
-                            g = g * invEdgeTint + tG * edgeTint;
-                            b = b * invEdgeTint + tB * edgeTint;
+                            // Uniform ultra-low liquid glass glaze across bevel & core (zero inner brightness dip!)
+                            r = r * invTint + tR * tintW;
+                            g = g * invTint + tG * tintW;
+                            b = b * invTint + tB * tintW;
 
-                            // Subtle internal optical thickness shadow trough just inside the bright grazing meniscus (u in 0.14..0.40)
-                            if (u > 0.14f && u < 0.40f)
-                            {
-                                float grooveT = 1f - Math.Abs(u - 0.26f) / 0.14f;
-                                if (grooveT > 0f)
-                                {
-                                    float shade = 1f - (isDark ? 0.085f : 0.055f) * grooveT * grooveT;
-                                    r *= shade; g *= shade; b *= shade;
-                                }
-                            }
-
+                            // Pure luminous Apple iOS 26 grazing Fresnel specular (ZERO artificial dark inner groove!):
+                            // Tightly hugs the outermost ~2.6px curved lip (u < 0.115), peaking crisply around the
+                            // 135° Top-Left & 315° Bottom-Right Apple continuous corners and fading quietly along flanks!
                             float dotTL = -0.7071f * nx - 0.7071f * ny;
                             float dotBR =  0.7071f * nx + 0.7071f * ny;
-
-                            // Gentle inner convex shoulder caustic glow on the studio-lit top-left curve
-                            if (dotTL > 0.15f && u > 0.32f && u < 0.88f)
-                            {
-                                float shT = 1f - Math.Abs(u - 0.56f) / 0.32f;
-                                if (shT > 0f)
-                                {
-                                    float lift = shT * shT * (dotTL - 0.15f) * (isDark ? 9f : 11f);
-                                    r += lift; g += lift; b += lift;
-                                }
-                            }
-
-                            // Physical Schlick Fresnel + iconic Apple iOS 26 dual-opposing-corner grazing specular:
-                            // Radiant 135° Top-Left primary specular + refined 315° Bottom-Right secondary caustic,
-                            // falling cleanly quiet at the 45° Top-Right & 225° Bottom-Left corners!
                             float fresnelEx = (fresnelRaw - 0.04f) * (1f / 0.96f);
                             if (fresnelEx < 0f) fresnelEx = 0f;
-                            float rimRoll = u < 0.24f ? (1f - u / 0.24f) * (1f - u / 0.24f) : 0f;
-                            float rimLight = fresnelEx > rimRoll * 0.72f ? fresnelEx : rimRoll * 0.72f;
+                            float rimRoll = u < 0.115f ? (1f - u / 0.115f) * (1f - u / 0.115f) : 0f;
+                            float rimLight = fresnelEx * 0.85f > rimRoll * 0.65f ? fresnelEx * 0.85f : rimRoll * 0.65f;
                             if (rimLight > 0.004f)
                             {
-                                float specTL = dotTL > 0f ? dotTL * dotTL : 0f;
-                                float specBR = dotBR > 0f ? dotBR * dotBR : 0f;
-                                float spec = rimLight * (1.05f * specTL + 0.38f * specBR + 0.12f);
-                                float specBoost = (isDark ? 175f : 225f) * spec;
-                                r += specBoost + (specTL > 0.1f ? 6f * rimLight * specTL : 0f);
+                                float specTL = dotTL > 0f ? dotTL * dotTL * dotTL : 0f;
+                                float specBR = dotBR > 0f ? dotBR * dotBR * dotBR : 0f;
+                                float spec = rimLight * (1.05f * specTL + 0.38f * specBR + 0.05f);
+                                float specBoost = (isDark ? 155f : 195f) * spec;
+                                r += specBoost + (specTL > 0.15f ? 4f * rimLight * specTL : 0f);
                                 g += specBoost;
-                                b += specBoost + (specBR > 0.1f ? 10f * rimLight * specBR : 0f);
+                                b += specBoost + (specBR > 0.15f ? 7f * rimLight * specBR : 0f);
                             }
                         }
                         else

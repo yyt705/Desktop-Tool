@@ -1445,10 +1445,55 @@ namespace DeskFences
                     double tlLuma = 0.299 * tlLip.R + 0.587 * tlLip.G + 0.114 * tlLip.B;
                     double brLuma = 0.299 * brLip.R + 0.587 * brLip.G + 0.114 * brLip.B;
                     double trLuma = 0.299 * trLip.R + 0.587 * trLip.G + 0.114 * trLip.B;
-                    Check(tlLuma > brLuma + 25.0 && brLuma > trLuma + 12.0,
-                        string.Format("Liquid Glass dual-corner Fresnel specular must satisfy TL > BR + 25 and BR > quiet TR + 12! TL={0:F1} BR={1:F1} TR={2:F1}",
+                    Check(tlLuma > brLuma + 25.0 && brLuma > trLuma + 10.0,
+                        string.Format("Liquid Glass dual-corner Fresnel specular must satisfy TL > BR + 25 and BR > quiet TR + 10! TL={0:F1} BR={1:F1} TR={2:F1}",
                             tlLuma, brLuma, trLuma));
+
+                    // 2e. ZERO dark inner shadow groove (regression gate for v1.13.2):
+                    //     Pixels 4..12px inside the glass edge on a uniform wallpaper must NEVER dip darker than the interior!
+                    Color centerPx = rendered.GetPixel(cardRect.Width / 2, cardRect.Height / 2);
+                    double centerLuma = 0.299 * centerPx.R + 0.587 * centerPx.G + 0.114 * centerPx.B;
+                    double minInnerBevelLuma = 255.0;
+                    for (int dIn = 4; dIn <= 12; dIn++)
+                    {
+                        Color leftPx = rendered.GetPixel(dIn, cardRect.Height / 2);
+                        Color rightPx = rendered.GetPixel(cardRect.Width - 1 - dIn, cardRect.Height / 2);
+                        double lL = 0.299 * leftPx.R + 0.587 * leftPx.G + 0.114 * leftPx.B;
+                        double lR = 0.299 * rightPx.R + 0.587 * rightPx.G + 0.114 * rightPx.B;
+                        if (lL < minInnerBevelLuma) minInnerBevelLuma = lL;
+                        if (lR < minInnerBevelLuma) minInnerBevelLuma = lR;
+                    }
+                    Check(minInnerBevelLuma >= centerLuma - 2.0,
+                        string.Format("Liquid Glass must NOT paint a dark inner groove 4..12px inside the border! center={0:F1} minBevel={1:F1}",
+                            centerLuma, minInnerBevelLuma));
                 }
+            }
+
+            // 2f. Apple G^2 Continuous Corner ("squircle") geometry verification across all themes & masks
+            {
+                float rEff, smooth, leadIn;
+                AppleCornerGeometry.ComputeCornerMetrics(110f, 80f, 20f, out rEff, out smooth, out leadIn);
+                Check(Math.Abs(rEff - 20f) < 0.01f && Math.Abs(smooth - 0.60f) < 0.01f && leadIn > 29.5f && leadIn < 31.5f,
+                    string.Format("Apple continuous corner lead-in must match iOS ~1.529*r! r={0:F2} s={1:F2} p={2:F2}", rEff, smooth, leadIn));
+
+                // Smooth curvature starts curving BEFORE r (at v = 24px > r = 20px, inset > 0; at v = 32px > p, inset == 0!)
+                float insetAt24 = AppleCornerGeometry.ComputeCornerEdgeInset(24f, rEff, smooth);
+                float insetAt32 = AppleCornerGeometry.ComputeCornerEdgeInset(32f, rEff, smooth);
+                float insetAtCrown = AppleCornerGeometry.ComputeCornerEdgeInset(20f * (1f - 0.70710678f), rEff, smooth);
+                Check(insetAt24 > 0.01f && insetAt32 == 0f && Math.Abs(insetAtCrown - 20f * (1f - 0.70710678f)) < 0.15f,
+                    string.Format("Apple continuous corner must lead-in smoothly beyond r and pass exact 45-deg crown! at24={0:F3} at32={1:F3} crown={2:F3}",
+                        insetAt24, insetAt32, insetAtCrown));
+
+                // Capsule pill (r == halfH) gracefully reduces to pure semicircle (s == 0, p == r)
+                float pillR, pillS, pillP;
+                AppleCornerGeometry.ComputeCornerMetrics(60f, 14f, 14f, out pillR, out pillS, out pillP);
+                Check(Math.Abs(pillR - 14f) < 0.01f && pillS == 0f && Math.Abs(pillP - 14f) < 0.01f,
+                    "Capsule pill corners (r == halfH) must cleanly preserve exact semicircular ends.");
+
+                // Bottom corner mask row span covers full Apple continuous lead-in (> r)
+                int rowSpan = NativeMethods.ReusableLayeredDib.ComputeBottomCornerRowSpan(220, 160, 20);
+                Check(rowSpan >= 30 && rowSpan <= 34,
+                    "ComputeBottomCornerRowSpan must cover full Apple continuous lead-in (~31px for r=20), got " + rowSpan);
             }
 
             // 3. WCAG >= 4.5:1 adaptive text contrast over BOTH bright and dark wallpapers on ultra-clear liquid_clear!

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -756,56 +757,57 @@ namespace DeskFences
             }
 
             /// <summary>
+            /// Number of bottom rows touched by the Apple continuous corner curve (starts curving smoothly
+            /// at lead-in p ~= 1.5287 * r before the bottom edge for G^2 curvature continuity).
+            /// Shared by ApplyBottomRoundedColorKey and FenceChromeForm's Wing-on-Chrome exclusion.
+            /// </summary>
+            internal static int ComputeBottomCornerRowSpan(int width, int height, int cornerRadius)
+            {
+                if (width <= 0 || height <= 0 || cornerRadius <= 1) return 0;
+                float r, s, p;
+                AppleCornerGeometry.ComputeCornerMetrics(width * 0.5f, height, cornerRadius, out r, out s, out p);
+                if (r <= 1f) return 0;
+                return Math.Min(height, (int)Math.Ceiling(p) + 1);
+            }
+
+            /// <summary>
             /// Single source of truth for the exact integer horizontal opaque pixel span [keepX0, keepX1)
-            /// on row <paramref name="y"/> of a bottom-rounded backdrop DIB. Shared by ApplyBottomRoundedColorKey,
-            /// ApplyHorizontalCropColorKey, and FenceChromeForm's Wing-on-Chrome exclusion so Backdrop and
-            /// Chrome wing form a mathematically exact complementary pixel partition (0 gap, 0 double-glass).
+            /// on row <paramref name="y"/> of a bottom-rounded backdrop DIB using exact Apple continuous
+            /// squircle corners. Shared by ApplyBottomRoundedColorKey, ApplyHorizontalCropColorKey, and
+            /// FenceChromeForm's Wing-on-Chrome exclusion so Backdrop and Chrome wing form a mathematically
+            /// exact complementary pixel partition (0 gap, 0 double-glass).
             /// </summary>
             internal static void ComputeBottomRoundedKeepRange(int width, int height, int cornerRadius, int y, out int keepX0, out int keepX1)
             {
                 keepX0 = 0;
                 keepX1 = width;
-                if (width <= 0 || height <= 0 || cornerRadius <= 0 || y < 0 || y >= height)
+                if (width <= 0 || height <= 0 || cornerRadius <= 1 || y < 0 || y >= height)
                     return;
-                int r = Math.Min(cornerRadius, Math.Min(width / 2, height));
-                if (r <= 1) return;
-                int yStart = Math.Max(0, height - r);
-                if (y < yStart) return;
+                float r, s, p;
+                AppleCornerGeometry.ComputeCornerMetrics(width * 0.5f, height, cornerRadius, out r, out s, out p);
+                if (r <= 1f) return;
+                int rowSpan = Math.Min(height, (int)Math.Ceiling(p) + 1);
+                if (y < height - rowSpan) return;
 
-                float rf = r - 0.35f;
-                float r2 = rf * rf;
-                float cxL = r - 0.5f;
-                float cxR = width - r - 0.5f;
-                float cyB = height - r - 0.5f;
-                float dy = y - cyB;
-                if (dy <= 0f) return;
-                float dy2 = dy * dy;
+                // Evaluate continuous corner edge inset at pixel row center (v = distance upward from bottom edge)
+                float v = (height - 1 - y) + 0.5f;
+                float insetF = AppleCornerGeometry.ComputeCornerEdgeInset(v, r, s);
+                // Match GDI+ antialiased 1px stroke interior cleanly (tiny -0.35px tolerance prevents edge gaps)
+                int insetPx = insetF > 0.35f ? (int)Math.Floor(insetF - 0.35f + 0.5f) : 0;
+                int maxInset = width / 2;
+                if (insetPx > maxInset) insetPx = maxInset;
+                if (insetPx <= 0) return;
 
-                int x0 = 0;
-                while (x0 < r)
-                {
-                    float dx = cxL - x0;
-                    if (dx <= 0f || (dx * dx + dy2) <= r2) break;
-                    x0++;
-                }
-                int x1 = width;
-                while (x1 > width - r)
-                {
-                    int px = x1 - 1;
-                    float dx = px - cxR;
-                    if (dx <= 0f || (dx * dx + dy2) <= r2) break;
-                    x1--;
-                }
-                keepX0 = x0;
-                keepX1 = Math.Max(x0, x1);
+                keepX0 = insetPx;
+                keepX1 = Math.Max(insetPx, width - insetPx);
             }
 
             public void ApplyBottomRoundedColorKey(int width, int height, int cornerRadius)
             {
-                if (!IsReady || width <= 0 || height <= 0 || cornerRadius <= 0) return;
-                int r = Math.Min(cornerRadius, Math.Min(width / 2, height));
-                if (r <= 1) return;
-                int yStart = Math.Max(0, height - r);
+                if (!IsReady || width <= 0 || height <= 0 || cornerRadius <= 1) return;
+                int rowSpan = ComputeBottomCornerRowSpan(width, height, cornerRadius);
+                if (rowSpan <= 0) return;
+                int yStart = Math.Max(0, height - rowSpan);
                 for (int y = yStart; y < height; y++)
                 {
                     int keepX0, keepX1;
@@ -2772,6 +2774,228 @@ namespace DeskFences
             DesktopGridMetrics grid, Point previousDelta, Point delta, Func<bool> current)
         {
             return _shellView.TryMoveFenceMembers(desktop, members, grid, previousDelta, delta, current);
+        }
+    }
+
+    /// <summary>
+    /// Exact Apple iOS / macOS G^2 curvature-continuous rounded-corner ("squircle" / CALayerCornerCurve.continuous)
+    /// geometry engine. Shared across all GraphicsPath strokes/clips (all themes, widgets, menus, dialogs),
+    /// FenceBackdropForm per-row hardware colorkey masks, Wing-on-Chrome exclusions, and LiquidGlassOpticalEngine SDFs
+    /// so every layer follows the exact same smooth curvature-continuous silhouette with zero tangent kink.
+    /// </summary>
+    internal static class AppleCornerGeometry
+    {
+        // Canonical Apple iOS continuous corner smoothing (Figma 60% corner smoothing):
+        // lead-in p = r * (1 + 0.88111 * 0.60) = 1.52867 * r, curvature ramps smoothly from 0 on straight edge -> 1/r on crown!
+        internal const float MaxSmoothing = 0.60f;
+        internal const float LeadInSlope = 0.88111f;
+
+        internal static void ComputeCornerMetrics(float halfW, float halfH, float radius, out float r, out float s, out float p)
+        {
+            float minSide = Math.Min(halfW, halfH);
+            r = Math.Max(0f, Math.Min(radius, minSide));
+            if (r <= 2.0f || minSide <= r + 0.01f)
+            {
+                s = 0f;
+                p = r;
+                return;
+            }
+            float availRatio = (minSide / r) - 1f;
+            s = Math.Max(0f, Math.Min(MaxSmoothing, availRatio / LeadInSlope));
+            p = r * (1f + LeadInSlope * s);
+            if (p > minSide) p = minSide;
+        }
+
+        internal static void ComputeBezierCornerParams(
+            float r, float s,
+            out float p, out float b1, out float b2, out float b3x, out float b3y, out float betaDeg)
+        {
+            p = r * (1f + LeadInSlope * s);
+            double beta = (Math.PI * 0.25) * s;
+            double tanHalf = Math.Tan(beta * 0.5);
+            double sinBeta = Math.Sin(beta);
+            double cosBeta = Math.Cos(beta);
+            b3x = (float)(r * (1.0 - sinBeta));
+            b3y = (float)(r * (1.0 - cosBeta));
+            b2 = (float)(r * (1.0 - tanHalf));
+            double l12 = sinBeta > 1e-6 ? (1.5 * r * tanHalf * tanHalf / sinBeta) : 0.0;
+            b1 = (float)(b2 + l12);
+            betaDeg = (float)(beta * 180.0 / Math.PI);
+        }
+
+        /// <summary>
+        /// Evaluates the exact horizontal inset (distance inward from vertical side edge) of a single Apple
+        /// continuous corner at distance <paramref name="v"/> inward from the horizontal top/bottom edge.
+        /// Exact closed-form analytic solution on bottom-cubic &amp; circular-crown zones, 8-step bisection (&lt;0.01px)
+        /// on the vertical-edge cubic lead-in.
+        /// </summary>
+        internal static float ComputeCornerEdgeInset(float v, float r, float s)
+        {
+            if (r <= 0f || v < 0f) return r;
+            if (s <= 0.004f)
+            {
+                if (v >= r) return 0f;
+                float dy = r - v;
+                return Math.Max(0f, r - (float)Math.Sqrt(Math.Max(0f, r * r - dy * dy)));
+            }
+
+            float p, b1, b2, b3x, b3y, betaDeg;
+            ComputeBezierCornerParams(r, s, out p, out b1, out b2, out b3x, out b3y, out betaDeg);
+            if (v >= p) return 0f;
+
+            // Zone 1: horizontal-edge entry cubic (y(t) = t^3 * b3y => exact closed-form t = cbrt(v / b3y))
+            if (v <= b3y)
+            {
+                double t = b3y > 1e-6f ? Math.Pow(Math.Max(0.0, v / (double)b3y), 1.0 / 3.0) : 1.0;
+                double omt = 1.0 - t;
+                double x = omt * omt * omt * p
+                         + 3.0 * omt * omt * t * b1
+                         + 3.0 * omt * t * t * b2
+                         + t * t * t * b3x;
+                return (float)Math.Max(0.0, x);
+            }
+
+            // Zone 2: central circular crown arc (exact closed-form)
+            if (v < b3x)
+            {
+                float dy = r - v;
+                return Math.Max(0f, r - (float)Math.Sqrt(Math.Max(0f, r * r - dy * dy)));
+            }
+
+            // Zone 3: vertical-edge exit cubic (y(t) monotonic from b3x -> p, x(t) = (1-t)^3 * b3y)
+            double lo = 0.0, hi = 1.0;
+            for (int iter = 0; iter < 10; iter++)
+            {
+                double mid = 0.5 * (lo + hi);
+                double om = 1.0 - mid;
+                double yMid = om * om * om * b3x
+                            + 3.0 * om * om * mid * b2
+                            + 3.0 * om * mid * mid * b1
+                            + mid * mid * mid * p;
+                if (yMid < v) lo = mid; else hi = mid;
+            }
+            double tEdge = 0.5 * (lo + hi);
+            double omEdge = 1.0 - tEdge;
+            return (float)(omEdge * omEdge * omEdge * b3y);
+        }
+
+        internal static GraphicsPath CreateContinuousRoundRectPath(Rectangle r, int radius)
+        {
+            var path = new GraphicsPath();
+            if (r.Width <= 0 || r.Height <= 0) return path;
+            float rEff, s, p;
+            ComputeCornerMetrics(r.Width * 0.5f, r.Height * 0.5f, radius, out rEff, out s, out p);
+            if (rEff <= 1f) { path.AddRectangle(r); return path; }
+
+            float L = r.X, T = r.Y, R = r.Right, B = r.Bottom;
+            float d = rEff * 2f;
+            if (s <= 0.005f)
+            {
+                path.AddArc(L, T, d, d, 180f, 90f);
+                path.AddArc(R - d, T, d, d, 270f, 90f);
+                path.AddArc(R - d, B - d, d, d, 0f, 90f);
+                path.AddArc(L, B - d, d, d, 90f, 90f);
+                path.CloseFigure();
+                return path;
+            }
+
+            float b1, b2, b3x, b3y, betaDeg;
+            ComputeBezierCornerParams(rEff, s, out p, out b1, out b2, out b3x, out b3y, out betaDeg);
+            float sweep = 90f - 2f * betaDeg;
+
+            // Top-Left continuous corner (Left edge -> Top edge)
+            path.AddBezier(L, T + p, L, T + b1, L, T + b2, L + b3y, T + b3x);
+            path.AddArc(L, T, d, d, 180f + betaDeg, sweep);
+            path.AddBezier(L + b3x, T + b3y, L + b2, T, L + b1, T, L + p, T);
+
+            // Top-Right continuous corner (Top edge -> Right edge)
+            path.AddBezier(R - p, T, R - b1, T, R - b2, T, R - b3x, T + b3y);
+            path.AddArc(R - d, T, d, d, 270f + betaDeg, sweep);
+            path.AddBezier(R - b3y, T + b3x, R, T + b2, R, T + b1, R, T + p);
+
+            // Bottom-Right continuous corner (Right edge -> Bottom edge)
+            path.AddBezier(R, B - p, R, B - b1, R, B - b2, R - b3y, B - b3x);
+            path.AddArc(R - d, B - d, d, d, betaDeg, sweep);
+            path.AddBezier(R - b3x, B - b3y, R - b2, B, R - b1, B, R - p, B);
+
+            // Bottom-Left continuous corner (Bottom edge -> Left edge)
+            path.AddBezier(L + p, B, L + b1, B, L + b2, B, L + b3x, B - b3y);
+            path.AddArc(L, B - d, d, d, 90f + betaDeg, sweep);
+            path.AddBezier(L + b3y, B - b3x, L, B - b2, L, B - b1, L, B - p);
+
+            path.CloseFigure();
+            return path;
+        }
+
+        internal static GraphicsPath CreateContinuousTopRoundedPath(Rectangle r, int radius)
+        {
+            var path = new GraphicsPath();
+            if (r.Width <= 0 || r.Height <= 0) return path;
+            float rEff, s, p;
+            ComputeCornerMetrics(r.Width * 0.5f, r.Height, radius, out rEff, out s, out p);
+            if (rEff <= 1f) { path.AddRectangle(r); return path; }
+
+            float L = r.X, T = r.Y, R = r.Right, B = r.Bottom;
+            float d = rEff * 2f;
+            if (s <= 0.005f)
+            {
+                path.AddArc(L, T, d, d, 180f, 90f);
+                path.AddArc(R - d, T, d, d, 270f, 90f);
+                path.AddLine(R, B, L, B);
+                path.CloseFigure();
+                return path;
+            }
+
+            float b1, b2, b3x, b3y, betaDeg;
+            ComputeBezierCornerParams(rEff, s, out p, out b1, out b2, out b3x, out b3y, out betaDeg);
+            float sweep = 90f - 2f * betaDeg;
+
+            path.AddLine(L, B, L, T + p);
+            path.AddBezier(L, T + p, L, T + b1, L, T + b2, L + b3y, T + b3x);
+            path.AddArc(L, T, d, d, 180f + betaDeg, sweep);
+            path.AddBezier(L + b3x, T + b3y, L + b2, T, L + b1, T, L + p, T);
+
+            path.AddBezier(R - p, T, R - b1, T, R - b2, T, R - b3x, T + b3y);
+            path.AddArc(R - d, T, d, d, 270f + betaDeg, sweep);
+            path.AddBezier(R - b3y, T + b3x, R, T + b2, R, T + b1, R, T + p);
+            path.AddLine(R, B, L, B);
+            path.CloseFigure();
+            return path;
+        }
+
+        internal static GraphicsPath CreateContinuousBottomRoundedPath(Rectangle r, int radius)
+        {
+            var path = new GraphicsPath();
+            if (r.Width <= 0 || r.Height <= 0) return path;
+            float rEff, s, p;
+            ComputeCornerMetrics(r.Width * 0.5f, r.Height, radius, out rEff, out s, out p);
+            if (rEff <= 1f) { path.AddRectangle(r); return path; }
+
+            float L = r.X, T = r.Y, R = r.Right, B = r.Bottom;
+            float d = rEff * 2f;
+            if (s <= 0.005f)
+            {
+                path.AddLine(L, T, R, T);
+                path.AddArc(R - d, B - d, d, d, 0f, 90f);
+                path.AddArc(L, B - d, d, d, 90f, 90f);
+                path.CloseFigure();
+                return path;
+            }
+
+            float b1, b2, b3x, b3y, betaDeg;
+            ComputeBezierCornerParams(rEff, s, out p, out b1, out b2, out b3x, out b3y, out betaDeg);
+            float sweep = 90f - 2f * betaDeg;
+
+            path.AddLine(L, T, R, T);
+            path.AddBezier(R, B - p, R, B - b1, R, B - b2, R - b3y, B - b3x);
+            path.AddArc(R - d, B - d, d, d, betaDeg, sweep);
+            path.AddBezier(R - b3x, B - b3y, R - b2, B, R - b1, B, R - p, B);
+
+            path.AddBezier(L + p, B, L + b1, B, L + b2, B, L + b3x, B - b3y);
+            path.AddArc(L, B - d, d, d, 90f + betaDeg, sweep);
+            path.AddBezier(L + b3y, B - b3x, L, B - b2, L, B - b1, L, B - p);
+            path.CloseFigure();
+            return path;
         }
     }
 }
