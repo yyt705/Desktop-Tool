@@ -502,46 +502,17 @@ namespace DeskFences
             bool isSkeuo = themeId != null && themeId.StartsWith("skeuo_");
             bool isSharp = themeId != null && themeId.StartsWith("sharp_");
             bool isBrutal = themeId != null && themeId.StartsWith("brutal_");
-            bool isSplitAuto = themeId == "win11_mica_auto" || themeId == "acrylic_auto";
+            bool isSplitAuto = themeId == "acrylic_auto";
             if (isLiquid) rad = Math.Max(4, (int)Math.Round(4.8f * d));
             else if (isSharp) rad = 0;
             else if (themeId == "paper_warm") rad = Math.Max(1, (int)Math.Round(1.2f * d));
             else if (isBrutal) rad = Math.Max(2, (int)Math.Round(2.0f * d));
-            else if (themeId != null && themeId.StartsWith("win11_mica_")) rad = Math.Max(2, (int)Math.Round(2.5f * d));
             switch (themeId)
             {
-                case "win11_mica_auto":
-                    topCol = Color.FromArgb(245, 245, 247, 251);
-                    botCol = Color.FromArgb(245, 36, 38, 44);
-                    rimCol = Color.FromArgb(165, 148, 154, 168);
-                    break;
-                case "win11_mica_light":
-                    topCol = Color.FromArgb(250, 250, 251, 253);
-                    botCol = Color.FromArgb(250, 236, 240, 247);
-                    rimCol = Color.FromArgb(165, 182, 188, 200);
-                    break;
-                case "win11_mica_dark":
-                    topCol = Color.FromArgb(250, 44, 46, 52);
-                    botCol = Color.FromArgb(250, 28, 30, 36);
-                    rimCol = Color.FromArgb(160, 96, 102, 116);
-                    break;
-                case "win11_mica_tint":
-                {
-                    Color sysAcc = NativeMethods.GetSystemAccentColor();
-                    topCol = Color.FromArgb(248, (242 + sysAcc.R) / 2, (244 + sysAcc.G) / 2, (248 + sysAcc.B) / 2);
-                    botCol = Color.FromArgb(248, (186 + sysAcc.R) / 2, (192 + sysAcc.G) / 2, (204 + sysAcc.B) / 2);
-                    rimCol = Color.FromArgb(170, sysAcc.R, sysAcc.G, sysAcc.B);
-                    break;
-                }
                 case "acrylic_auto":
                     topCol = Color.FromArgb(238, 246, 248, 252);
                     botCol = Color.FromArgb(238, 42, 44, 50);
                     rimCol = Color.FromArgb(160, 140, 146, 160);
-                    break;
-                case "liquid_ice":
-                    topCol = Color.FromArgb(245, 245, 250, 255);
-                    botCol = Color.FromArgb(245, 206, 228, 254);
-                    rimCol = Color.FromArgb(155, 130, 170, 220);
                     break;
                 case "liquid_obsidian":
                     topCol = Color.FromArgb(245, 48, 56, 76);
@@ -583,16 +554,6 @@ namespace DeskFences
                     botCol = Color.FromArgb(250, 238, 235, 228);
                     rimCol = Color.FromArgb(190, 126, 132, 142);
                     break;
-                case "skeuo_neumorph":
-                    topCol = Color.FromArgb(252, 240, 244, 250);
-                    botCol = Color.FromArgb(252, 222, 228, 238);
-                    rimCol = Color.FromArgb(180, 168, 178, 196);
-                    break;
-                case "skeuo_neumorph_dark":
-                    topCol = Color.FromArgb(252, 54, 58, 68);
-                    botCol = Color.FromArgb(252, 32, 34, 40);
-                    rimCol = Color.FromArgb(175, 96, 102, 118);
-                    break;
                 case "skeuo_walnut":
                     topCol = Color.FromArgb(252, 78, 54, 38);
                     botCol = Color.FromArgb(252, 244, 236, 220);
@@ -617,16 +578,6 @@ namespace DeskFences
                     topCol = Color.FromArgb(252, 28, 30, 42);
                     botCol = Color.FromArgb(252, 16, 18, 26);
                     rimCol = NativeMethods.GetSystemAccentColor();
-                    break;
-                case "minimal_light":
-                    topCol = Color.FromArgb(250, 250, 251, 252);
-                    botCol = Color.FromArgb(250, 242, 244, 247);
-                    rimCol = Color.FromArgb(165, 186, 192, 202);
-                    break;
-                case "minimal_dark":
-                    topCol = Color.FromArgb(250, 36, 40, 48);
-                    botCol = Color.FromArgb(250, 26, 29, 36);
-                    rimCol = Color.FromArgb(160, 82, 88, 104);
                     break;
                 case "paper_warm":
                     topCol = Color.FromArgb(252, 252, 248, 240);
@@ -667,7 +618,7 @@ namespace DeskFences
                         Positions = new[] { 0.0f, 0.49f, 0.51f, 1.0f }
                     };
                 }
-                else if (isSkeuo && themeId != "skeuo_neumorph" && themeId != "skeuo_neumorph_dark")
+                else if (isSkeuo)
                 {
                     lb.InterpolationColors = new ColorBlend(4)
                     {
@@ -4496,20 +4447,6 @@ namespace DeskFences
                 using (Pen lp = new Pen(gleamCol, 1f))
                     g.DrawLine(lp, 1, hh - 1, faceW - 2, hh - 1);
             }
-            else if (theme.StyleKind == CardStyleKind.Win11Mica)
-            {
-                // Native Windows 11 Fluent 2 Mica card: crisp full-width CardStrokeColorDefault hairline (1..faceW-2)
-                Color baseC = (opacityPct <= 25 && opticalSurface != null)
-                    ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
-                    : Color.FromArgb(Math.Min(255, Math.Max(divA, 34)), theme.DividerColor);
-                if (theme.IsLightMenu && opacityPct > 25)
-                {
-                    using (Pen topLight = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(110 * opFrac)), 255, 255, 255), 1f))
-                        g.DrawLine(topLight, 1, hh - 2, faceW - 2, hh - 2);
-                }
-                using (Pen divPen = new Pen(baseC, 1f))
-                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
-            }
             else if (theme.StyleKind == CardStyleKind.Win11Acrylic)
             {
                 // Native Win11 Taskbar Calendar / Notification Flyout: clean edge-to-edge translucent divider
@@ -4548,37 +4485,25 @@ namespace DeskFences
             }
             else if (theme.StyleKind == CardStyleKind.Skeuomorphic)
             {
-                if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
+                // Full-width machined brushed-aluminum / antique-brass leather seam (hh - 2 highlight + hh - 1 seam)
+                bool isWalnut = theme.Id == "skeuo_walnut";
+                using (Pen lipP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((isWalnut ? 84 : 155) * rimScale)), isWalnut ? Color.FromArgb(236, 198, 138) : Color.White), 1f))
+                    g.DrawLine(lipP, 1, hh - 2, faceW - 2, hh - 2);
+                using (Pen seamP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 88)), theme.DividerColor), 1f))
+                    g.DrawLine(seamP, 1, hh - 1, faceW - 2, hh - 1);
+                if (opacityPct > 10 && Config.IsWidgetCard)
                 {
-                    // Full-width edge-to-edge physically debossed 2px carved Soft UI groove
-                    bool darkNeu = theme.Id == "skeuo_neumorph_dark";
-                    using (Pen darkP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 68)), theme.DividerColor), 1f))
-                        g.DrawLine(darkP, 1, hh - 2, faceW - 2, hh - 2);
-                    using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((darkNeu ? 86 : 225) * rimScale)), 255, 255, 255), 1f))
-                        g.DrawLine(lightP, 1, hh - 1, faceW - 2, hh - 1);
-                }
-                else
-                {
-                    // Full-width machined brushed-aluminum / antique-brass leather seam (hh - 2 highlight + hh - 1 seam)
-                    bool isWalnut = theme.Id == "skeuo_walnut";
-                    using (Pen lipP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((isWalnut ? 84 : 155) * rimScale)), isWalnut ? Color.FromArgb(236, 198, 138) : Color.White), 1f))
-                        g.DrawLine(lipP, 1, hh - 2, faceW - 2, hh - 2);
-                    using (Pen seamP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 88)), theme.DividerColor), 1f))
-                        g.DrawLine(seamP, 1, hh - 1, faceW - 2, hh - 1);
-                    if (opacityPct > 10 && Config.IsWidgetCard)
-                    {
-                        int castH = Math.Max(4, (int)Math.Round(5 * DpiScale));
-                        Rectangle castR = new Rectangle(1, hh, Math.Max(2, faceW - 2), castH);
-                        using (LinearGradientBrush cb = new LinearGradientBrush(
-                            castR,
-                            Color.FromArgb((int)Math.Round(36 * opFrac), 0, 0, 0),
-                            Color.FromArgb(0, 0, 0, 0),
-                            90f))
-                            g.FillRectangle(cb, castR);
-                    }
+                    int castH = Math.Max(4, (int)Math.Round(5 * DpiScale));
+                    Rectangle castR = new Rectangle(1, hh, Math.Max(2, faceW - 2), castH);
+                    using (LinearGradientBrush cb = new LinearGradientBrush(
+                        castR,
+                        Color.FromArgb((int)Math.Round(36 * opFrac), 0, 0, 0),
+                        Color.FromArgb(0, 0, 0, 0),
+                        90f))
+                        g.FillRectangle(cb, castR);
                 }
             }
-            else if (theme.StyleKind == CardStyleKind.WarmPaper)
+            else // WarmPaper
             {
                 // Full-width edge-to-edge editorial stationery double-ruled sepia ink line
                 int primaryA = Math.Min(255, Math.Max(divA, 62));
@@ -4586,15 +4511,6 @@ namespace DeskFences
                     g.DrawLine(p1, 1, hh - 3, faceW - 2, hh - 3);
                 using (Pen p2 = new Pen(Color.FromArgb(Math.Max(28, primaryA / 2), theme.DividerColor), 1f))
                     g.DrawLine(p2, 1, hh - 1, faceW - 2, hh - 1);
-            }
-            else // MinimalMatte
-            {
-                // Full-width edge-to-edge Swiss-editorial hairline with ultra-transparent wallpaper adaptation
-                Color lineC = (opacityPct <= 25 && opticalSurface != null)
-                    ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
-                    : Color.FromArgb(Math.Min(255, Math.Max(divA, 40)), theme.DividerColor);
-                using (Pen divPen = new Pen(lineC, 1f))
-                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
             }
             g.Restore(divClipSt);
 
@@ -4799,8 +4715,8 @@ namespace DeskFences
             int minDarkEdgeA = (int)Math.Round(54 * clearOutlineBoost);
             int minLightRimA = (int)Math.Round(122 * clearOutlineBoost);
 
-            // Win11 Mica & Win11 Acrylic: authentic Fluent 2 ControlElevationBorder (soft ambient shadow + directional 1px card stroke)
-            if (theme.StyleKind == CardStyleKind.Win11Mica || theme.StyleKind == CardStyleKind.Win11Acrylic)
+            // Win11 Acrylic: authentic Fluent 2 ControlElevationBorder (soft ambient shadow + directional 1px card stroke)
+            if (theme.StyleKind == CardStyleKind.Win11Acrylic)
             {
                 int darkA = Math.Max((int)Math.Round((theme.IsLightMenu ? 24 : 62) * rimScale), minDarkEdgeA);
                 using (GraphicsPath shadowPath = CreateRoundRectPath(outerR, cr))
@@ -4833,33 +4749,9 @@ namespace DeskFences
                 return;
             }
 
-            // Skeuomorphic & Neumorphism physical cards: tactile 3D sculpted double-bevel / extruded Soft UI / walnut rim
+            // Skeuomorphic physical cards: tactile 3D sculpted double-bevel / walnut rim
             if (theme.StyleKind == CardStyleKind.Skeuomorphic)
             {
-                if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
-                {
-                    bool darkNeu = theme.Id == "skeuo_neumorph_dark";
-                    // Soft sculpted extruded dual-light rim (luminous top-left + deep ambient shadow bottom-right)
-                    using (GraphicsPath outerP = CreateRoundRectPath(outerR, cr))
-                    using (LinearGradientBrush outG = new LinearGradientBrush(
-                        outerR,
-                        sc(darkNeu ? Color.FromArgb(92, 120, 128, 146) : Color.FromArgb(145, 255, 255, 255)),
-                        Color.FromArgb(Math.Max((int)Math.Round((darkNeu ? 210 : 140) * rimScale), minDarkEdgeA), darkNeu ? 12 : 140, darkNeu ? 14 : 152, darkNeu ? 18 : 174),
-                        45f))
-                    using (Pen outPen = new Pen(outG, Math.Max(1.2f, 1.25f * DpiScale)))
-                        g.DrawPath(outPen, outerP);
-
-                    using (GraphicsPath innerP = CreateRoundRectPath(rimR, Math.Max(2, cr - 1)))
-                    using (LinearGradientBrush inG = new LinearGradientBrush(
-                        rimR,
-                        Color.FromArgb(Math.Max((int)Math.Round((darkNeu ? 108 : 245) * rimScale), minLightRimA), darkNeu ? 115 : 255, darkNeu ? 122 : 255, darkNeu ? 138 : 255),
-                        sc(darkNeu ? Color.FromArgb(185, 20, 22, 28) : Color.FromArgb(165, 168, 178, 198)),
-                        45f))
-                    using (Pen inPen = new Pen(inG, Math.Max(2.0f, 2.2f * DpiScale)))
-                        g.DrawPath(inPen, innerP);
-                    return;
-                }
-
                 // Classic Brushed Linen-Metal & Walnut Leather: crisp dark physical casing + directional 3D inner bevel
                 Color outerCasing = theme.Id == "skeuo_walnut"
                     ? Color.FromArgb(Math.Max((int)Math.Round(210 * rimScale), minDarkEdgeA), 46, 30, 20)

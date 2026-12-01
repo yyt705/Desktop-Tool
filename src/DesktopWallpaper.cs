@@ -1746,9 +1746,6 @@ namespace DeskFences
             public byte[] SharpBgr;   // 3 bytes/px (B, G, R) — lightly smoothed for alias-free edge refraction
             public byte[] CrystalBgr; // 3 bytes/px (B, G, R) — silky optical clarity (~6.5px sigma) + Apple vibrancy for Liquid Glass
             public byte[] BlurBgr;    // 3 bytes/px (B, G, R) — 3-pass Gaussian blur (~21px sigma) for Acrylic / heavy frost
-            public int MicaWidth;
-            public int MicaHeight;
-            public byte[] MicaBgr;    // 3 bytes/px (B, G, R) — wide atmospheric Windows 11 Mica ambient diffusion
             public bool IsLiveWallpaper;
             public int Generation;
         }
@@ -2065,32 +2062,6 @@ namespace DeskFences
             BoxBlurPass(blurBgr, temp, sw, sh, Math.Max(2, blurRad - 2));
             ApplyVibrancyBoost(blurBgr, 1.24f);
 
-            // Windows 11 Fluent 2 Mica atmospheric diffusion (1/4 of blurBgr -> ~1/8 screen scale + wide 3-pass blur)
-            int mw = Math.Max(8, sw / 4);
-            int mh = Math.Max(8, sh / 4);
-            byte[] micaBgr = new byte[mw * mh * 3];
-            for (int y = 0; y < mh; y++)
-            {
-                int sy = Math.Min(sh - 1, (y * sh) / mh);
-                int srcRow = sy * sw * 3;
-                int dstRow = y * mw * 3;
-                for (int x = 0; x < mw; x++)
-                {
-                    int sx = Math.Min(sw - 1, (x * sw) / mw);
-                    int si = srcRow + sx * 3;
-                    int di = dstRow + x * 3;
-                    micaBgr[di]     = blurBgr[si];
-                    micaBgr[di + 1] = blurBgr[si + 1];
-                    micaBgr[di + 2] = blurBgr[si + 2];
-                }
-            }
-            byte[] micaTmp = new byte[mw * mh * 3];
-            int micaRad = Math.Max(4, Math.Min(20, Math.Max(mw, mh) / 14));
-            BoxBlurPass(micaBgr, micaTmp, mw, mh, micaRad);
-            BoxBlurPass(micaBgr, micaTmp, mw, mh, micaRad);
-            BoxBlurPass(micaBgr, micaTmp, mw, mh, Math.Max(3, micaRad - 2));
-            ApplyVibrancyBoost(micaBgr, 1.12f);
-
             return new OpticalSurface
             {
                 ScreenBounds = screenBounds,
@@ -2100,9 +2071,6 @@ namespace DeskFences
                 SharpBgr = refBgr,
                 CrystalBgr = crystalBgr,
                 BlurBgr = blurBgr,
-                MicaWidth = mw,
-                MicaHeight = mh,
-                MicaBgr = micaBgr,
                 IsLiveWallpaper = false
             };
         }
@@ -2378,17 +2346,11 @@ namespace DeskFences
             float surfA = ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f;
             byte[] layer = (isLiquid && opFrac <= 0.68f && surface.CrystalBgr != null)
                 ? surface.CrystalBgr
-                : (theme.StyleKind == CardStyleKind.Win11Mica && surface.MicaBgr != null && surface.MicaWidth > 1
-                    ? surface.MicaBgr
-                    : surface.BlurBgr);
-            int lw = (layer == surface.MicaBgr) ? surface.MicaWidth : surface.Width;
-            int lh = (layer == surface.MicaBgr) ? surface.MicaHeight : surface.Height;
-            float scaleX = (layer == surface.MicaBgr)
-                ? ((float)lw / Math.Max(1, surface.ScreenBounds.Width))
-                : (1f / surface.Scale);
-            float scaleY = (layer == surface.MicaBgr)
-                ? ((float)lh / Math.Max(1, surface.ScreenBounds.Height))
-                : (1f / surface.Scale);
+                : surface.BlurBgr;
+            int lw = surface.Width;
+            int lh = surface.Height;
+            float scaleX = 1f / surface.Scale;
+            float scaleY = 1f / surface.Scale;
 
             Color glaze = isHeader ? theme.HeaderGlaze : theme.BodyGlaze;
             float effT = tintW * surfA;
@@ -2445,17 +2407,11 @@ namespace DeskFences
             float surfA = ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f;
             byte[] sampleLayer = (isLiquid && opFrac <= 0.68f && surface.CrystalBgr != null)
                 ? surface.CrystalBgr
-                : (theme.StyleKind == CardStyleKind.Win11Mica && surface.MicaBgr != null && surface.MicaWidth > 1
-                    ? surface.MicaBgr
-                    : surface.BlurBgr);
-            int lw = (sampleLayer == surface.MicaBgr) ? surface.MicaWidth : surface.Width;
-            int lh = (sampleLayer == surface.MicaBgr) ? surface.MicaHeight : surface.Height;
-            float scaleX = (sampleLayer == surface.MicaBgr)
-                ? ((float)lw / Math.Max(1, surface.ScreenBounds.Width))
-                : (1f / surface.Scale);
-            float scaleY = (sampleLayer == surface.MicaBgr)
-                ? ((float)lh / Math.Max(1, surface.ScreenBounds.Height))
-                : (1f / surface.Scale);
+                : surface.BlurBgr;
+            int lw = surface.Width;
+            int lh = surface.Height;
+            float scaleX = 1f / surface.Scale;
+            float scaleY = 1f / surface.Scale;
             Color glaze = isHeader ? theme.HeaderGlaze : theme.BodyGlaze;
             float offX = screenRect.X - surface.ScreenBounds.X;
             float offY = screenRect.Y - surface.ScreenBounds.Y;
@@ -2566,7 +2522,6 @@ namespace DeskFences
             float cr = Math.Max(1f, Math.Min(Math.Min(halfW, halfH) - 1f, cornerRadius));
 
             bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
-            bool isMica = theme.StyleKind == CardStyleKind.Win11Mica;
             bool isAcrylic = theme.StyleKind == CardStyleKind.Win11Acrylic;
             bool isSkeuo = theme.StyleKind == CardStyleKind.Skeuomorphic;
             bool isSharp = theme.StyleKind == CardStyleKind.SharpIndustrial;
@@ -2578,17 +2533,9 @@ namespace DeskFences
             float tintW;
             if (isLiquid)
             {
-                // True Apple iOS 26 Liquid Glass: crystal-clear low tint for Clear/Ice, authentic smoked crystal for Obsidian,
+                // True Apple iOS 26 Liquid Glass: crystal-clear low tint for Clear, authentic smoked crystal for Obsidian,
                 // and luminous jewel tint for colored Liquid Glass variants.
                 tintW = ComputeLiquidVariantTintWeight(theme, opFrac, isHeaderSlice);
-            }
-            else if (isMica)
-            {
-                // Authentic Win11 Mica: smooth luminosity progression from airy translucent Mica (70% transparent -> ~0.38)
-                // through balanced Settings Mica (40% transparent -> ~0.68) up to solid card (0% transparent -> 1.00)
-                tintW = isHeaderSlice
-                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.72) * 1.05f)
-                    : (float)Math.Pow(opFrac, 0.80);
             }
             else if (isAcrylic)
             {
@@ -2609,7 +2556,7 @@ namespace DeskFences
                     ? Math.Min(1f, (float)Math.Pow(opFrac, 0.65) * 1.05f)
                     : (float)Math.Pow(opFrac, 0.76);
             }
-            else // MinimalMatte / WarmPaper
+            else // WarmPaper
             {
                 tintW = isHeaderSlice
                     ? Math.Min(1f, (float)Math.Pow(opFrac, 0.78) * 1.04f)
@@ -2639,11 +2586,6 @@ namespace DeskFences
             byte[] blurBgr = surface.BlurBgr;
             byte[] crystalBgr = surface.CrystalBgr ?? blurBgr;
             byte[] sharpBgr = surface.SharpBgr;
-            byte[] micaBgr = surface.MicaBgr;
-            int micaW = surface.MicaWidth;
-            int micaH = surface.MicaHeight;
-            float micaScaleX = micaW > 0 ? ((float)micaW / Math.Max(1, surface.ScreenBounds.Width)) : 0f;
-            float micaScaleY = micaH > 0 ? ((float)micaH / Math.Max(1, surface.ScreenBounds.Height)) : 0f;
             float sliceAlphaScale = opaqueOutput ? 1f : (ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeaderSlice) / 255f);
             float opticalVis = 1f;
 
@@ -2850,19 +2792,8 @@ namespace DeskFences
                         }
                         else
                         {
-                            // Interior fast path: Win11 Mica atmospheric wash, Liquid Glass crystal core, OR Acrylic/Matte
-                            if (isMica && micaBgr != null && micaW > 1 && micaH > 1)
-                            {
-                                float msx = (offX + cx) * micaScaleX;
-                                float msy = (offY + cy) * micaScaleY;
-                                SampleBilinear(micaBgr, micaW, micaH, msx, msy, out r, out g, out b);
-                                // Subtle vertical Fluent 2 ambient elevation sheen (top +3 / bottom -2)
-                                float elev = (0.5f - normYFrac) * (isDark ? 4.0f : 5.0f);
-                                r = r * invTint + (tR + elev) * tintW;
-                                g = g * invTint + (tG + elev) * tintW;
-                                b = b * invTint + (tB + elev) * tintW;
-                            }
-                            else if (isLiquid)
+                            // Interior fast path: Liquid Glass crystal core OR Acrylic/Tactile/Graphic
+                            if (isLiquid)
                             {
                                 // Authentic Apple iOS 26 Liquid Glass interior: pre-vibranced low-blur CrystalBgr (~6.5px sigma)
                                 // keeps underlying wallpaper silhouettes crisp & liquid instead of wiping into 35px milk!
@@ -2950,12 +2881,6 @@ namespace DeskFences
                                     {
                                         float weave = (((ix & 3) == 0 ? 3.5f : 0f) + ((iy & 3) == 0 ? -3.0f : 0f)) * tintW;
                                         r += weave; g += weave; b += weave * 0.8f;
-                                    }
-                                    else if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
-                                    {
-                                        float normX = cx / Math.Max(1f, cardW);
-                                        float clay = (0.5f - (normX * 0.45f + normYFrac * 0.55f)) * (isDark ? 12f : 14f) * tintW;
-                                        r += clay; g += clay; b += clay * 1.05f;
                                     }
                                     else if (theme.Id == "skeuo_walnut" && !isHeaderSlice)
                                     {

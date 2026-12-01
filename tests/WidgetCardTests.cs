@@ -576,7 +576,7 @@ namespace DeskFences
 
             var uniCfg = new AppConfig();
             uniCfg.Fences.Add(new FenceConfig { Id = "u1", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 4, ThemeId = "liquid_clear" });
-            uniCfg.Fences.Add(new FenceConfig { Id = "u2", CardKind = CardKinds.Calendar, OuterCol = 5, OuterRow = 0, OuterCols = 5, OuterRows = 5, ThemeId = "liquid_ice" });
+            uniCfg.Fences.Add(new FenceConfig { Id = "u2", CardKind = CardKinds.Calendar, OuterCol = 5, OuterRow = 0, OuterCols = 5, OuterRows = 5, ThemeId = "liquid_aqua" });
             var uniMgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
             typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(uniMgr, uniCfg);
             typeof(FenceManager).GetField("_forms", Instance).SetValue(uniMgr, new Dictionary<string, FenceChromeForm>());
@@ -845,7 +845,7 @@ namespace DeskFences
             }
 
             // 2c-curve. Smooth monotonic transparency response curve across 0%..100% (NO premature saturation above 10%!)
-            foreach (CardStyleKind st in new[] { CardStyleKind.Win11Mica, CardStyleKind.Win11Acrylic, CardStyleKind.LiquidGlass, CardStyleKind.MinimalMatte })
+            foreach (CardStyleKind st in new[] { CardStyleKind.Win11Acrylic, CardStyleKind.LiquidGlass, CardStyleKind.Skeuomorphic, CardStyleKind.WarmPaper, CardStyleKind.NeoBrutalism, CardStyleKind.SharpIndustrial })
             {
                 byte aSolid = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 100, false); // 0% transparency
                 byte aPure = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 0, false);    // 100% transparency
@@ -866,36 +866,29 @@ namespace DeskFences
                     "80% transparency must look genuinely sheer! Style=" + st + " alpha=" + aSheer);
             }
 
-            // 2d. Canonical UI Design System taxonomy:
-            //   Section 1: Win11 亚克力 (3), Win11 云母 (4), 液态玻璃 (7)
-            //   Section 2: 新拟态 (2), 实体质感 (3), 极简主义 (5), 新粗野主义 (2)
+            // 2d. Curated 4-category zero-redundancy Style Catalog (v1.17.0):
+            //   Section 1: 液态玻璃 (6), Win11 亚克力 (3)
+            //   Section 2: 实体材质 (3), 平面潮流 (4)
             string pickedStyleId = null;
-            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("win11_mica_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
-            Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动云母" && styleMenuItem.HasDropDownItems,
+            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("acrylic_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
+            Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动亚克力" && styleMenuItem.HasDropDownItems,
                 "Style menu must be formally titled '外观风格' with right-aligned active style hint.");
-            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
-            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3,
-                "Win11 Acrylic Flyout must expand into 3 variants (auto/light/dark).");
-            var micaGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 云母");
-            Check(micaGroupItem != null && micaGroupItem.HasDropDownItems && micaGroupItem.DropDownItems.Count == 4 && micaGroupItem.Checked,
-                "Win11 Mica must expand into 4 variants (auto/light/dark/tint) and show checked when active.");
+            Check(FenceTheme.StyleCatalog.Length == 4 && FenceTheme.PresetList.Length == 16,
+                "Curated diverse style catalog must have exactly 4 categories and 16 distinct presets.");
             var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
-            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 7,
-                "Liquid Glass must expand into a 7-color submenu.");
-            var neuGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "新拟态");
-            Check(neuGroupItem != null && neuGroupItem.HasDropDownItems && neuGroupItem.DropDownItems.Count == 2,
-                "Neumorphism (Soft UI) group must expand into light & dark variants.");
-            var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体质感");
+            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 6,
+                "Liquid Glass must expand into 6 distinct crystal colorways (ice duplicate removed).");
+            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
+            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3 && acrylicGroupItem.Checked,
+                "Win11 Acrylic must expand into 3 variants (auto/light/dark) and show checked when active.");
+            var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体材质");
             Check(tactileGroupItem != null && tactileGroupItem.HasDropDownItems && tactileGroupItem.DropDownItems.Count == 3,
-                "Tactile Craft group must expand into 3 material variants (metal-linen, walnut-leather, warm paper).");
-            var minimalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "极简主义");
-            Check(minimalGroupItem != null && minimalGroupItem.HasDropDownItems && minimalGroupItem.DropDownItems.Count == 4,
-                "Minimalism group must expand into 4 variants (light, dark, Swiss sharp, blueprint sharp — frameless retired).");
-            var brutalGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "新粗野主义");
-            Check(brutalGroupItem != null && brutalGroupItem.HasDropDownItems && brutalGroupItem.DropDownItems.Count == 2,
-                "Neo-Brutalism group must expand into 2 graphic hard-edge variants.");
+                "Tactile Craft group must expand into 3 distinct material variants (metal-linen, walnut-leather, warm paper).");
+            var graphicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "平面潮流");
+            Check(graphicGroupItem != null && graphicGroupItem.HasDropDownItems && graphicGroupItem.DropDownItems.Count == 4,
+                "Graphic & Pop group must expand into 4 distinct high-contrast variants (Pop Cream, Cyber Dark, Swiss, Blueprint).");
             Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
-                "Style menu must cleanly separate Section 1 (OS & Glass) and Section 2 (Design Schools) with 1 separator.");
+                "Style menu must cleanly separate Section 1 (Glass) and Section 2 (Craft & Graphic) with 1 separator.");
 
             // Clicking ANY level-2 style group item directly (via physical MouseUp OR PerformClick) must apply the
             // FIRST variant of its level-3 submenu cleanly!
@@ -937,19 +930,15 @@ namespace DeskFences
                 Check(ncMsg.Result == new IntPtr(1),
                     "Win11AcrylicMenu must intercept WM_NCACTIVATE (0x0086) and return 1 so DefWindowProc never paints a classic Win32 caption bar!");
             }
-            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 10 DIP Liquid Glass/walnut -> 12-18 DIP minimal/tactile)
+            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Acrylic -> 10 DIP Liquid Glass/walnut -> 12 DIP linen)
             Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
                   FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
                   FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
                   FenceTheme.Resolve("acrylic_light").CornerRadiusDip == 8 &&
-                  FenceTheme.Resolve("win11_mica_auto").CornerRadiusDip == 8 &&
                   FenceTheme.Resolve("skeuo_walnut").CornerRadiusDip == 10 &&
                   FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 10 &&
-                  FenceTheme.Resolve("liquid_ice").CornerRadiusDip == 10 &&
                   FenceTheme.Resolve("liquid_obsidian").CornerRadiusDip == 10 &&
-                  FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12 &&
-                  FenceTheme.Resolve("skeuo_neumorph").CornerRadiusDip == 18 &&
-                  FenceTheme.Resolve("skeuo_neumorph_dark").CornerRadiusDip == 18,
+                  FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12,
                 "Distinct card styles must provide consistent, non-oversized corner-radius geometry (Liquid Glass = 10 DIP with Apple G^2 continuity)!");
             Check(FenceTheme.Resolve("skeuo_walnut").EffectiveBodyTextColor.R < 80 &&
                   FenceTheme.Resolve("skeuo_walnut").TextColor.R > 220,
@@ -958,20 +947,30 @@ namespace DeskFences
             Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
             roseVariantItem.PerformClick();
             Check(pickedStyleId == "liquid_rose", "Clicking a nested style variant must invoke callback with exact theme ID.");
-            // Retired frameless_clean must no longer be offered in catalog/presets, while legacy configs migrate cleanly to minimal_light!
-            Check(!FenceTheme.IsValidThemeId("frameless_clean") &&
-                  FenceTheme.NormalizeThemeId("frameless_clean") == "minimal_light" &&
-                  FenceTheme.StyleCatalog.SelectMany(g => g.Variants).All(v => !string.Equals(v.Key, "frameless_clean", StringComparison.OrdinalIgnoreCase)),
-                "Retired frameless_clean preset must be removed from StyleCatalog/PresetList and migrate cleanly to minimal_light.");
-
-            foreach (string themeId in new[] {
-                "win11_mica_auto", "win11_mica_light", "win11_mica_dark", "win11_mica_tint",
-                "acrylic_auto", "acrylic_light", "acrylic_dark",
-                "skeuo_linen", "skeuo_neumorph", "skeuo_neumorph_dark", "skeuo_walnut",
-                "sharp_blueprint", "sharp_bauhaus",
-                "brutal_cream", "brutal_dark",
-                "minimal_light", "minimal_dark", "paper_warm", "liquid_clear", "liquid_emerald" })
+            // Retired look-alike presets must no longer appear in catalog/presets, while legacy configs migrate cleanly!
+            var retiredExpectations = new[] {
+                Tuple.Create("liquid_ice", "liquid_clear"),
+                Tuple.Create("win11_mica_auto", "acrylic_auto"),
+                Tuple.Create("win11_mica_tint", "acrylic_auto"),
+                Tuple.Create("win11_mica_light", "acrylic_light"),
+                Tuple.Create("minimal_light", "acrylic_light"),
+                Tuple.Create("skeuo_neumorph", "acrylic_light"),
+                Tuple.Create("frameless_clean", "acrylic_light"),
+                Tuple.Create("win11_mica_dark", "acrylic_dark"),
+                Tuple.Create("minimal_dark", "acrylic_dark"),
+                Tuple.Create("skeuo_neumorph_dark", "acrylic_dark"),
+            };
+            foreach (var ret in retiredExpectations)
             {
+                Check(!FenceTheme.IsValidThemeId(ret.Item1) &&
+                      FenceTheme.NormalizeThemeId(ret.Item1) == ret.Item2 &&
+                      FenceTheme.StyleCatalog.SelectMany(g => g.Variants).All(v => !string.Equals(v.Key, ret.Item1, StringComparison.OrdinalIgnoreCase)),
+                    string.Format("Retired preset '{0}' must be removed from catalog and migrate cleanly to '{1}'.", ret.Item1, ret.Item2));
+            }
+
+            foreach (var kv in FenceTheme.PresetList)
+            {
+                string themeId = kv.Key;
                 Check(FenceTheme.IsValidThemeId(themeId), "Theme ID must be recognized as valid: " + themeId);
                 var resolvedTh = FenceTheme.Resolve(themeId);
                 int expectedRec = FenceTheme.GetRecommendedTransparencyPercent(themeId);
@@ -983,26 +982,24 @@ namespace DeskFences
                       uniCfg.Fences.All(x => x.ThemeId == themeId && x.EffectiveTransparencyPercent == expectedRec),
                     "ApplyThemeToAll must sync both theme AND per-style recommended transparency for " + themeId + " (expected " + expectedRec + "%).");
             }
-            // Spot-check distinct per-style recommended transparencies across all design schools
+            // Spot-check distinct per-style recommended transparencies across all 4 style categories
             Check(FenceTheme.GetRecommendedTransparencyPercent("brutal_cream") == 0 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("skeuo_neumorph") == 5 &&
+                  FenceTheme.GetRecommendedTransparencyPercent("skeuo_walnut") == 5 &&
                   FenceTheme.GetRecommendedTransparencyPercent("skeuo_linen") == 8 &&
                   FenceTheme.GetRecommendedTransparencyPercent("paper_warm") == 10 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("sharp_bauhaus") == 12 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("sharp_blueprint") == 15 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("minimal_light") == 20 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("win11_mica_auto") == 25 &&
+                  FenceTheme.GetRecommendedTransparencyPercent("sharp_bauhaus") == 10 &&
+                  FenceTheme.GetRecommendedTransparencyPercent("sharp_blueprint") == 12 &&
                   FenceTheme.GetRecommendedTransparencyPercent("liquid_clear") == 35 &&
-                  FenceTheme.GetRecommendedTransparencyPercent("acrylic_auto") == 40,
+                  FenceTheme.GetRecommendedTransparencyPercent("acrylic_auto") == 45,
                 "Each style family must map to its calibrated optimal recommended transparency!");
             string multiStylePath = Path.Combine(dir, "multistyle_persist.json");
-            uniMgr.ApplyThemeToAll("win11_mica_auto");
+            uniMgr.ApplyThemeToAll("brutal_cream");
             uniCfg.Save(multiStylePath);
             var multiLoaded = AppConfig.Load(multiStylePath);
-            Check(multiLoaded.GlobalThemeId == "win11_mica_auto" &&
-                  multiLoaded.GlobalOpacityPercent == 75 &&
-                  multiLoaded.Fences.All(x => x.ThemeId == "win11_mica_auto" && x.EffectiveTransparencyPercent == 25),
-                "Win11 Mica theme and its auto-synced 25% transparency must persist cleanly across Save/Load!");
+            Check(multiLoaded.GlobalThemeId == "brutal_cream" &&
+                  multiLoaded.GlobalOpacityPercent == 100 &&
+                  multiLoaded.Fences.All(x => x.ThemeId == "brutal_cream" && x.EffectiveTransparencyPercent == 0),
+                "Pop Cream theme and its auto-synced 0% transparency must persist cleanly across Save/Load!");
 
             // 2d-textbox. Native Win11 Fluent 2 inline TextBox: zero outer white ring around blue border + bottom 2px accent underline
             using (var tbFont = new Font("Microsoft YaHei UI", 13.5f, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -1027,7 +1024,7 @@ namespace DeskFences
             try { AppConfig.Load(multiStylePath); } catch (InvalidDataException) { primaryThrew = true; }
             Check(primaryThrew, "Corrupted primary config must still throw InvalidDataException.");
             var recoveredBak = AppConfig.TryLoadBackup(multiStylePath);
-            Check(recoveredBak != null && recoveredBak.Fences.Count == multiLoaded.Fences.Count && recoveredBak.GlobalThemeId == "win11_mica_auto",
+            Check(recoveredBak != null && recoveredBak.Fences.Count == multiLoaded.Fences.Count && recoveredBak.GlobalThemeId == "brutal_cream",
                 "TryLoadBackup must recover the complete last-known-good layout when primary config is damaged!");
             string dupPath = Path.Combine(dir, "dup_ids.json");
             File.WriteAllText(dupPath, "{\"Fences\":[{\"Id\":\"same\",\"Title\":\"A\"},{\"Id\":\"same\",\"Title\":\"B\"}]}");
@@ -1046,27 +1043,11 @@ namespace DeskFences
                         stripeWp.SetPixel(x, y, Color.FromArgb(255, v, v, v));
                     }
                 var optSurface = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(stripeWp, new Rectangle(0, 0, 320, 240));
-                Check(optSurface != null && optSurface.BlurBgr != null && optSurface.SharpBgr != null && optSurface.MicaBgr != null,
-                    "LiquidGlassOpticalEngine must build refractive, Gaussian blur, and Win11 Mica ambient diffusion layers.");
+                Check(optSurface != null && optSurface.BlurBgr != null && optSurface.SharpBgr != null && optSurface.CrystalBgr != null,
+                    "LiquidGlassOpticalEngine must build refractive, crystal, and Gaussian blur layers.");
 
                 Rectangle cardRect = new Rectangle(40, 20, 220, 180);
                 var clearTheme = FenceTheme.Resolve("liquid_clear");
-                using (var micaBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                    optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 30, 1.0f, false, false))
-                {
-                    Check(micaBmp != null && micaBmp.Width == 220 && micaBmp.Height == 180,
-                        "Win11 Mica must render serene ambient atmospheric wallpaper wash cleanly.");
-                    int mMin = 255, mMax = 0;
-                    for (int x = 30; x < 190; x++)
-                    {
-                        Color mc = micaBmp.GetPixel(x, 90);
-                        int l = (mc.R * 30 + mc.G * 59 + mc.B * 11) / 100;
-                        if (l < mMin) mMin = l;
-                        if (l > mMax) mMax = l;
-                    }
-                    Check((mMax - mMin) < 18,
-                        "Win11 Mica surface must diffuse high-contrast stripes into calm atmospheric wash (range < 18, got " + (mMax - mMin) + ").");
-                }
                 using (var glassBmp = LiquidGlassOpticalEngine.RenderCardSlice(
                     optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, clearTheme, 30, 1.0f, false, false))
                 {
@@ -1095,8 +1076,8 @@ namespace DeskFences
                     Check(maxChromaticSplit >= 6,
                         "Curved Liquid Glass bevel must produce genuine RGB chromatic dispersion on monochrome contrast edges! Got max |R-B|=" + maxChromaticSplit);
 
-                    // Verify all CardStyleKind styles render cleanly
-                    foreach (string sid in new[] { "liquid_obsidian", "acrylic_light", "skeuo_linen", "skeuo_neumorph", "skeuo_walnut", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark", "minimal_dark", "paper_warm" })
+                    // Verify all active CardStyleKind styles render cleanly
+                    foreach (string sid in new[] { "liquid_obsidian", "acrylic_light", "acrylic_dark", "skeuo_linen", "skeuo_walnut", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark", "paper_warm" })
                     {
                         using (var sb = LiquidGlassOpticalEngine.RenderCardSlice(
                             optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve(sid), 45, 1.0f, false, true))
@@ -1105,18 +1086,18 @@ namespace DeskFences
                         }
                     }
                     var pureTransparentSlice = LiquidGlassOpticalEngine.RenderCardSlice(
-                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 0, 1.0f, false, false);
+                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("acrylic_light"), 0, 1.0f, false, false);
                     Check(pureTransparentSlice == null, "100% transparency (internal opacityPct=0) must return null for pure transparency.");
                     using (var solidSlice = LiquidGlassOpticalEngine.RenderCardSlice(
-                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 100, 1.0f, false, false))
+                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("acrylic_light"), 100, 1.0f, false, false))
                     {
                         Check(solidSlice != null && solidSlice.GetPixel(110, 90).A == 255,
                             "0% transparency (internal opacityPct=100) must render fully opaque (Alpha=255) interior.");
                     }
 
                     // At 100% transparency (internal opacityPct=0), interior MUST remain pure transparent (Alpha==0 on icon fence)
-                    // while the outer/inner rounded card border MUST stay clearly visible (Alpha >= 45) across all framed styles!
-                    foreach (string borderThemeId in new[] { "win11_mica_light", "win11_mica_dark", "acrylic_light", "liquid_clear", "skeuo_linen", "skeuo_neumorph", "skeuo_walnut", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark", "minimal_light" })
+                    // while the outer/inner rounded card border MUST stay clearly visible (Alpha >= 45) across all styles!
+                    foreach (string borderThemeId in new[] { "acrylic_light", "acrylic_dark", "liquid_clear", "skeuo_linen", "skeuo_walnut", "paper_warm", "sharp_blueprint", "sharp_bauhaus", "brutal_cream", "brutal_dark" })
                     {
                         var transFc = new FenceConfig { Id = "t_border_" + borderThemeId, Title = "纯透明分区", CardKind = CardKinds.Icons, ThemeId = borderThemeId };
                         transFc.SetTransparencyPercent(100);
@@ -1961,7 +1942,7 @@ namespace DeskFences
                 }
 
                 // Every card style must render a clearly visible tailored divider strictly inside y <= hh-1
-                foreach (string tid in new[] { "win11_mica_light", "acrylic_light", "minimal_light", "paper_warm", "skeuo_neumorph", "skeuo_linen", "sharp_blueprint", "brutal_cream" })
+                foreach (string tid in new[] { "acrylic_light", "paper_warm", "skeuo_linen", "skeuo_walnut", "sharp_bauhaus", "sharp_blueprint", "brutal_cream", "brutal_dark" })
                 {
                     var scfg = new FenceConfig { Id = "t_div_" + tid, Title = "分区", CardKind = CardKinds.Icons, ThemeId = tid };
                     scfg.SetTransparencyPercent(35);
@@ -1986,7 +1967,7 @@ namespace DeskFences
                             Check(maxDiff >= 18,
                                 string.Format("Style '{0}' must render a clearly distinguishable header/body divider! maxRgbDiff={1}", tid, maxDiff));
                             // Full-width edge-to-edge verification near left & right inner edges (x=4 and x=faceW-5)
-                            int styleFaceW = (tid == "brutal_cream") ? (cardR.Width - 3) : cardR.Width;
+                            int styleFaceW = tid.StartsWith("brutal_") ? (cardR.Width - 3) : cardR.Width;
                             foreach (int edgeX in new[] { 4, styleFaceW - 5 })
                             {
                                 Color eMid = b.GetPixel(edgeX, hh - 6);
@@ -2009,9 +1990,9 @@ namespace DeskFences
 
                 // High-transparency light style over dark wallpaper adapts text & divider cleanly
                 bool ds, lh;
-                Color min85Dark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
-                    darkSurf, new Rectangle(10, 10, 220, 34), FenceTheme.Resolve("minimal_light"), 15, true, out ds, out lh);
-                Check(min85Dark.R > 220, "85% transparent minimal_light over dark wallpaper must adapt header ink to luminous white! Got " + min85Dark);
+                Color acr85Dark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
+                    darkSurf, new Rectangle(10, 10, 220, 34), FenceTheme.Resolve("acrylic_light"), 15, true, out ds, out lh);
+                Check(acr85Dark.R > 220, "85% transparent acrylic_light over dark wallpaper must adapt header ink to luminous white! Got " + acr85Dark);
             }
 
             // 8. Top-corner single-contour continuity + ZERO '...' hover bleed outside card + Win11 Fluent insertion bar paint (v1.15.0)
