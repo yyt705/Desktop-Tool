@@ -480,14 +480,8 @@ namespace DeskFences
                 }
             }
 
-            // Fallback (live animated video wallpaper): ultra-clear translucent fill for Liquid Glass
-            int targetAlpha = Math.Max(2, (int)LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, pct, false));
-            if (theme.StyleKind == CardStyleKind.LiquidGlass && pct < 100)
-            {
-                float opF = pct / 100f;
-                float lt = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(opF, false);
-                targetAlpha = Math.Max(8, Math.Min(255, (int)Math.Round(Math.Max(lt * 255f, targetAlpha * 0.24f))));
-            }
+            // Fallback (live animated video wallpaper): unified translucent alpha matching FenceBackdropForm & drag
+            int targetAlpha = Math.Max(2, (int)LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(theme.StyleKind, pct, false));
 
             Color cTop = Color.FromArgb(Math.Min(255, targetAlpha + 10), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
             Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);

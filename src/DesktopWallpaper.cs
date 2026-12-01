@@ -1401,13 +1401,89 @@ namespace DeskFences
             public int Scale;
             public int Width;
             public int Height;
-            public byte[] SharpBgr; // 3 bytes/px (B, G, R) — lightly smoothed for alias-free edge refraction
-            public byte[] BlurBgr;  // 3 bytes/px (B, G, R) — 3-pass Gaussian blur + Apple vibrancy saturation lift
+            public byte[] SharpBgr;   // 3 bytes/px (B, G, R) — lightly smoothed for alias-free edge refraction
+            public byte[] CrystalBgr; // 3 bytes/px (B, G, R) — silky optical clarity (~6.5px sigma) + Apple vibrancy for Liquid Glass
+            public byte[] BlurBgr;    // 3 bytes/px (B, G, R) — 3-pass Gaussian blur (~21px sigma) for Acrylic / heavy frost
             public int MicaWidth;
             public int MicaHeight;
-            public byte[] MicaBgr;  // 3 bytes/px (B, G, R) — wide atmospheric Windows 11 Mica ambient diffusion
+            public byte[] MicaBgr;    // 3 bytes/px (B, G, R) — wide atmospheric Windows 11 Mica ambient diffusion
             public bool IsLiveWallpaper;
             public int Generation;
+        }
+
+        // Precomputed 65-entry Snell's Law Convex Squircle refraction + Schlick Fresnel LUT (0 transcendentals per pixel!).
+        // Surface profile from kube.io / Apple iOS 26 optical model: h(u) = (1 - (1 - u)^4)^(1/4), IOR = 1.52, F0 = 0.04.
+        private const int SnellLutSteps = 64;
+        private static readonly float[] SnellDispLut = new float[SnellLutSteps + 1];
+        private static readonly float[] SchlickFresnelLut = new float[SnellLutSteps + 1];
+
+        static LiquidGlassOpticalEngine()
+        {
+            const double ior = 1.52;
+            const double invIor = 1.0 / ior;
+            const double slopeK = 0.62;
+            const double z0 = 0.35;
+            const double f0 = 0.04;
+            double[] rawDisp = new double[SnellLutSteps + 1];
+            double maxDisp = 1e-6;
+
+            for (int i = 0; i <= SnellLutSteps; i++)
+            {
+                double u = i / (double)SnellLutSteps;
+                if (i == SnellLutSteps)
+                {
+                    rawDisp[i] = 0.0;
+                    SchlickFresnelLut[i] = (float)f0;
+                    continue;
+                }
+                // Clamp u slightly above 0 at index 0 to keep vertical tangent smooth and finite
+                double uSafe = Math.Max(0.008, u);
+                double om = 1.0 - uSafe;
+                double om2 = om * om;
+                double om3 = om2 * om;
+                double om4 = om2 * om2;
+                double h = Math.Pow(Math.Max(1e-6, 1.0 - om4), 0.25);
+                double dh = om3 / Math.Max(1e-5, h * h * h);
+                double theta1 = Math.Atan(slopeK * dh);
+                double sinT1 = Math.Sin(theta1);
+                double cosT1 = Math.Cos(theta1);
+                double sinT2 = Math.Min(0.999, sinT1 * invIor);
+                double theta2 = Math.Asin(sinT2);
+                double defl = Math.Max(0.0, theta1 - theta2);
+                double disp = (z0 + h) * Math.Tan(defl);
+                rawDisp[i] = disp;
+                if (disp > maxDisp) maxDisp = disp;
+
+                double oneMinusCos = Math.Max(0.0, 1.0 - cosT1);
+                double f = f0 + (1.0 - f0) * Math.Pow(oneMinusCos, 5.0);
+                SchlickFresnelLut[i] = (float)Math.Min(1.0, f);
+            }
+
+            for (int i = 0; i <= SnellLutSteps; i++)
+                SnellDispLut[i] = (float)(rawDisp[i] / maxDisp);
+            SnellDispLut[SnellLutSteps] = 0f;
+        }
+
+        internal static void SampleSnellLut(float u, out float dispNorm, out float fresnel)
+        {
+            if (u <= 0f)
+            {
+                dispNorm = SnellDispLut[0];
+                fresnel = SchlickFresnelLut[0];
+                return;
+            }
+            if (u >= 1f)
+            {
+                dispNorm = 0f;
+                fresnel = SchlickFresnelLut[SnellLutSteps];
+                return;
+            }
+            float pos = u * SnellLutSteps;
+            int idx = (int)pos;
+            if (idx >= SnellLutSteps) idx = SnellLutSteps - 1;
+            float frac = pos - idx;
+            dispNorm = SnellDispLut[idx] + (SnellDispLut[idx + 1] - SnellDispLut[idx]) * frac;
+            fresnel = SchlickFresnelLut[idx] + (SchlickFresnelLut[idx + 1] - SchlickFresnelLut[idx]) * frac;
         }
 
         private static readonly object SurfaceLock = new object();
@@ -1600,7 +1676,17 @@ namespace DeskFences
             byte[] refBgr = (byte[])sharpBgr.Clone();
             BoxBlurPass(refBgr, temp, sw, sh, 1);
 
-            // True 3-pass separable O(W*H) Gaussian blur (~22px screen radius) + Apple Vibrancy saturation boost
+            // CrystalBgr: authentic Apple iOS 26 low-blur optical crystal (~6.5-7px Gaussian sigma) + high vibrancy!
+            // Dissolves fine wallpaper grain so icons remain crisp while preserving macroscopic shapes & colors
+            // clearly through the glass — making Snell's Law curved edge refraction genuinely liquid & unmistakable.
+            byte[] crystalBgr = (byte[])sharpBgr.Clone();
+            int crystalRad = scale == 2 ? (sw >= 1400 ? 4 : 3) : 6;
+            BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
+            BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
+            BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
+            ApplyVibrancyBoost(crystalBgr, 1.58f);
+
+            // True 3-pass separable O(W*H) Gaussian blur (~21px screen sigma) + Apple Vibrancy saturation boost
             byte[] blurBgr = (byte[])sharpBgr.Clone();
             int blurRad = Math.Max(3, scale == 2 ? 10 : 14);
             BoxBlurPass(blurBgr, temp, sw, sh, blurRad);
@@ -1641,6 +1727,7 @@ namespace DeskFences
                 Width = sw,
                 Height = sh,
                 SharpBgr = refBgr,
+                CrystalBgr = crystalBgr,
                 BlurBgr = blurBgr,
                 MicaWidth = mw,
                 MicaHeight = mh,
@@ -1793,18 +1880,80 @@ namespace DeskFences
         }
 
         /// <summary>
-        /// Apple iOS 26 Liquid Glass tint curve: ultra-clear low base fill (~0.08..0.14 across 30%..75%
-        /// transparency) so blur(24px) saturate(180%) wallpaper and lens refraction shine straight through
-        /// without milky wash, ramping smoothly to 1.00 solid at 0% transparency.
+        /// Surface alpha for static-wallpaper optical rendering (RenderCardSlice &amp; FenceBackdropForm when opticalSurface != null).
+        /// For Apple Liquid Glass, real optical glass replaces 100% of light passing through it (alpha=255 for opacityPct &gt;= 12),
+        /// eliminating double-exposure ghosting where un-refracted wallpaper bleeds behind refracted edges!
+        /// At extreme transparency (opacityPct 0..11), fades smoothly down to 0 so 100% transparent leaves only the hairline rim.
+        /// </summary>
+        internal static byte ComputeOpticalSurfaceAlpha(CardStyleKind style, int opacityPct, bool isHeader)
+        {
+            int clamped = Math.Max(0, Math.Min(100, opacityPct));
+            if (clamped <= 0) return 0;
+            if (style == CardStyleKind.LiquidGlass)
+            {
+                if (clamped >= 12) return 255;
+                return (byte)Math.Max(4, Math.Min(255, (int)Math.Round(255.0 * clamped / 12.0)));
+            }
+            return ComputeSurfaceAlpha(style, clamped, isHeader);
+        }
+
+        /// <summary>
+        /// Unified fallback alpha when no static optical wallpaper is available (e.g. live animated video wallpaper
+        /// or non-optical test hosts), ensuring identical color/alpha across rest, drag, wing-expand, and widgets.
+        /// </summary>
+        internal static byte ComputeFallbackSurfaceAlpha(CardStyleKind style, int opacityPct, bool isHeader)
+        {
+            int clamped = Math.Max(0, Math.Min(100, opacityPct));
+            if (clamped <= 0) return 0;
+            byte baseA = ComputeSurfaceAlpha(style, clamped, isHeader);
+            if (style == CardStyleKind.LiquidGlass && clamped < 100)
+            {
+                float lt = ComputeLiquidTintWeight(clamped / 100f, isHeader);
+                return (byte)Math.Max(8, Math.Min(255, (int)Math.Round(Math.Max(lt * 255f, baseA * 0.24f))));
+            }
+            return baseA;
+        }
+
+        /// <summary>
+        /// Apple iOS 26 Liquid Glass tint curve: one unified sculpted crystal slab (~5%..11% glaze for clear glass
+        /// across 30%..70% transparency with only a delicate +0.025 header whisper), ramping smoothly to 1.00 solid
+        /// at 0% transparency.
         /// </summary>
         internal static float ComputeLiquidTintWeight(float opFrac, bool isHeaderSlice)
         {
             float s = Math.Max(0f, Math.Min(1f, opFrac));
-            if (s <= 0.75f)
-                return s * (isHeaderSlice ? 0.22f : 0.14f);
-            float tHi = (s - 0.75f) / 0.25f;
-            float baseHi = isHeaderSlice ? 0.165f : 0.105f;
-            return baseHi + (float)Math.Pow(tHi, 1.70) * (1f - baseHi);
+            if (s <= 0.72f)
+                return s * (isHeaderSlice ? 0.165f : 0.130f);
+            float tHi = (s - 0.72f) / 0.28f;
+            float baseHi = isHeaderSlice ? 0.1188f : 0.0936f;
+            return baseHi + (float)Math.Pow(tHi, 1.85) * (1f - baseHi);
+        }
+
+        /// <summary>
+        /// Variant-aware Liquid Glass tint weight: keeps Clear/Ice ultra-sheer (~8% at 40% transp), gives Dark Obsidian
+        /// authentic Apple Dark-Mode smoked crystal depth (~36% at 40% transp), and gives tinted jewel variants
+        /// (Aqua/Champagne/Rose/Emerald) visible translucent crystal coloration (~16% at 40% transp).
+        /// </summary>
+        internal static float ComputeLiquidVariantTintWeight(FenceTheme theme, float opFrac, bool isHeaderSlice)
+        {
+            float baseW = ComputeLiquidTintWeight(opFrac, isHeaderSlice);
+            if (theme == null || theme.StyleKind != CardStyleKind.LiquidGlass || opFrac >= 0.999f)
+                return baseW;
+            if (string.Equals(theme.Id, "liquid_obsidian", StringComparison.OrdinalIgnoreCase))
+            {
+                // Authentic macOS Tahoe / iOS 26 Dark Mode smoked obsidian crystal
+                float s = Math.Max(0f, Math.Min(1f, opFrac));
+                float darkBase = s <= 0.72f
+                    ? (s * (isHeaderSlice ? 0.62f : 0.56f))
+                    : ((isHeaderSlice ? 0.4464f : 0.4032f) + (float)Math.Pow((s - 0.72f) / 0.28f, 1.45) * (1f - (isHeaderSlice ? 0.4464f : 0.4032f)));
+                return Math.Max(baseW, Math.Min(1f, darkBase));
+            }
+            if (!theme.IsLightMenu)
+            {
+                // Tinted jewel Liquid Glass (Aqua / Champagne / Rose / Emerald): subtle luminous color cast
+                return Math.Min(1f, baseW * 1.85f);
+            }
+            return baseW;
         }
 
         private static double SrgbChannelToLinear(byte c)
@@ -1856,8 +2005,9 @@ namespace DeskFences
             }
 
             float opFrac = Math.Max(0f, Math.Min(1f, opacityPct / 100f));
-            float tintW = ComputeLiquidTintWeight(opFrac, isHeader);
-            float surfA = ComputeSurfaceAlpha(CardStyleKind.LiquidGlass, opacityPct, isHeader) / 255f;
+            float tintW = ComputeLiquidVariantTintWeight(theme, opFrac, isHeader);
+            float surfA = ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, opacityPct, isHeader) / 255f;
+            byte[] sampleLayer = (opFrac <= 0.68f && surface.CrystalBgr != null) ? surface.CrystalBgr : surface.BlurBgr;
             Color glaze = isHeader ? theme.HeaderGlaze : theme.BodyGlaze;
             float invScale = 1f / surface.Scale;
             float offX = screenRect.X - surface.ScreenBounds.X;
@@ -1876,7 +2026,7 @@ namespace DeskFences
                     float px = (rx + 0.5f) / cols * screenRect.Width;
                     float sx = (offX + px) * invScale;
                     float r, g, b;
-                    SampleBilinear(surface.BlurBgr, surface.Width, surface.Height, sx, sy, out r, out g, out b);
+                    SampleBilinear(sampleLayer, surface.Width, surface.Height, sx, sy, out r, out g, out b);
                     // Account for glass tint blended onto underlying blurred wallpaper
                     float effT = tintW * surfA;
                     float invT = 1f - effT;
@@ -1974,9 +2124,9 @@ namespace DeskFences
             float tintW;
             if (isLiquid)
             {
-                // True Apple iOS 26 Liquid Glass: crystal-clear low tint (rgba ~0.08..0.14 across normal transparency)
-                // so high-saturation blur(24px) saturate(180%) wallpaper & curved lens refraction dominate.
-                tintW = ComputeLiquidTintWeight(opFrac, isHeaderSlice);
+                // True Apple iOS 26 Liquid Glass: crystal-clear low tint for Clear/Ice, authentic smoked crystal for Obsidian,
+                // and luminous jewel tint for colored Liquid Glass variants.
+                tintW = ComputeLiquidVariantTintWeight(theme, opFrac, isHeaderSlice);
             }
             else if (isMica)
             {
@@ -2019,26 +2169,31 @@ namespace DeskFences
             float invScale = 1f / surface.Scale;
             float offX = cardScreenRect.X - surface.ScreenBounds.X;
             float offY = cardScreenRect.Y - surface.ScreenBounds.Y;
-            // Precision ~10px optical convex lens rim (authentic iOS 26 edge refraction zone, crisp & never mushy)
-            float bevelW = isLiquid ? (10.5f * d) : 0f;
-            float dispStrength = isLiquid ? (14.5f * d * Math.Max(0.10f, 1.0f - (float)Math.Pow(opFrac, 2.0) * 0.90f)) : 0f;
-            float rimBandW = 3.6f * d;
-            float innerGrooveLo = 2.6f * d;
-            float innerGrooveHi = 5.6f * d;
+            // Authentic Apple iOS 26 / kube.io Convex Squircle optical lens bevel (~24px * d) with Snell's Law
+            // inward magnification (maxDisp <= bezelW so rays magnify cleanly without caustic fold-inversion!),
+            // Abbe RGB chromatic dispersion, and Schlick Fresnel dual-corner specular!
+            float bevelW = isLiquid ? (24.0f * d) : 0f;
+            float dispStrength = isLiquid ? (24.5f * d * Math.Max(0.10f, 1.0f - (float)Math.Pow(opFrac, 2.0) * 0.86f)) : 0f;
+            float frostMix = isLiquid && opFrac > 0.55f
+                ? Math.Min(1f, (float)Math.Pow((opFrac - 0.55f) / 0.38f, 1.30))
+                : 0f;
+            float sharpClarityMix = isLiquid && opFrac < 0.45f
+                ? ((0.45f - opFrac) / 0.45f) * 0.24f
+                : 0f;
             float tR = tintCol.R, tG = tintCol.G, tB = tintCol.B;
             float caustR = theme.TopCaustic.R, caustG = theme.TopCaustic.G, caustB = theme.TopCaustic.B;
             float invTint = 1f - tintW;
             int surfW = surface.Width;
             int surfH = surface.Height;
             byte[] blurBgr = surface.BlurBgr;
+            byte[] crystalBgr = surface.CrystalBgr ?? blurBgr;
             byte[] sharpBgr = surface.SharpBgr;
             byte[] micaBgr = surface.MicaBgr;
             int micaW = surface.MicaWidth;
             int micaH = surface.MicaHeight;
             float micaScaleX = micaW > 0 ? ((float)micaW / Math.Max(1, surface.ScreenBounds.Width)) : 0f;
             float micaScaleY = micaH > 0 ? ((float)micaH / Math.Max(1, surface.ScreenBounds.Height)) : 0f;
-            float sliceAlphaScale = opaqueOutput ? 1f : (ComputeSurfaceAlpha(theme.StyleKind, opacityPct, isHeaderSlice) / 255f);
-            // Smooth optical frost visibility (used only on ultra-high transparency edge; actual window transparency is driven by ComputeSurfaceAlpha!)
+            float sliceAlphaScale = opaqueOutput ? 1f : (ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeaderSlice) / 255f);
             float opticalVis = 1f;
 
             var bmp = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb);
@@ -2062,12 +2217,12 @@ namespace DeskFences
                     float baseSy = (offY + cy) * invScale;
                     int dstRow = y * stride;
 
-                    // Subtle top meniscus specular sheen & gentle bottom internal lens bounce
-                    float topArc = isLiquid && normYFrac < 0.18f
-                        ? (1f - normYFrac / 0.18f) * (1f - normYFrac / 0.18f) * (isDark ? 0.11f : 0.16f)
+                    // Delicate meniscus sheen confined to top/bottom ~10% (keeps interior crystal-clear, never cloudy!)
+                    float topArc = isLiquid && normYFrac < 0.11f
+                        ? (1f - normYFrac / 0.11f) * (1f - normYFrac / 0.11f) * (isDark ? 0.055f : 0.075f)
                         : 0f;
-                    float botArc = isLiquid && normYFrac > 0.84f
-                        ? ((normYFrac - 0.84f) / 0.16f) * ((normYFrac - 0.84f) / 0.16f) * (isDark ? 0.09f : 0.13f)
+                    float botArc = isLiquid && normYFrac > 0.90f
+                        ? ((normYFrac - 0.90f) / 0.10f) * ((normYFrac - 0.90f) / 0.10f) * (isDark ? 0.045f : 0.065f)
                         : 0f;
 
                     for (int x = 0; x < outW; x++)
@@ -2118,85 +2273,111 @@ namespace DeskFences
                                 ny = sySign;
                             }
 
-                            // Curved convex spherical lens refraction (~10px rim) + RGB prismatic dispersion!
-                            // Sampling outward along +n compresses background details into the curved glass rim
-                            // (authentic iOS 26 Liquid Glass edge warp & jewel-like chromatic refraction).
+                            // True Snell's Law Convex Squircle refraction (h(u) = (1 - (1 - u)^4)^(1/4), IOR = 1.52):
+                            // Incoming rays bend INWARD (-nx, -ny) toward the thick glass center, magnifying & wrapping
+                            // wallpaper contours around the curved 24px lip with zero monitor-edge clamping artifacts!
                             float clampedDist = distIn < 0f ? 0f : distIn;
-                            float t = 1f - (clampedDist / bevelW);
-                            float bend = t * t * (3.0f - 2.0f * t);
-                            float disp = bend * dispStrength * invScale;
+                            float u = clampedDist / bevelW;
+                            float om = 1f - u;
+                            float om2 = om * om;
+                            float dispNorm, fresnelRaw;
+                            SampleSnellLut(u, out dispNorm, out fresnelRaw);
+                            float disp = dispNorm * dispStrength * invScale;
 
-                            // Sample sharp refracted wallpaper with crisp RGB chromatic dispersion (1.30 / 1.00 / 0.70)
+                            // Physically ordered Abbe RGB dispersion (n_R < n_G < n_B => R: 0.88x, G: 1.00x, B: 1.14x)
+                            // produces true prismatic edge split strictly along high-contrast wallpaper contours!
                             float rS, gS, bS, unused1, unused2;
-                            SampleBilinear(sharpBgr, surfW, surfH, baseSx + nx * disp * 1.30f, baseSy + ny * disp * 1.30f, out rS, out unused1, out unused2);
-                            SampleBilinear(sharpBgr, surfW, surfH, baseSx + nx * disp * 1.00f, baseSy + ny * disp * 1.00f, out unused1, out gS, out unused2);
-                            SampleBilinear(sharpBgr, surfW, surfH, baseSx + nx * disp * 0.70f, baseSy + ny * disp * 0.70f, out unused1, out unused2, out bS);
+                            SampleBilinear(sharpBgr, surfW, surfH, baseSx - nx * disp * 0.88f, baseSy - ny * disp * 0.88f, out rS, out unused1, out unused2);
+                            SampleBilinear(sharpBgr, surfW, surfH, baseSx - nx * disp * 1.00f, baseSy - ny * disp * 1.00f, out unused1, out gS, out unused2);
+                            SampleBilinear(sharpBgr, surfW, surfH, baseSx - nx * disp * 1.14f, baseSy - ny * disp * 1.14f, out unused1, out unused2, out bS);
 
-                            // Vibrancy boost on refracted sharp edge (~1.42x) + high-saturation blurred core (~1.80x total)
+                            float sharpSat = 1.28f + 0.30f * om;
                             float lumS = rS * 0.299f + gS * 0.587f + bS * 0.114f;
-                            rS = lumS + (rS - lumS) * 1.42f;
-                            gS = lumS + (gS - lumS) * 1.42f;
-                            bS = lumS + (bS - lumS) * 1.42f;
+                            rS = lumS + (rS - lumS) * sharpSat;
+                            gS = lumS + (gS - lumS) * sharpSat;
+                            bS = lumS + (bS - lumS) * sharpSat;
 
-                            float rB, gB, bB;
-                            SampleBilinear(blurBgr, surfW, surfH, baseSx + nx * disp * 0.55f, baseSy + ny * disp * 0.55f, out rB, out gB, out bB);
-                            float lumB = rB * 0.299f + gB * 0.587f + bB * 0.114f;
-                            rB = lumB + (rB - lumB) * 1.45f;
-                            gB = lumB + (gB - lumB) * 1.45f;
-                            bB = lumB + (bB - lumB) * 1.45f;
+                            // Refracted silky crystal interior layer (seamlessly matches flat interior at u -> 1!)
+                            float refSx = baseSx - nx * disp * 0.92f;
+                            float refSy = baseSy - ny * disp * 0.92f;
+                            float rC, gC, bC;
+                            SampleBilinear(crystalBgr, surfW, surfH, refSx, refSy, out rC, out gC, out bC);
+                            if (frostMix > 0.005f)
+                            {
+                                float rF, gF, bF;
+                                SampleBilinear(blurBgr, surfW, surfH, refSx, refSy, out rF, out gF, out bF);
+                                float invFrost = 1f - frostMix;
+                                rC = rC * invFrost + rF * frostMix;
+                                gC = gC * invFrost + gF * frostMix;
+                                bC = bC * invFrost + bF * frostMix;
+                            }
 
-                            // Near outer lip: crystal-clear convex lens clarity; deeper in bevel: saturate(180%) blur(24px)
-                            float mixSharp = 0.88f * t * (1f - opFrac * 0.28f);
-                            float mixBlur = 1f - mixSharp;
-                            r = rS * mixSharp + rB * mixBlur;
-                            g = gS * mixSharp + gB * mixBlur;
-                            b = bS * mixSharp + bB * mixBlur;
+                            // Crisp optical magnification on outer curved lip (u -> 0), C^1-smooth into crystal core (u -> 1)
+                            float lipSharpMix = om2 * 0.78f * (1f - opFrac * 0.35f);
+                            float totalSharp = sharpClarityMix + (1f - sharpClarityMix) * lipSharpMix;
+                            float invSharp = 1f - totalSharp;
+                            r = rC * invSharp + rS * totalSharp;
+                            g = gC * invSharp + gS * totalSharp;
+                            b = bC * invSharp + bS * totalSharp;
 
-                            // Ultra-low tint glaze (even clearer right at the curved optical lip!)
-                            float edgeTint = tintW * (1f - 0.42f * t);
+                            // Subtle crystalline micro-contrast (identical to interior at u == 1!)
+                            r = 128f + (r - 128f) * 1.03f;
+                            g = 128f + (g - 128f) * 1.03f;
+                            b = 128f + (b - 128f) * 1.03f;
+
+                            // Ultra-low liquid glass glaze (even clearer right on the curved optical lip!)
+                            float edgeTint = tintW * (1f - 0.36f * om2);
                             float invEdgeTint = 1f - edgeTint;
                             r = r * invEdgeTint + tR * edgeTint;
                             g = g * invEdgeTint + tG * edgeTint;
                             b = b * invEdgeTint + tB * edgeTint;
 
-                            // Whisper-subtle iridescent optical prism dispersion on curved lip (visible even on neutral wallpapers)
-                            if (t > 0.22f && opFrac < 0.88f)
+                            // Subtle internal optical thickness shadow trough just inside the bright grazing meniscus (u in 0.14..0.40)
+                            if (u > 0.14f && u < 0.40f)
                             {
-                                float prismT = (t - 0.22f) / 0.78f;
-                                float prismAmp = prismT * prismT * (1f - opFrac * 0.65f) * 11f;
-                                float diagPhase = (nx - ny) * 0.7071f;
-                                r += prismAmp * (0.45f + 0.55f * diagPhase);
-                                g += prismAmp * (0.30f - 0.15f * Math.Abs(diagPhase));
-                                b += prismAmp * (0.55f - 0.55f * diagPhase);
+                                float grooveT = 1f - Math.Abs(u - 0.26f) / 0.14f;
+                                if (grooveT > 0f)
+                                {
+                                    float shade = 1f - (isDark ? 0.085f : 0.055f) * grooveT * grooveT;
+                                    r *= shade; g *= shade; b *= shade;
+                                }
                             }
 
-                            // Delicate internal optical thickness shadow band just inside the outer bright meniscus
-                            if (clampedDist > innerGrooveLo && clampedDist < innerGrooveHi)
+                            float dotTL = -0.7071f * nx - 0.7071f * ny;
+                            float dotBR =  0.7071f * nx + 0.7071f * ny;
+
+                            // Gentle inner convex shoulder caustic glow on the studio-lit top-left curve
+                            if (dotTL > 0.15f && u > 0.32f && u < 0.88f)
                             {
-                                float grooveT = 1f - Math.Abs(clampedDist - (innerGrooveLo + innerGrooveHi) * 0.5f) / ((innerGrooveHi - innerGrooveLo) * 0.5f);
-                                float shade = 1f - (isDark ? 0.10f : 0.075f) * grooveT;
-                                r *= shade; g *= shade; b *= shade;
+                                float shT = 1f - Math.Abs(u - 0.56f) / 0.32f;
+                                if (shT > 0f)
+                                {
+                                    float lift = shT * shT * (dotTL - 0.15f) * (isDark ? 9f : 11f);
+                                    r += lift; g += lift; b += lift;
+                                }
                             }
 
-                            // Asymmetric Apple studio Fresnel specular lip: bright key light at top-left (135°),
-                            // gentle internal bottom bounce, fading cleanly out at bottom-right!
-                            if (clampedDist < rimBandW)
+                            // Physical Schlick Fresnel + iconic Apple iOS 26 dual-opposing-corner grazing specular:
+                            // Radiant 135° Top-Left primary specular + refined 315° Bottom-Right secondary caustic,
+                            // falling cleanly quiet at the 45° Top-Right & 225° Bottom-Left corners!
+                            float fresnelEx = (fresnelRaw - 0.04f) * (1f / 0.96f);
+                            if (fresnelEx < 0f) fresnelEx = 0f;
+                            float rimRoll = u < 0.24f ? (1f - u / 0.24f) * (1f - u / 0.24f) : 0f;
+                            float rimLight = fresnelEx > rimRoll * 0.72f ? fresnelEx : rimRoll * 0.72f;
+                            if (rimLight > 0.004f)
                             {
-                                float rb = 1f - clampedDist / rimBandW;
-                                float rb2 = rb * rb;
-                                float dotTL = -0.7071f * nx - 0.7071f * ny;
-                                float specTL = dotTL > 0f ? dotTL * (float)Math.Sqrt(dotTL) : 0f;
-                                float botBounce = (ny > 0.25f && nx < 0.45f) ? ((ny - 0.25f) * 0.38f) : 0f;
-                                float spec = rb2 * (1.05f * specTL + botBounce + 0.05f);
-                                float specBoost = (isDark ? 190f : 235f) * spec;
-                                r += specBoost + (dotTL > 0.25f ? 10f * rb2 * dotTL : 0f);
+                                float specTL = dotTL > 0f ? dotTL * dotTL : 0f;
+                                float specBR = dotBR > 0f ? dotBR * dotBR : 0f;
+                                float spec = rimLight * (1.05f * specTL + 0.38f * specBR + 0.12f);
+                                float specBoost = (isDark ? 175f : 225f) * spec;
+                                r += specBoost + (specTL > 0.1f ? 6f * rimLight * specTL : 0f);
                                 g += specBoost;
-                                b += specBoost + (botBounce > 0.05f ? 14f * rb2 * botBounce : 0f);
+                                b += specBoost + (specBR > 0.1f ? 10f * rimLight * specBR : 0f);
                             }
                         }
                         else
                         {
-                            // Interior fast path: Win11 Mica atmospheric wash OR Gaussian vibrant blur + style glaze
+                            // Interior fast path: Win11 Mica atmospheric wash, Liquid Glass crystal core, OR Acrylic/Matte
                             if (isMica && micaBgr != null && micaW > 1 && micaH > 1)
                             {
                                 float msx = (offX + cx) * micaScaleX;
@@ -2207,6 +2388,40 @@ namespace DeskFences
                                 r = r * invTint + (tR + elev) * tintW;
                                 g = g * invTint + (tG + elev) * tintW;
                                 b = b * invTint + (tB + elev) * tintW;
+                            }
+                            else if (isLiquid)
+                            {
+                                // Authentic Apple iOS 26 Liquid Glass interior: pre-vibranced low-blur CrystalBgr (~6.5px sigma)
+                                // keeps underlying wallpaper silhouettes crisp & liquid instead of wiping into 35px milk!
+                                SampleBilinear(crystalBgr, surfW, surfH, baseSx, baseSy, out r, out g, out b);
+                                if (frostMix > 0.005f)
+                                {
+                                    float rF, gF, bF;
+                                    SampleBilinear(blurBgr, surfW, surfH, baseSx, baseSy, out rF, out gF, out bF);
+                                    float invFrost = 1f - frostMix;
+                                    r = r * invFrost + rF * frostMix;
+                                    g = g * invFrost + gF * frostMix;
+                                    b = b * invFrost + bF * frostMix;
+                                }
+                                else if (sharpClarityMix > 0.005f)
+                                {
+                                    float rC, gC, bC;
+                                    SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
+                                    float lumC = rC * 0.299f + gC * 0.587f + bC * 0.114f;
+                                    rC = lumC + (rC - lumC) * 1.28f;
+                                    gC = lumC + (gC - lumC) * 1.28f;
+                                    bC = lumC + (bC - lumC) * 1.28f;
+                                    float invSh = 1f - sharpClarityMix;
+                                    r = r * invSh + rC * sharpClarityMix;
+                                    g = g * invSh + gC * sharpClarityMix;
+                                    b = b * invSh + bC * sharpClarityMix;
+                                }
+                                r = 128f + (r - 128f) * 1.03f;
+                                g = 128f + (g - 128f) * 1.03f;
+                                b = 128f + (b - 128f) * 1.03f;
+                                r = r * invTint + tR * tintW;
+                                g = g * invTint + tG * tintW;
+                                b = b * invTint + tB * tintW;
                             }
                             else
                             {
@@ -2249,27 +2464,6 @@ namespace DeskFences
                                 }
                                 else
                                 {
-                                    if (isLiquid)
-                                    {
-                                        // Authentic iOS 26 Liquid Glass interior: blur(24px) saturate(180%)
-                                        // (1.45x boost atop blurBgr's 1.24x = 1.80x total chroma vibrancy) + 1.04x crystal micro-contrast!
-                                        float lumL = r * 0.299f + g * 0.587f + b * 0.114f;
-                                        r = lumL + (r - lumL) * 1.45f;
-                                        g = lumL + (g - lumL) * 1.45f;
-                                        b = lumL + (b - lumL) * 1.45f;
-                                        r = 128f + (r - 128f) * 1.04f;
-                                        g = 128f + (g - 128f) * 1.04f;
-                                        b = 128f + (b - 128f) * 1.04f;
-
-                                        // Subtle crystal clarity transmission keeps molten depth distinct from flat matte frost
-                                        float rC, gC, bC;
-                                        SampleBilinear(sharpBgr, surfW, surfH, baseSx, baseSy, out rC, out gC, out bC);
-                                        float cMix = 0.08f * (1f - opFrac * 0.65f);
-                                        float invCMix = 1f - cMix;
-                                        r = r * invCMix + rC * cMix;
-                                        g = g * invCMix + gC * cMix;
-                                        b = b * invCMix + bC * cMix;
-                                    }
                                     r = r * invTint + tR * tintW;
                                     g = g * invTint + tG * tintW;
                                     b = b * invTint + tB * tintW;

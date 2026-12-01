@@ -1285,51 +1285,152 @@ namespace DeskFences
 
         private static void CheckLiquidGlassPhysicsAndReadability()
         {
-            // 1. Ultra-low Liquid Glass tint curve (~0.08..0.14 across 30%..75% transparency, ramping to 1.00 solid)
+            // 1. Unified one-piece Liquid Glass tint curve (~7-12% at 40% transparency, ramping to 1.00 solid)
+            //    + 100%-refracted optical alpha (zero double-exposure ghosting!)
             float t40 = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, false);
             float t40Hdr = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, true);
             float tSolid = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(1.00f, false);
-            Check(t40 >= 0.06f && t40 <= 0.14f && t40Hdr > t40 && t40Hdr <= 0.18f && Math.Abs(tSolid - 1.0f) < 0.001f,
-                string.Format("Liquid Glass tint must stay ultra-low crystal (~8-14%) at 40% transparency and ramp to 1.0 solid! Got body={0:F3} hdr={1:F3} solid={2:F3}",
+            Check(t40 >= 0.06f && t40 <= 0.14f && t40Hdr > t40 && t40Hdr <= 0.14f && Math.Abs(tSolid - 1.0f) < 0.001f,
+                string.Format("Liquid Glass tint must stay ultra-low crystal (~7-12% one-piece slab) at 40% transparency and ramp to 1.0 solid! Got body={0:F3} hdr={1:F3} solid={2:F3}",
                     t40, t40Hdr, tSolid));
+            Check(LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 60, false) == 255 &&
+                  LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 20, false) == 255 &&
+                  LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 0, false) == 0,
+                "Static optical Liquid Glass must render at Alpha=255 (100%-refracted, zero double-exposure ghosting) and fade to 0 at 100% transparent.");
 
-            // 2. Optical saturation boost (~180%), 10px edge refraction, and asymmetric studio specular (TL > BR!)
+            // 1b. Snell's Law Convex Squircle LUT & Schlick Fresnel monotonicity
+            float d0, f0, dMid, fMid, d1, f1;
+            LiquidGlassOpticalEngine.SampleSnellLut(0f, out d0, out f0);
+            LiquidGlassOpticalEngine.SampleSnellLut(0.25f, out dMid, out fMid);
+            LiquidGlassOpticalEngine.SampleSnellLut(1f, out d1, out f1);
+            Check(Math.Abs(d0 - 1.0f) < 0.01f && dMid > 0.05f && dMid < d0 && Math.Abs(d1) < 0.001f && f0 > fMid && fMid >= f1,
+                string.Format("Snell Convex Squircle LUT must peak at outer lip and smoothly flatten to 0! d=({0:F3},{1:F3},{2:F3}) f=({3:F3},{4:F3},{5:F3})",
+                    d0, dMid, d1, f0, fMid, f1));
+
+            // 2. Apple iOS 26 dual-opposing-corner Fresnel specular (radiant 135° TL > subtle 315° BR > quiet 45°/225° flanks)
             var clearTheme = FenceTheme.Resolve("liquid_clear");
-            Check(clearTheme.RimTopLeft.A >= 235 && clearTheme.RimBottomRight.A <= 45,
-                string.Format("Liquid Glass rim must be directional asymmetric (bright TL, fading BR). Got TL={0} BR={1}",
-                    clearTheme.RimTopLeft.A, clearTheme.RimBottomRight.A));
+            Check(clearTheme.RimTopLeft.A >= 235 && clearTheme.RimBottomRight.A > clearTheme.RimMid.A && clearTheme.RimTopLeft.A > clearTheme.RimBottomRight.A + 100,
+                string.Format("Liquid Glass rim must show Apple dual-corner Fresnel specular (TL >> BR > quiet mid). Got TL={0} Mid={1} BR={2}",
+                    clearTheme.RimTopLeft.A, clearTheme.RimMid.A, clearTheme.RimBottomRight.A));
 
             Rectangle monRect = new Rectangle(0, 0, 320, 240);
             using (var vividWp = new Bitmap(monRect.Width, monRect.Height, PixelFormat.Format32bppArgb))
             {
                 using (var g = Graphics.FromImage(vividWp))
                 {
-                    // Rich colorful gradient background so saturate(180%) & edge lens refraction are measurable
+                    // Rich colorful gradient background so optical crystal vibrancy & live drag tracking are measurable
                     using (var lb = new System.Drawing.Drawing2D.LinearGradientBrush(
                         monRect, Color.FromArgb(46, 128, 212), Color.FromArgb(214, 92, 148), 35f))
                         g.FillRectangle(lb, monRect);
                 }
                 var surf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(vividWp, monRect);
-                Check(surf != null && surf.BlurBgr != null, "BuildSurfaceFromBitmap must build optical surface.");
+                Check(surf != null && surf.CrystalBgr != null && surf.BlurBgr != null,
+                    "BuildSurfaceFromBitmap must build CrystalBgr (low-blur optical clarity) + BlurBgr layers.");
                 Rectangle cardRect = new Rectangle(40, 30, 220, 160);
                 Rectangle sliceRect = new Rectangle(0, 0, 220, 160);
                 using (var rendered = LiquidGlassOpticalEngine.RenderCardSlice(
                     surf, cardRect, sliceRect, 20, clearTheme, 60, 1.0f, false, true, 1))
                 {
                     Check(rendered != null, "RenderCardSlice must produce Liquid Glass bitmap.");
-                    // Center interior chroma saturation must exceed raw wallpaper chroma (saturate 180%!)
                     Color rawCenter = vividWp.GetPixel(cardRect.X + 110, cardRect.Y + 80);
                     Color glassCenter = rendered.GetPixel(110, 80);
                     int rawChroma = Math.Max(rawCenter.R, Math.Max(rawCenter.G, rawCenter.B)) - Math.Min(rawCenter.R, Math.Min(rawCenter.G, rawCenter.B));
                     int glassChroma = Math.Max(glassCenter.R, Math.Max(glassCenter.G, glassCenter.B)) - Math.Min(glassCenter.R, Math.Min(glassCenter.G, glassCenter.B));
                     Check(glassChroma > rawChroma,
-                        string.Format("Liquid Glass saturate(180%) must boost wallpaper chroma instead of washing it out! rawChroma={0} glassChroma={1}",
+                        string.Format("Liquid Glass CrystalBgr vibrancy must boost wallpaper chroma instead of washing it out! rawChroma={0} glassChroma={1}",
                             rawChroma, glassChroma));
+                }
+
+                // 2b. ZERO color shift during drag + LIVE optical wallpaper tracking (regression gate for v1.13.1!)
+                var dragCfg = new FenceConfig { Id = "t_drag_color", Title = "液态卡片", CardKind = CardKinds.Icons, ThemeId = "liquid_clear" };
+                dragCfg.SetTransparencyPercent(40); // internal opacityPct = 60
+                using (var dragForm = new FenceChromeForm(null, dragCfg))
+                {
+                    dragForm.TestOpticalSurfaceOverride = surf;
+                    Rectangle restBounds = new Rectangle(40, 30, 220, 160);
+                    Rectangle movedBounds = new Rectangle(96, 56, 220, 160);
+                    int hh = dragForm.HeaderHeight;
+                    var fDragActive = typeof(FenceChromeForm).GetField("_isDragSurfaceActive", Instance);
+                    var fOldMask = typeof(FenceChromeForm).GetField("_oldSlotMaskActive", Instance);
+                    using (var restBmp = new Bitmap(restBounds.Width, restBounds.Height, PixelFormat.Format32bppPArgb))
+                    using (var dragSamePosBmp = new Bitmap(restBounds.Width, restBounds.Height, PixelFormat.Format32bppPArgb))
+                    using (var dragMovedBmp = new Bitmap(movedBounds.Width, movedBounds.Height, PixelFormat.Format32bppPArgb))
+                    {
+                        fDragActive.SetValue(dragForm, false);
+                        fOldMask.SetValue(dragForm, false);
+                        using (var g = Graphics.FromImage(restBmp))
+                            dragForm.DrawLayeredSurface(g, restBounds, false);
+
+                        fDragActive.SetValue(dragForm, true);
+                        fOldMask.SetValue(dragForm, true);
+                        using (var g = Graphics.FromImage(dragSamePosBmp))
+                            dragForm.DrawLayeredSurface(g, restBounds, false);
+                        using (var g = Graphics.FromImage(dragMovedBmp))
+                            dragForm.DrawLayeredSurface(g, movedBounds, false);
+
+                        // Header at pickup MUST match resting header pixel-for-pixel (zero color pop on drag start!)
+                        Color restHdr = restBmp.GetPixel(110, Math.Max(4, hh / 2));
+                        Color dragHdr = dragSamePosBmp.GetPixel(110, Math.Max(4, hh / 2));
+                        int hdrDiff = Math.Abs(restHdr.A - dragHdr.A) + Math.Abs(restHdr.R - dragHdr.R) + Math.Abs(restHdr.G - dragHdr.G) + Math.Abs(restHdr.B - dragHdr.B);
+                        Check(hdrDiff <= 4,
+                            string.Format("Drag pickup header MUST match resting optical header with zero color jump! rest={0} drag={1} diff={2}",
+                                restHdr, dragHdr, hdrDiff));
+
+                        // Dragged body MUST match FenceBackdropForm's exact RenderCardSlice (zero chalky white flash!)
+                        Rectangle bodyLocal = new Rectangle(2, hh, restBounds.Width - 4, restBounds.Height - hh - 2);
+                        using (var expectedBody = LiquidGlassOpticalEngine.RenderCardSlice(
+                            surf, restBounds, bodyLocal, clearTheme.GetCornerRadius(1.0f), clearTheme, 60, 1.0f, false, false, 1))
+                        {
+                            Color expPx = expectedBody.GetPixel(108, 40);
+                            Color dragBodyPx = dragSamePosBmp.GetPixel(110, hh + 40);
+                            int bodyDiff = Math.Abs(expPx.A - dragBodyPx.A) + Math.Abs(expPx.R - dragBodyPx.R) + Math.Abs(expPx.G - dragBodyPx.G) + Math.Abs(expPx.B - dragBodyPx.B);
+                            Check(bodyDiff <= 6,
+                                string.Format("Drag body MUST render exact optical glass matching FenceBackdropForm (zero white flash!). expected={0} drag={1} diff={2}",
+                                    expPx, dragBodyPx, bodyDiff));
+                        }
+
+                        // Moving dragged card across blue->pink gradient wallpaper MUST live-refract the new underlying color!
+                        Color dragStartBody = dragSamePosBmp.GetPixel(110, hh + 40);
+                        Color dragMovedBody = dragMovedBmp.GetPixel(110, hh + 40);
+                        Check(dragMovedBody.R > dragStartBody.R + 12 && dragMovedBody.B < dragStartBody.B - 8,
+                            string.Format("Dragging optical card across wallpaper must live-refract underlying color! start={0} moved={1}",
+                                dragStartBody, dragMovedBody));
+                    }
+
+                    // Live-wallpaper fallback (opticalSurface == null): drag body alpha must stay airy & match FenceBackdropForm!
+                    dragForm.TestOpticalSurfaceOverride = null;
+                    byte fbAlpha = LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(CardStyleKind.LiquidGlass, 60, false);
+                    Check(fbAlpha <= 60,
+                        string.Format("Live-wallpaper fallback Liquid Glass alpha at 40% transp must stay sheer (<=60), not chalky 190! Got {0}", fbAlpha));
                 }
             }
 
-            // Asymmetric studio specular on a uniform neutral wallpaper: top-left bevel lip (distIn≈1.6px)
-            // MUST be clearly brighter than opposing bottom-right bevel lip!
+            // 2c. True INWARD Snell's Law edge lensing verification on a sharp split wallpaper:
+            //     Blue left half (x < 46) outside card edge, bright warm orange right half (x >= 46) inside card!
+            //     At left rim (cardX = 40, localX = 2 -> screenX = 42, inside blue zone), INWARD Snell refraction (-nx = +1)
+            //     must pull the warm orange interior color outward into the curved bevel lip!
+            using (var splitWp = new Bitmap(monRect.Width, monRect.Height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(splitWp))
+                {
+                    g.Clear(Color.FromArgb(20, 60, 210));
+                    using (var ob = new SolidBrush(Color.FromArgb(245, 130, 30)))
+                        g.FillRectangle(ob, 48, 0, monRect.Width - 48, monRect.Height);
+                }
+                var splitSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(splitWp, monRect);
+                Rectangle cardRect = new Rectangle(40, 30, 220, 160);
+                using (var rendered = LiquidGlassOpticalEngine.RenderCardSlice(
+                    splitSurf, cardRect, new Rectangle(0, 0, 220, 160), 20, clearTheme, 40, 1.0f, false, true, 1))
+                {
+                    // Raw wallpaper at screenX=42 is pure blue (R=20, B=210); inward Snell refraction pulls orange (R=245, B=30) from x>=48!
+                    Color lipPx = rendered.GetPixel(2, 80);
+                    Check(lipPx.R > lipPx.B + 40,
+                        string.Format("Snell's Law convex squircle bezel must refract INWARD (-n), pulling warm interior orange into left lip! Got {0}", lipPx));
+                }
+            }
+
+            // 2d. Dual-opposing-corner Apple studio specular on uniform neutral wallpaper:
+            //     Top-Left (135°) primary brightest > Bottom-Right (315°) secondary caustic > quiet Top-Right (45°) flank!
             using (var neutralWp = new Bitmap(monRect.Width, monRect.Height, PixelFormat.Format32bppArgb))
             {
                 using (var g = Graphics.FromImage(neutralWp)) g.Clear(Color.FromArgb(120, 124, 132));
@@ -1340,11 +1441,13 @@ namespace DeskFences
                 {
                     Color tlLip = rendered.GetPixel(6, 6);
                     Color brLip = rendered.GetPixel(cardRect.Width - 7, cardRect.Height - 7);
+                    Color trLip = rendered.GetPixel(cardRect.Width - 7, 6);
                     double tlLuma = 0.299 * tlLip.R + 0.587 * tlLip.G + 0.114 * tlLip.B;
                     double brLuma = 0.299 * brLip.R + 0.587 * brLip.G + 0.114 * brLip.B;
-                    Check(tlLuma > brLuma + 25.0,
-                        string.Format("Liquid Glass directional studio specular must make top-left brighter than bottom-right! TL={0:F1} BR={1:F1}",
-                            tlLuma, brLuma));
+                    double trLuma = 0.299 * trLip.R + 0.587 * trLip.G + 0.114 * trLip.B;
+                    Check(tlLuma > brLuma + 25.0 && brLuma > trLuma + 12.0,
+                        string.Format("Liquid Glass dual-corner Fresnel specular must satisfy TL > BR + 25 and BR > quiet TR + 12! TL={0:F1} BR={1:F1} TR={2:F1}",
+                            tlLuma, brLuma, trLuma));
                 }
             }
 
