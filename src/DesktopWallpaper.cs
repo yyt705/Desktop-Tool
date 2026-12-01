@@ -1754,6 +1754,28 @@ namespace DeskFences
         }
 
         /// <summary>
+        /// Computes perceptually linear surface alpha (0..255) from internal solidness <paramref name="opacityPct"/>
+        /// (where user-facing Transparency = 100 - opacityPct: 0% transparent -> 255 solid, 100% transparent -> 0 invisible).
+        /// Guarantees smooth, clearly distinguishable visual progression across every 10% step of the slider!
+        /// </summary>
+        internal static byte ComputeSurfaceAlpha(CardStyleKind style, int opacityPct, bool isHeader)
+        {
+            int clamped = Math.Max(0, Math.Min(100, opacityPct));
+            if (clamped <= 0) return 0;
+            if (clamped >= 100) return 255;
+            double s = clamped / 100.0;
+            double gamma;
+            if (style == CardStyleKind.LiquidGlass)
+                gamma = isHeader ? 0.50 : 0.58;
+            else if (style == CardStyleKind.Frameless)
+                gamma = isHeader ? 0.85 : 1.00;
+            else
+                gamma = isHeader ? 0.78 : 0.86;
+            int a = (int)Math.Round(255.0 * Math.Pow(s, gamma));
+            return (byte)Math.Max(4, Math.Min(255, a));
+        }
+
+        /// <summary>
         /// Renders an optical glass / acrylic / matte slice of a card into a 32-bit premultiplied ARGB bitmap.
         /// Card-level rounded-rect SDF ensures seamless refraction continuity between header and body slices.
         /// </summary>
@@ -1772,6 +1794,8 @@ namespace DeskFences
             if (surface == null || surface.IsLiveWallpaper || surface.BlurBgr == null ||
                 sliceLocalRect.Width <= 0 || sliceLocalRect.Height <= 0 ||
                 cardScreenRect.Width <= 4 || cardScreenRect.Height <= 4)
+                return null;
+            if (opacityPct <= 0)
                 return null;
             if (theme.StyleKind == CardStyleKind.Frameless && !isHeaderSlice)
                 return null;
@@ -1800,42 +1824,43 @@ namespace DeskFences
             float tintW;
             if (isLiquid)
             {
-                // At 30% opacity -> sheer vibrant crystal (~0.20 body / ~0.34 header); at 60% -> rich widget glass (~0.42); at 100% -> 0.92
-                float baseW = isHeaderSlice ? 0.34f : 0.19f;
-                if (opFrac <= 0.30f)
-                    tintW = (isHeaderSlice ? 0.08f : 0.04f) + (baseW - (isHeaderSlice ? 0.08f : 0.04f)) * (opFrac / 0.30f);
-                else
-                    tintW = baseW + (0.92f - baseW) * ((opFrac - 0.30f) / 0.70f);
+                // Smooth monotonic curve across 0%..100% transparency (never saturates early!):
+                // 70% transparent (s=0.30) -> crystal sheer (~0.21 body / ~0.34 header); 0% transparent (s=1.00) -> 1.00 solid
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 1.05) * 1.12f)
+                    : (float)Math.Pow(opFrac, 1.28);
             }
             else if (isMica)
             {
-                // Authentic Windows 11 Fluent 2 Mica / Mica Alt: serene luminous base letting 14%-26% atmospheric wallpaper hue wash through
-                float baseW = isHeaderSlice ? 0.84f : 0.76f;
-                if (opFrac <= 0.30f)
-                    tintW = Math.Max(0.14f, baseW * (0.35f + 0.65f * (opFrac / 0.30f)));
-                else
-                    tintW = baseW + (0.97f - baseW) * ((opFrac - 0.30f) / 0.70f);
+                // Authentic Win11 Mica: smooth luminosity progression from airy translucent Mica (70% transparent -> ~0.38)
+                // through balanced Settings Mica (40% transparent -> ~0.68) up to solid card (0% transparent -> 1.00)
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.72) * 1.05f)
+                    : (float)Math.Pow(opFrac, 0.80);
             }
             else if (isAcrylic)
             {
-                float baseW = isHeaderSlice ? 0.74f : 0.60f;
-                tintW = Math.Max(0.06f, Math.Min(0.95f, baseW * (0.45f + 0.85f * opFrac)));
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.85) * 1.06f)
+                    : (float)Math.Pow(opFrac, 0.96);
             }
             else if (theme.StyleKind == CardStyleKind.Frameless)
             {
-                tintW = Math.Max(0.10f, Math.Min(0.85f, 0.25f + 0.60f * opFrac));
+                tintW = (float)Math.Pow(opFrac, 0.90);
             }
             else // MinimalMatte / WarmPaper
             {
-                float baseW = isHeaderSlice ? 0.90f : 0.84f;
-                tintW = Math.Max(0.10f, Math.Min(0.98f, baseW * (0.55f + 0.65f * opFrac)));
+                tintW = isHeaderSlice
+                    ? Math.Min(1f, (float)Math.Pow(opFrac, 0.78) * 1.04f)
+                    : (float)Math.Pow(opFrac, 0.86);
             }
 
             float invScale = 1f / surface.Scale;
             float offX = cardScreenRect.X - surface.ScreenBounds.X;
             float offY = cardScreenRect.Y - surface.ScreenBounds.Y;
             float bevelW = isLiquid ? (18.5f * d) : 0f;
-            float dispStrength = isLiquid ? (15.5f * d * Math.Max(0.25f, 1.0f - opFrac * 0.55f)) : 0f;
+            // Peak curved glass refraction across 30%..90% transparency, tapering smoothly to 0 at pure solid (0% transparent)
+            float dispStrength = isLiquid ? (15.5f * d * Math.Max(0.08f, 1.0f - (float)Math.Pow(opFrac, 1.5) * 0.92f)) : 0f;
             float rimBandW = 3.2f * d;
             float innerGrooveLo = 2.6f * d;
             float innerGrooveHi = 6.4f * d;
@@ -1851,9 +1876,9 @@ namespace DeskFences
             int micaH = surface.MicaHeight;
             float micaScaleX = micaW > 0 ? ((float)micaW / Math.Max(1, surface.ScreenBounds.Width)) : 0f;
             float micaScaleY = micaH > 0 ? ((float)micaH / Math.Max(1, surface.ScreenBounds.Height)) : 0f;
-            float opticalVis = isLiquid
-                ? Math.Min(1f, opFrac <= 0.15f ? (0.35f + opFrac * 4.3f) : 1f)
-                : Math.Min(1f, opFrac <= 0.10f ? (opFrac * 10f) : 1f);
+            float sliceAlphaScale = opaqueOutput ? 1f : (ComputeSurfaceAlpha(theme.StyleKind, opacityPct, isHeaderSlice) / 255f);
+            // Smooth optical frost visibility (used only on ultra-high transparency edge; actual window transparency is driven by ComputeSurfaceAlpha!)
+            float opticalVis = 1f;
 
             var bmp = new Bitmap(outW, outH, PixelFormat.Format32bppPArgb);
             var bd = bmp.LockBits(new Rectangle(0, 0, outW, outH), ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
@@ -2060,7 +2085,9 @@ namespace DeskFences
                         int rbOut = r < 0f ? 0 : (r > 255f ? 255 : (int)(r + 0.5f));
                         int gbOut = g < 0f ? 0 : (g > 255f ? 255 : (int)(g + 0.5f));
                         int bbOut = b < 0f ? 0 : (b > 255f ? 255 : (int)(b + 0.5f));
-                        int aOut = (int)(edgeAlpha * 255f + 0.5f);
+                        int aOut = (int)(edgeAlpha * sliceAlphaScale * 255f + 0.5f);
+                        if (!opaqueOutput && aOut < 1 && edgeAlpha > 0.25f)
+                            aOut = 1; // Keep interactive hit-testing alive on UpdateLayeredWindow even at extreme transparency
                         if (aOut < 255)
                         {
                             // Premultiply RGB for Format32bppPArgb

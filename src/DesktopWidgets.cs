@@ -410,13 +410,22 @@ namespace DeskFences
             if (bodyRect.Width <= 4 || bodyRect.Height <= 4) return;
             int pct = cfg.EffectiveOpacityPercent;
 
-            // Frameless style: ultra-minimal sheer clickable zone (Alpha=14) letting wallpaper breathe
+            // Frameless style: ultra-minimal sheer clickable zone letting wallpaper breathe
             if (theme.StyleKind == CardStyleKind.Frameless)
             {
-                int framelessA = pct <= 0 ? 12 : Math.Max(14, Math.Min(110, (int)Math.Round(14 + pct * 0.72)));
+                int framelessA = pct <= 0 ? 1 : Math.Max(4, Math.Min(110, (int)Math.Round(pct * 0.95)));
                 using (GraphicsPath fp = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
                 using (Brush fb = new SolidBrush(Color.FromArgb(framelessA, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
                     g.FillPath(fb, fp);
+                return;
+            }
+
+            if (pct <= 0)
+            {
+                // 100% pure transparent widget: invisible Alpha=1 fill keeps clicks interactive while showing raw wallpaper!
+                using (GraphicsPath clearPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(6, cornerRadius)))
+                using (Brush hitBrush = new SolidBrush(Color.FromArgb(1, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
+                    g.FillPath(hitBrush, clearPath);
                 return;
             }
 
@@ -465,10 +474,8 @@ namespace DeskFences
                 }
             }
 
-            // Fallback (live animated video wallpaper or 0% sheer clickable glass): keep Alpha >= 12 for hit-testing
-            int targetAlpha = pct <= 0
-                ? 12
-                : Math.Max(16, Math.Min(250, (int)Math.Round(16 + pct * 2.34)));
+            // Fallback (live animated video wallpaper): smooth perceptually linear alpha matching optical mode
+            int targetAlpha = Math.Max(2, (int)LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, pct, false));
 
             Color cTop = Color.FromArgb(Math.Min(255, targetAlpha + 14), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
             Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);

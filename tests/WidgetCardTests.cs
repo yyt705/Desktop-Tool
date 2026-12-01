@@ -538,13 +538,22 @@ namespace DeskFences
             Check(badFallback.AccentColor == sysAccent,
                 "Invalid accent hex must safely fall back to Windows system accent.");
 
-            // 2. Smooth 0%-100% opacity model, legacy migration, and inline submenu opacity slider
+            // 2. Smooth 0%-100% opacity/transparency model, legacy migration, and zero-HWND inline Acrylic slider
             var legacyIcon = new FenceConfig { CardKind = CardKinds.Icons, BackdropOpacity = 1.0 };
-            Check(legacyIcon.EffectiveOpacityPercent == 30, "Legacy icon fence BackdropOpacity=1.0 must map to 30%.");
+            Check(legacyIcon.EffectiveOpacityPercent == 30 && legacyIcon.EffectiveTransparencyPercent == 70,
+                "Legacy icon fence BackdropOpacity=1.0 must map to Opacity=30% / Transparency=70%.");
             var legacyWidget = new FenceConfig { CardKind = CardKinds.Calendar, BackdropOpacity = 1.0 };
-            Check(legacyWidget.EffectiveOpacityPercent == 60, "Legacy widget BackdropOpacity=1.0 must map to 60%.");
+            Check(legacyWidget.EffectiveOpacityPercent == 60 && legacyWidget.EffectiveTransparencyPercent == 40,
+                "Legacy widget BackdropOpacity=1.0 must map to Opacity=60% / Transparency=40%.");
             legacyIcon.SetOpacityPercent(73);
-            Check(legacyIcon.EffectiveOpacityPercent == 73 && legacyIcon.GlassOpacityPercent == 73, "SetOpacityPercent must store exact 0-100%.");
+            Check(legacyIcon.EffectiveOpacityPercent == 73 && legacyIcon.GlassOpacityPercent == 73 && legacyIcon.EffectiveTransparencyPercent == 27,
+                "SetOpacityPercent must store exact 0-100% and report complementary EffectiveTransparencyPercent.");
+            legacyIcon.SetTransparencyPercent(100);
+            Check(legacyIcon.EffectiveTransparencyPercent == 100 && legacyIcon.EffectiveOpacityPercent == 0,
+                "100% Transparency must mean completely transparent (Opacity=0).");
+            legacyIcon.SetTransparencyPercent(0);
+            Check(legacyIcon.EffectiveTransparencyPercent == 0 && legacyIcon.EffectiveOpacityPercent == 100,
+                "0% Transparency must mean completely opaque/solid (Opacity=100).");
             legacyIcon.SetOpacityPercent(140);
             Check(legacyIcon.EffectiveOpacityPercent == 100, "SetOpacityPercent must clamp upper bound at 100%.");
             legacyIcon.SetOpacityPercent(-12);
@@ -575,12 +584,13 @@ namespace DeskFences
 
             uniMgr.ApplyThemeToAll("liquid_obsidian");
             uniMgr.ApplyAccentColorToAll("#10B981");
-            uniMgr.ApplyOpacityPercentToAll(55, false);
+            uniMgr.ApplyTransparencyPercentToAll(45, false);
             Check(uniCfg.GlobalThemeId == "liquid_obsidian" &&
                   uniCfg.GlobalAccentColorHex == "#10B981" &&
                   uniCfg.GlobalOpacityPercent == 55 &&
-                  uniCfg.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55),
-                "Global ApplyThemeToAll / ApplyAccentColorToAll / ApplyOpacityPercentToAll must unify every icon fence and widget card together!");
+                  uniMgr.GetGlobalTransparencyPercent() == 45 &&
+                  uniCfg.Fences.All(x => x.ThemeId == "liquid_obsidian" && x.AccentColorHex == "#10B981" && x.EffectiveOpacityPercent == 55 && x.EffectiveTransparencyPercent == 45),
+                "Global ApplyThemeToAll / ApplyAccentColorToAll / ApplyTransparencyPercentToAll must unify every icon fence and widget card together!");
 
             // Newly created icon fences and widget cards must inherit the active global appearance automatically
             var uniGrid = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 80, CellHeight = 100 };
@@ -685,32 +695,74 @@ namespace DeskFences
             OpacitySliderMenuHost inlineHost;
             using (var hostMenu = Win11MenuRenderer.CreateWin11Menu(true, sysAccent, 1.25f))
             {
-                var opSub = Win11MenuRenderer.CreateOpacitySubMenu(30, true, sysAccent, 1.25f, p => lastSliderPct = p, out inlineHost);
+                var opSub = Win11MenuRenderer.CreateOpacitySubMenu(70, true, sysAccent, 1.25f, p => lastSliderPct = p, out inlineHost);
                 hostMenu.Items.Add(opSub);
                 hostMenu.CreateControl();
                 ((IWin11AcrylicMenu)hostMenu).ApplyUnifiedLayout();
+                // Zero-HWND Acrylic verification: submenu MUST NOT use ToolStripControlHost and must have zero visible child HWNDs!
+                var sliderDd = opSub.DropDown as Win11AcrylicDropDown;
+                Check(!typeof(ToolStripControlHost).IsAssignableFrom(inlineHost.GetType()),
+                    "OpacitySliderMenuHost MUST be a windowless ToolStripItem (never ToolStripControlHost)!");
+                Check(sliderDd != null && sliderDd.Controls.Cast<Control>().All(c => !c.Visible),
+                    "Opacity slider submenu MUST have zero visible child HWNDs (windowless DIB paint prevents Win11 Acrylic edge gaps!).");
+                sliderDd.CreateControl();
+                sliderDd.ApplyUnifiedLayout();
+                Check(sliderDd.Size == inlineHost.SliderControl.Size,
+                    "Opacity slider submenu must size edge-to-edge exactly to its windowless slider panel (got " + sliderDd.Size + " vs " + inlineHost.SliderControl.Size + ").");
+                using (var testBmp = new Bitmap(sliderDd.Width, sliderDd.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var tg = Graphics.FromImage(testBmp))
+                using (var gf = new Font("Segoe Fluent Icons", 14f * 1.25f, FontStyle.Regular, GraphicsUnit.Pixel))
+                {
+                    Win11MenuSurfacePainter.PaintMenu(tg, sliderDd, true, sysAccent, 1.25f, false, true, gf);
+                    Color cornerPx = testBmp.GetPixel(0, 0);
+                    Color innerTopPx = testBmp.GetPixel(10, 4);
+                    Check(cornerPx.A == innerTopPx.A && cornerPx.R == innerTopPx.R && cornerPx.G == innerTopPx.G && cornerPx.B == innerTopPx.B,
+                        "Acrylic slider submenu surface must be seamlessly uniform from edge (0,0) into interior (no exposed translucent border gap!).");
+                }
                 Rectangle initialOpBounds = opSub.Bounds;
                 Size initialMenuSize = hostMenu.Size;
                 var ctrl = inlineHost.SliderControl;
-                Check(ctrl.CurrentPercent == 30 && ctrl.InputText == "30" && opSub.Text == "卡片透明度" && opSub.HintText == "30%",
-                    "Inline opacity submenu must initialize slider, numeric input, and right-aligned hint badge in sync.");
+                Check(ctrl.CurrentPercent == 70 && ctrl.InputText == "70" && opSub.Text == "卡片透明度" && opSub.HintText == "70%",
+                    "Inline transparency submenu must initialize slider, numeric input, and right-aligned hint badge in sync.");
                 ctrl.SimulateNumericInput("78");
                 Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 &&
                       opSub.LiveHintText == "78%" && opSub.Text == "卡片透明度",
-                    "Adjusting opacity MUST update LiveHintText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
+                    "Adjusting transparency MUST update LiveHintText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
-                    "Adjusting opacity MUST NEVER alter parent menu size or item Bounds while open!");
+                    "Adjusting transparency MUST NEVER alter parent menu size or item Bounds while open!");
                 ctrl.HandleCommandKey(Keys.Back);
                 Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.LiveHintText == "7%",
                     "Backspace in Acrylic submenu numeric editor must update percent and LiveHintText live.");
                 ctrl.SetPercent(0, true);
                 Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.LiveHintText == "0%",
-                    "Setting submenu slider to 0% must sync numeric input, callback, and LiveHintText.");
+                    "Setting submenu slider to 0% (solid opaque) must sync numeric input, callback, and LiveHintText.");
                 ctrl.SetPercent(100, true);
                 Check(ctrl.CurrentPercent == 100 && ctrl.InputText == "100" && lastSliderPct == 100 && opSub.LiveHintText == "100%",
-                    "Setting submenu slider to 100% must sync numeric input, callback, and LiveHintText.");
+                    "Setting submenu slider to 100% (pure transparent) must sync numeric input, callback, and LiveHintText.");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
-                    "Full 0%..100% opacity sweep must preserve exact parent menu item Bounds and size!");
+                    "Full 0%..100% transparency sweep must preserve exact parent menu item Bounds and size!");
+            }
+
+            // 2c-curve. Smooth monotonic transparency response curve across 0%..100% (NO premature saturation above 10%!)
+            foreach (CardStyleKind st in new[] { CardStyleKind.Win11Mica, CardStyleKind.Win11Acrylic, CardStyleKind.LiquidGlass, CardStyleKind.MinimalMatte })
+            {
+                byte aSolid = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 100, false); // 0% transparency
+                byte aPure = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 0, false);    // 100% transparency
+                Check(aSolid == 255 && aPure == 0, "ComputeSurfaceAlpha must hit 255 at 0% transparency and 0 at 100% transparency for " + st);
+                int prevAlpha = 256;
+                for (int transp = 0; transp <= 100; transp += 10)
+                {
+                    int curAlpha = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 100 - transp, false);
+                    Check(curAlpha < prevAlpha,
+                        "Surface alpha must strictly decrease at every 10% transparency step (no flat saturation!) for " + st + " at T=" + transp + "%: cur=" + curAlpha + " prev=" + prevAlpha);
+                    prevAlpha = curAlpha;
+                }
+                byte aMid = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 50, false);  // 50% transparency
+                byte aSheer = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(st, 20, false); // 80% transparency
+                Check(aMid >= 100 && aMid <= 190,
+                    "50% transparency must look genuinely translucent, not already opaque! Style=" + st + " alpha=" + aMid);
+                Check(aSheer >= 25 && aSheer <= 115,
+                    "80% transparency must look genuinely sheer! Style=" + st + " alpha=" + aSheer);
             }
 
             // 2d. Formal Win11 multi-style menu (Win11 Mica -> 4, Win11 Acrylic -> 3, Liquid Glass -> 7, Minimal -> 2, Warm Paper, Frameless)
@@ -835,6 +887,15 @@ namespace DeskFences
                     var framelessBody = LiquidGlassOpticalEngine.RenderCardSlice(
                         optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("frameless_clean"), 45, 1.0f, false, true);
                     Check(framelessBody == null, "Frameless style body must intentionally return null (borderless sheer).");
+                    var pureTransparentSlice = LiquidGlassOpticalEngine.RenderCardSlice(
+                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 0, 1.0f, false, false);
+                    Check(pureTransparentSlice == null, "100% transparency (internal opacityPct=0) must return null for pure transparency.");
+                    using (var solidSlice = LiquidGlassOpticalEngine.RenderCardSlice(
+                        optSurface, cardRect, new Rectangle(0, 0, 220, 180), 18, FenceTheme.Resolve("win11_mica_light"), 100, 1.0f, false, false))
+                    {
+                        Check(solidSlice != null && solidSlice.GetPixel(110, 90).A == 255,
+                            "0% transparency (internal opacityPct=100) must render fully opaque (Alpha=255) interior.");
+                    }
                 }
             }
 

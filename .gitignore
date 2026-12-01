@@ -8,7 +8,7 @@ obj/
 
 # Local runtime desktop layout configs & backups
 fences_config.json
-fences_config.legacy.json
+fences_config*.json
 fences_config.*.tmp
 *.tmp
 

@@ -2631,6 +2631,15 @@ namespace DeskFences
             return 30;
         }
 
+        /// <summary>
+        /// User-facing Transparency percentage (0% = completely opaque/solid, 100% = completely transparent).
+        /// Backed by backward-compatible internal OpacityPercent = 100 - TransparencyPercent.
+        /// </summary>
+        public int GetGlobalTransparencyPercent(FenceConfig referenceCard = null)
+        {
+            return 100 - GetGlobalOpacityPercent(referenceCard);
+        }
+
         internal void ApplyGlobalAppearanceToNewCard(FenceConfig fc)
         {
             if (fc == null) return;
@@ -2692,6 +2701,12 @@ namespace DeskFences
                     form.RefreshVisuals();
             }
             if (save) RefreshTrayVisuals();
+        }
+
+        public void ApplyTransparencyPercentToAll(int transparencyPercent, bool save = true)
+        {
+            int clamped = Math.Max(0, Math.Min(100, transparencyPercent));
+            ApplyOpacityPercentToAll(100 - clamped, save);
         }
 
         public void PickGlobalCustomAccentColor()
@@ -2768,20 +2783,20 @@ namespace DeskFences
             bool trayOpacityDirty = false;
             OpacitySliderMenuHost trayOpacityHost;
             var trayOpacitySub = Win11MenuRenderer.CreateOpacitySubMenu(
-                GetGlobalOpacityPercent(),
+                GetGlobalTransparencyPercent(),
                 sysLight,
                 accent,
                 dpiScale,
                 pct =>
                 {
                     trayOpacityDirty = true;
-                    ApplyOpacityPercentToAll(pct, false);
+                    ApplyTransparencyPercentToAll(pct, false);
                 },
                 out trayOpacityHost);
             menu.Items.Add(trayOpacitySub);
             menu.Opening += (s, e) =>
             {
-                int latestPct = GetGlobalOpacityPercent();
+                int latestPct = GetGlobalTransparencyPercent();
                 string pctBadge = string.Format("{0}%", latestPct);
                 trayOpacitySub.HintText = pctBadge;
                 trayOpacitySub.LiveHintText = pctBadge;

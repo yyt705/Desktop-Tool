@@ -908,6 +908,19 @@ namespace DeskFences
             BackdropOpacity = clamped == 0 ? 0.0 : Math.Round(clamped / 100.0, 2);
         }
 
+        // User-facing Chinese "透明度" (Transparency): 0% = 完全不透明 (solid), 100% = 完全纯透明 (pure transparent)
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public int EffectiveTransparencyPercent
+        {
+            get { return 100 - EffectiveOpacityPercent; }
+        }
+
+        public void SetTransparencyPercent(int transparencyPercent)
+        {
+            int clampedT = Math.Max(0, Math.Min(100, transparencyPercent));
+            SetOpacityPercent(100 - clampedT);
+        }
+
         [System.Web.Script.Serialization.ScriptIgnore]
         public bool IsParkedOnCurrentDisplay { get; set; }
 
