@@ -707,6 +707,12 @@ namespace DeskFences
                     "Opacity slider submenu MUST have zero visible child HWNDs (windowless DIB paint prevents Win11 Acrylic edge gaps!).");
                 sliderDd.CreateControl();
                 sliderDd.ApplyUnifiedLayout();
+                sliderDd.PerformLayout();
+                var reqScrollProp = typeof(ToolStripDropDownMenu).GetProperty("RequiresScrollButtons", Instance);
+                Check(reqScrollProp != null && !(bool)reqScrollProp.GetValue(sliderDd, null),
+                    "Opacity slider submenu MUST NEVER activate RequiresScrollButtons (no spurious top/bottom ▲/▼ scroll arrows!).");
+                Check(sliderDd.Controls.Cast<Control>().All(c => !c.Visible),
+                    "Opacity slider submenu MUST keep all internal scroll controls hidden after PerformLayout.");
                 Check(sliderDd.Size == inlineHost.SliderControl.Size,
                     "Opacity slider submenu must size edge-to-edge exactly to its windowless slider panel (got " + sliderDd.Size + " vs " + inlineHost.SliderControl.Size + ").");
                 using (var testBmp = new Bitmap(sliderDd.Width, sliderDd.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
@@ -741,6 +747,33 @@ namespace DeskFences
                     "Setting submenu slider to 100% (pure transparent) must sync numeric input, callback, and LiveHintText.");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
                     "Full 0%..100% transparency sweep must preserve exact parent menu item Bounds and size!");
+
+                // Verify outside-click hook lifecycle, menu-tree hit testing (root + open submenu), and WM_ACTIVATEAPP dismissal
+                var acrylicMenu = (Win11AcrylicMenu)hostMenu;
+                Check(!acrylicMenu.HasOutsideClickHook, "Outside-click hook must NOT be installed before menu opens.");
+                acrylicMenu.Show(new Point(80, 80));
+                Application.DoEvents();
+                Check(acrylicMenu.Visible && acrylicMenu.HasOutsideClickHook,
+                    "Open Win11AcrylicMenu must install its temporary outside-click dismissal hook.");
+                Rectangle menuRect = acrylicMenu.Bounds;
+                Check(Win11AcrylicMenu.IsPointInMenuTree(acrylicMenu, new Point(menuRect.Left + 10, menuRect.Top + 10)),
+                    "IsPointInMenuTree must return true for clicks inside the root menu.");
+                Check(!Win11AcrylicMenu.IsPointInMenuTree(acrylicMenu, new Point(menuRect.Right + 40, menuRect.Bottom + 40)),
+                    "IsPointInMenuTree must return false for clicks outside the menu tree.");
+                opSub.ShowDropDown();
+                Application.DoEvents();
+                Rectangle subRect = sliderDd.Bounds;
+                Check(sliderDd.Visible && sliderDd.Controls.Cast<Control>().All(c => !c.Visible),
+                    "Visible opacity slider submenu must STILL have zero visible scroll-arrow controls!");
+                Check(Win11AcrylicMenu.IsPointInMenuTree(acrylicMenu, new Point(subRect.Left + 20, subRect.Top + 20)),
+                    "IsPointInMenuTree must return true for clicks inside the open opacity submenu (so slider clicks never auto-dismiss!).");
+                Check(!Win11AcrylicMenu.IsPointInMenuTree(acrylicMenu, new Point(subRect.Right + 50, subRect.Bottom + 50)),
+                    "IsPointInMenuTree must return false outside both root menu and open submenu.");
+                // Simulate app deactivation (WM_ACTIVATEAPP wParam=0) -> menu must close and immediately unhook!
+                NativeMethods.SendMessage(acrylicMenu.Handle, NativeMethods.WM_ACTIVATEAPP, IntPtr.Zero, IntPtr.Zero);
+                Application.DoEvents();
+                Check(!acrylicMenu.Visible && !acrylicMenu.HasOutsideClickHook,
+                    "WM_ACTIVATEAPP(0) must close Win11AcrylicMenu and immediately unhook the temporary outside-click hook!");
             }
 
             // 2c-curve. Smooth monotonic transparency response curve across 0%..100% (NO premature saturation above 10%!)

@@ -128,6 +128,10 @@ namespace DeskFences
         public const int WM_LBUTTONUP = 0x0202;
         public const int WM_RBUTTONDOWN = 0x0204;
         public const int WM_RBUTTONUP = 0x0205;
+        public const int WM_MBUTTONDOWN = 0x0207;
+        public const int WM_XBUTTONDOWN = 0x020B;
+        public const int WM_ACTIVATEAPP = 0x001C;
+        public const int WM_CANCELMODE = 0x001F;
         public const uint GA_ROOT = 2;
         public const uint EVENT_SYSTEM_MENUEND = 0x0005;
         public const int LVM_GETNEXTITEM = LVM_FIRST + 12;

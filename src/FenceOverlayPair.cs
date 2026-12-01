@@ -96,10 +96,14 @@ namespace DeskFences
                 try
                 {
                     Size sz = soleSlider.SliderControl.Size;
+                    strip.CanOverflow = false;
                     soleSlider.AutoSize = false;
                     soleSlider.Padding = Padding.Empty;
                     soleSlider.Margin = Padding.Empty;
-                    soleSlider.Size = sz;
+                    // Keep the windowless placeholder item strictly inside ToolStripDropDownMenu's internal DisplayRectangle
+                    // so WinForms NEVER activates RequiresScrollButtons (which would show spurious ▲/▼ scroll arrows!).
+                    // PaintMenu still paints SliderControl edge-to-edge across the full strip.ClientSize (sz).
+                    soleSlider.Size = new Size(Math.Max(16, sz.Width - 16), Math.Max(16, sz.Height - 16));
                     strip.AutoSize = false;
                     strip.Size = sz;
                 }
@@ -553,12 +557,15 @@ namespace DeskFences
         private Font _menuFont;
         private Font _glyphFont;
         private bool _acrylicActive;
+        private IntPtr _outsideClickHook;
+        private NativeMethods.LowLevelMouseProc _outsideClickHookProc;
 
         public bool IsLightTheme { get { return _isLight; } }
         public Color AccentColor { get { return _accent; } }
         public float DpiScale { get { return _dpiScale; } }
         public bool ShowCheckColumn { get { return _showCheckColumn; } }
         public bool AcrylicActive { get { return _acrylicActive; } }
+        internal bool HasOutsideClickHook { get { return _outsideClickHook != IntPtr.Zero; } }
 
         public Win11AcrylicMenu(bool isLight, Color accent, float dpiScale, bool showCheckColumn)
         {
@@ -570,6 +577,7 @@ namespace DeskFences
             _glyphFont = new Font("Segoe Fluent Icons", 14f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
 
             AutoSize = false;
+            CanOverflow = false;
             Font = _menuFont;
             ShowImageMargin = false;
             ShowCheckMargin = false;
@@ -583,11 +591,95 @@ namespace DeskFences
             Win11MenuSurfacePainter.ApplyUnifiedLayout(this, _dpiScale, _showCheckColumn);
         }
 
+        internal static bool IsPointInMenuTree(ToolStripDropDown root, Point screenPt)
+        {
+            if (root == null || root.IsDisposed || !root.Visible) return false;
+            Rectangle rect;
+            NativeMethods.RECT wr;
+            if (root.IsHandleCreated && NativeMethods.GetWindowRect(root.Handle, out wr))
+                rect = Rectangle.FromLTRB(wr.Left, wr.Top, wr.Right, wr.Bottom);
+            else
+                rect = root.Bounds;
+            if (rect.Contains(screenPt)) return true;
+
+            foreach (ToolStripItem raw in root.Items)
+            {
+                var ddi = raw as ToolStripDropDownItem;
+                if (ddi == null || !ddi.HasDropDownItems || ddi.DropDown == null || !ddi.DropDown.Visible)
+                    continue;
+                if (IsPointInMenuTree(ddi.DropDown, screenPt))
+                    return true;
+            }
+            return false;
+        }
+
+        private void InstallOutsideClickHook()
+        {
+            if (_outsideClickHook != IntPtr.Zero || IsDisposed) return;
+            try
+            {
+                _outsideClickHookProc = OutsideClickHookCallback;
+                IntPtr hMod = NativeMethods.GetModuleHandle(null);
+                _outsideClickHook = NativeMethods.SetWindowsHookEx(NativeMethods.WH_MOUSE_LL, _outsideClickHookProc, hMod, 0);
+            }
+            catch { _outsideClickHook = IntPtr.Zero; }
+        }
+
+        private void UninstallOutsideClickHook()
+        {
+            if (_outsideClickHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWindowsHookEx(_outsideClickHook); } catch { }
+                _outsideClickHook = IntPtr.Zero;
+            }
+        }
+
+        private IntPtr OutsideClickHookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            if (nCode >= 0 && !IsDisposed && Visible)
+            {
+                int msg = (int)wParam;
+                if (msg == NativeMethods.WM_LBUTTONDOWN ||
+                    msg == NativeMethods.WM_RBUTTONDOWN ||
+                    msg == NativeMethods.WM_MBUTTONDOWN ||
+                    msg == NativeMethods.WM_XBUTTONDOWN)
+                {
+                    try
+                    {
+                        var info = (NativeMethods.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(NativeMethods.MSLLHOOKSTRUCT));
+                        Point pt = new Point(info.pt.X, info.pt.Y);
+                        if (!IsPointInMenuTree(this, pt) && IsHandleCreated)
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                if (!IsDisposed && Visible)
+                                    Close(ToolStripDropDownCloseReason.AppClicked);
+                            }));
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return NativeMethods.CallNextHookEx(_outsideClickHook, nCode, wParam, lParam);
+        }
+
         protected override void OnOpening(System.ComponentModel.CancelEventArgs e)
         {
             ApplyUnifiedLayout();
             base.OnOpening(e);
             ApplyUnifiedLayout();
+        }
+
+        protected override void OnOpened(EventArgs e)
+        {
+            base.OnOpened(e);
+            InstallOutsideClickHook();
+        }
+
+        protected override void OnClosed(ToolStripDropDownClosedEventArgs e)
+        {
+            UninstallOutsideClickHook();
+            base.OnClosed(e);
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -641,11 +733,24 @@ namespace DeskFences
             var slider = FindOpenEditingSlider();
             if (slider != null && slider.HandleCommandKey(keyData))
                 return true;
+            if ((keyData & Keys.KeyCode) == Keys.Escape && Visible)
+            {
+                Close(ToolStripDropDownCloseReason.Keyboard);
+                return true;
+            }
             return base.ProcessDialogKey(keyData);
         }
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == NativeMethods.WM_ACTIVATEAPP && m.WParam == IntPtr.Zero && Visible)
+            {
+                Close(ToolStripDropDownCloseReason.AppFocusChange);
+            }
+            else if (m.Msg == NativeMethods.WM_CANCELMODE && Visible)
+            {
+                Close(ToolStripDropDownCloseReason.AppFocusChange);
+            }
             if (m.Msg == NativeMethods.WM_NCCALCSIZE)
             {
                 m.Result = IntPtr.Zero;
@@ -680,6 +785,7 @@ namespace DeskFences
 
         protected override void Dispose(bool disposing)
         {
+            UninstallOutsideClickHook();
             if (disposing)
             {
                 if (_menuFont != null) { _menuFont.Dispose(); _menuFont = null; }
@@ -715,12 +821,26 @@ namespace DeskFences
             _glyphFont = new Font("Segoe Fluent Icons", 14f * _dpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
 
             AutoSize = false;
+            CanOverflow = false;
             Font = _menuFont;
             ShowImageMargin = false;
             ShowCheckMargin = false;
             DropShadowEnabled = false;
             Padding = Padding.Empty;
             Renderer = new Win11MenuRenderer(isLight, accent, _dpiScale);
+        }
+
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            if (FindSliderControl() != null)
+            {
+                // Belt-and-suspenders guard: never show internal ToolStripScrollButton ▲/▼ arrows on the slider panel
+                for (int i = 0; i < Controls.Count; i++)
+                {
+                    if (Controls[i].Visible) Controls[i].Visible = false;
+                }
+            }
         }
 
         public void ApplyUnifiedLayout()
@@ -1761,6 +1881,8 @@ namespace DeskFences
         private int _widgetOptOpacityPct = -1;
         private int _widgetOptSurfaceGen;
         private int _widgetOptDownscale;
+        private ContextMenuStrip _activeContextMenu;
+        private int _lastMenuClosedTickMs = int.MinValue;
         internal bool IsAnimating { get { return _animTimer != null && _animTimer.Enabled; } }
         internal bool CompletingInteraction { get { return _startingInteraction || _completingInteraction; } }
         internal bool IsInteracting
@@ -3632,6 +3754,16 @@ namespace DeskFences
 
             if (GetMenuButtonRect().Contains(e.Location))
             {
+                if (_activeContextMenu != null && !_activeContextMenu.IsDisposed && _activeContextMenu.Visible)
+                {
+                    _activeContextMenu.Close(ToolStripDropDownCloseReason.AppClicked);
+                    return;
+                }
+                if (_lastMenuClosedTickMs != int.MinValue &&
+                    unchecked(Environment.TickCount - _lastMenuClosedTickMs) < 180)
+                {
+                    return;
+                }
                 ShowContextMenu(new Point(GetMenuButtonRect().Left, GetMenuButtonRect().Bottom + 2));
                 return;
             }
@@ -4780,8 +4912,17 @@ namespace DeskFences
             deleteMi.IsDestructive = true;
             menu.Items.Add(deleteMi);
 
+            if (_activeContextMenu != null && !_activeContextMenu.IsDisposed && _activeContextMenu.Visible)
+                _activeContextMenu.Close(ToolStripDropDownCloseReason.AppClicked);
+            _activeContextMenu = menu;
+
             menu.Closed += (s, e) =>
             {
+                if (ReferenceEquals(_activeContextMenu, menu))
+                {
+                    _activeContextMenu = null;
+                    _lastMenuClosedTickMs = Environment.TickCount;
+                }
                 if (opacityChanged)
                 {
                     opacityChanged = false;
@@ -4793,9 +4934,14 @@ namespace DeskFences
                 else if (!menu.IsDisposed)
                     menu.Dispose();
             };
-            // Pre-compute exact unified size BEFORE Show() so WinForms smartly flips menus onto small screens
+            // Pre-compute exact unified size BEFORE Show() so WinForms smartly flips menus onto small screens.
+            // Show at screen coordinates (NOT owned by MA_NOACTIVATE FenceChromeForm) and promote foreground first
+            // so WinForms ModalMenuFilter + Win11AcrylicMenu's outside-click hook dismiss reliably on ANY outside click!
             ((IWin11AcrylicMenu)menu).ApplyUnifiedLayout();
-            menu.Show(this, localPt);
+            Point screenPt = PointToScreen(localPt);
+            var ensureHandle = menu.Handle;
+            NativeMethods.SetForegroundWindow(ensureHandle);
+            menu.Show(screenPt);
             if (menu.IsHandleCreated) NativeMethods.SetForegroundWindow(menu.Handle);
         }
 
@@ -4808,6 +4954,11 @@ namespace DeskFences
         {
             if (disposing && !IsDisposed)
             {
+                if (_activeContextMenu != null && !_activeContextMenu.IsDisposed)
+                {
+                    try { _activeContextMenu.Close(); _activeContextMenu.Dispose(); } catch { }
+                    _activeContextMenu = null;
+                }
                 if (_isDragging || _dragReleasePending || _resizeEdge != ResizeEdge.None || _releasePending)
                     SettleInteraction(_manager.CanCommitToCurrentDesktop(), false);
                 ClearDragPreWarm();
@@ -5552,12 +5703,14 @@ namespace DeskFences
             AutoSize = false;
             Margin = Padding.Empty;
             Padding = Padding.Empty;
-            Size = SliderControl.Size;
+            Size = new Size(Math.Max(16, SliderControl.Width - 16), Math.Max(16, SliderControl.Height - 16));
         }
 
         public override Size GetPreferredSize(Size constrainingSize)
         {
-            return SliderControl != null ? SliderControl.Size : base.GetPreferredSize(constrainingSize);
+            return SliderControl != null
+                ? new Size(Math.Max(16, SliderControl.Width - 16), Math.Max(16, SliderControl.Height - 16))
+                : base.GetPreferredSize(constrainingSize);
         }
 
         protected override void Dispose(bool disposing)
