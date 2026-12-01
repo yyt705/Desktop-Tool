@@ -2085,6 +2085,11 @@ namespace DeskFences
                         int rbOut = r < 0f ? 0 : (r > 255f ? 255 : (int)(r + 0.5f));
                         int gbOut = g < 0f ? 0 : (g > 255f ? 255 : (int)(g + 0.5f));
                         int bbOut = b < 0f ? 0 : (b > 255f ? 255 : (int)(b + 0.5f));
+                        if (opaqueOutput && rbOut == 0 && gbOut == 0 && bbOut == 0)
+                        {
+                            // Reserve exact RGB(0,0,0) strictly for FenceBackdropForm's hardware LWA_COLORKEY corners
+                            rbOut = 1; gbOut = 1; bbOut = 1;
+                        }
                         int aOut = (int)(edgeAlpha * sliceAlphaScale * 255f + 0.5f);
                         if (!opaqueOutput && aOut < 1 && edgeAlpha > 0.25f)
                             aOut = 1; // Keep interactive hit-testing alive on UpdateLayeredWindow even at extreme transparency

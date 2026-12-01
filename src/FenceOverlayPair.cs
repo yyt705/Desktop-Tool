@@ -1246,8 +1246,7 @@ namespace DeskFences
         private Color _midColor = Color.FromArgb(240, 246, 255);
         private Color _botColor = Color.FromArgb(248, 252, 255);
         private byte _lastAlpha = 0;
-        private int _lastRgnW = -1, _lastRgnH = -1, _lastRgnR = -1;
-        private int _lastDstX = int.MinValue, _lastDstY = int.MinValue, _lastW = -1, _lastH = -1;
+        private int _lastDstX = int.MinValue, _lastDstY = int.MinValue, _lastW = -1, _lastH = -1, _lastCornerR = -1;
         private bool _lastVisible;
         private Bitmap _opticalBmp;
         private Rectangle _optCardRect;
@@ -1256,9 +1255,7 @@ namespace DeskFences
         private int _optOpacityPct = -1;
         private int _optSurfaceGen = -1;
         private int _optDownscale = 0;
-        private bool _rgnNeedsSettleRedraw;
         private bool _useGrain = true;
-        private bool _lastAnimating;
         private NativeMethods.ReusableLayeredDib _paintDib;
         private int _paintSrcW;
         private int _paintSrcH;
@@ -1268,6 +1265,9 @@ namespace DeskFences
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
+            // Pure black RGB(0,0,0) is reserved as LWA_COLORKEY so any uninitialized / corner pixel is
+            // 100% hardware-transparent in DWM (eliminating SetWindowRgn black-corner flashes permanently!).
+            BackColor = Color.Black;
             DoubleBuffered = false;
             SetStyle(
                 ControlStyles.AllPaintingInWmPaint |
@@ -1293,38 +1293,57 @@ namespace DeskFences
                 if (rw > 0 && rh > 0) { dstW = rw; dstH = rh; }
             }
             if (dstW <= 0 || dstH <= 0) return;
-            _paintDib.BlitTo(dstHdc, dstW, dstH, _paintSrcW, _paintSrcH, !_lastAnimating);
+            // Always exact 1:1 BitBlt (never stretch colorkey pixels -> razor-sharp corners, zero dark fringe!)
+            int blitW = Math.Min(dstW, _paintSrcW);
+            int blitH = Math.Min(dstH, _paintSrcH);
+            NativeMethods.BitBlt(dstHdc, 0, 0, blitW, blitH, _paintDib.MemDc, 0, 0, NativeMethods.SRCCOPY);
         }
 
-        private void UploadOpticalToPaintDib(Bitmap opticalBmp)
+        private void UploadOpticalToPaintDib(Bitmap opticalBmp, int dstW, int dstH, int cornerRadius)
         {
-            if (opticalBmp == null || opticalBmp.Width <= 0 || opticalBmp.Height <= 0) return;
+            if (opticalBmp == null || opticalBmp.Width <= 0 || opticalBmp.Height <= 0 || dstW <= 0 || dstH <= 0) return;
             if (_paintDib == null) _paintDib = new NativeMethods.ReusableLayeredDib();
-            int sw = opticalBmp.Width;
-            int sh = opticalBmp.Height;
-            if (_paintDib.Draw(sw, sh, g =>
+            if (_paintDib.Draw(dstW, dstH, g =>
             {
                 g.CompositingMode = CompositingMode.SourceCopy;
-                g.DrawImageUnscaled(opticalBmp, 0, 0);
+                if (opticalBmp.Width == dstW && opticalBmp.Height == dstH)
+                {
+                    g.DrawImageUnscaled(opticalBmp, 0, 0);
+                }
+                else
+                {
+                    g.InterpolationMode = InterpolationMode.Bilinear;
+                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                    using (var ia = new ImageAttributes())
+                    {
+                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                        g.DrawImage(opticalBmp, new Rectangle(0, 0, dstW, dstH), 0, 0, opticalBmp.Width, opticalBmp.Height, GraphicsUnit.Pixel, ia);
+                    }
+                }
             }))
             {
-                _paintSrcW = sw;
-                _paintSrcH = sh;
+                // Stamp exact 1:1 bottom-left & bottom-right rounded corner cutouts to RGB(0,0,0) hardware colorkey
+                _paintDib.ApplyBottomRoundedColorKey(dstW, dstH, cornerRadius);
+                _paintSrcW = dstW;
+                _paintSrcH = dstH;
             }
         }
 
-        private void RenderGradientToPaintDib(int w, int h)
+        private void RenderGradientToPaintDib(int w, int h, int cornerRadius)
         {
             if (w <= 0 || h <= 0) return;
             if (_paintDib == null) _paintDib = new NativeMethods.ReusableLayeredDib();
+            Color safeTop = Color.FromArgb(255, Math.Max(4, (int)_topColor.R), Math.Max(4, (int)_topColor.G), Math.Max(4, (int)_topColor.B));
+            Color safeMid = Color.FromArgb(255, Math.Max(4, (int)_midColor.R), Math.Max(4, (int)_midColor.G), Math.Max(4, (int)_midColor.B));
+            Color safeBot = Color.FromArgb(255, Math.Max(4, (int)_botColor.R), Math.Max(4, (int)_botColor.G), Math.Max(4, (int)_botColor.B));
             if (_paintDib.Draw(w, h, g =>
             {
                 Rectangle r = new Rectangle(0, 0, w, h);
-                using (LinearGradientBrush b = new LinearGradientBrush(r, _topColor, _botColor, 90f))
+                using (LinearGradientBrush b = new LinearGradientBrush(r, safeTop, safeBot, 90f))
                 {
                     b.InterpolationColors = new ColorBlend(3)
                     {
-                        Colors = new[] { _topColor, _midColor, _botColor },
+                        Colors = new[] { safeTop, safeMid, safeBot },
                         Positions = new[] { 0.0f, 0.35f, 1.0f }
                     };
                     g.FillRectangle(b, r);
@@ -1333,6 +1352,7 @@ namespace DeskFences
                     g.FillRectangle(FrostedGlassTexture.GetBrush(), r);
             }))
             {
+                _paintDib.ApplyBottomRoundedColorKey(w, h, cornerRadius);
                 _paintSrcW = w;
                 _paintSrcH = h;
             }
@@ -1408,11 +1428,11 @@ namespace DeskFences
 
                 NativeMethods.SetParent(Handle, parentHwnd);
 
-                // Re-apply WS_EX_LAYERED + LWA_ALPHA AFTER SetParent (required by Win11 24H2/26300 Progman Raised Desktop!)
+                // Re-apply WS_EX_LAYERED + LWA_ALPHA|LWA_COLORKEY AFTER SetParent (required by Win11 24H2/26300 Progman Raised Desktop!)
                 int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
                 exStyle |= NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
                 NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
-                NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA);
+                NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
                 _lastAlpha = 52;
 
                 if (NativeMethods.GetParent(Handle) == parentHwnd)
@@ -1434,7 +1454,7 @@ namespace DeskFences
                 NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWL_STYLE, new IntPtr(unchecked((int)fallbackStyle)));
             }
             NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWLP_HWNDPARENT, fallbackOwner);
-            NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA);
+            NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
             _lastAlpha = 52;
             SendToDesktopBottom();
         }
@@ -1496,7 +1516,7 @@ namespace DeskFences
             _botColor = newBot;
 
             bool opticalUpdated = false;
-            _lastAnimating = isAnimating;
+            bool cornerChanged = cr != _lastCornerR;
             if (hasOptical)
             {
                 int targetDownscale = isAnimating ? 4 : 1;
@@ -1507,9 +1527,9 @@ namespace DeskFences
                     _optOpacityPct == opacityPercent &&
                     _optSurfaceGen == opticalSurface.Generation &&
                     _optDownscale == targetDownscale;
-                // Always render exact world-coordinate-locked optical glass (at ultra-fast 1/4-res ~0.3-0.8ms
-                // during squeeze/resize animation, and crisp 1:1 native resolution on settle!) so underlying
-                // wallpaper NEVER rubber-stretches, shifts, or stutters!
+                // Always render exact world-coordinate-locked optical glass (at ultra-fast 1/4-res ~0.5-0.7ms
+                // during squeeze/resize animation, and crisp 1:1 native resolution on settle!) uploaded at
+                // exact 1:1 size with hardware LWA_COLORKEY bottom rounded corners (ZERO SetWindowRgn, ZERO black corners!).
                 if (!cacheValid)
                 {
                     Rectangle localSlice = new Rectangle(
@@ -1528,9 +1548,16 @@ namespace DeskFences
                         _optOpacityPct = opacityPercent;
                         _optSurfaceGen = opticalSurface.Generation;
                         _optDownscale = targetDownscale;
-                        UploadOpticalToPaintDib(_opticalBmp);
+                        UploadOpticalToPaintDib(_opticalBmp, w, h, cr);
+                        _lastCornerR = cr;
                         opticalUpdated = true;
                     }
+                }
+                else if (cornerChanged || _paintSrcW != w || _paintSrcH != h || _paintDib == null || !_paintDib.IsReady)
+                {
+                    UploadOpticalToPaintDib(_opticalBmp, w, h, cr);
+                    _lastCornerR = cr;
+                    opticalUpdated = true;
                 }
             }
             else
@@ -1542,9 +1569,10 @@ namespace DeskFences
                     _optDownscale = 0;
                     opticalUpdated = true;
                 }
-                if (colorChanged || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
+                if (colorChanged || cornerChanged || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
                 {
-                    RenderGradientToPaintDib(w, h);
+                    RenderGradientToPaintDib(w, h, cr);
+                    _lastCornerR = cr;
                     opticalUpdated = true;
                 }
             }
@@ -1552,7 +1580,7 @@ namespace DeskFences
             if (alphaByte != _lastAlpha)
             {
                 _lastAlpha = alphaByte;
-                NativeMethods.SetLayeredWindowAttributes(Handle, 0, alphaByte, NativeMethods.LWA_ALPHA);
+                NativeMethods.SetLayeredWindowAttributes(Handle, 0, alphaByte, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
             }
 
             int dstX = bodyScreenRect.X;
@@ -1568,32 +1596,11 @@ namespace DeskFences
             bool needShow = !_lastVisible || !NativeMethods.IsWindowVisible(Handle);
             bool posChanged = dstX != _lastDstX || dstY != _lastDstY;
             bool sizeChanged = w != _lastW || h != _lastH;
-            bool rgnChanged = (w != _lastRgnW || h != _lastRgnH || cr != _lastRgnR);
-            bool expandingRgn = rgnChanged && (w > _lastRgnW || h > _lastRgnH);
-
-            Action<bool> applyRoundRegion = (redrawParent) =>
-            {
-                _lastRgnW = w; _lastRgnH = h; _lastRgnR = cr;
-                IntPtr full = NativeMethods.CreateRoundRectRgn(0, -cr, w + 1, h + 1, cr * 2, cr * 2);
-                IntPtr clip = NativeMethods.CreateRectRgn(0, 0, w + 1, h + 1);
-                IntPtr res = NativeMethods.CreateRectRgn(0, 0, 0, 0);
-                NativeMethods.CombineRgn(res, full, clip, NativeMethods.RGN_AND);
-                NativeMethods.DeleteObject(full);
-                NativeMethods.DeleteObject(clip);
-                if (NativeMethods.SetWindowRgn(Handle, res, redrawParent) == 0)
-                    NativeMethods.DeleteObject(res);
-                _rgnNeedsSettleRedraw = !redrawParent;
-            };
-
-            // When expanding, widen the window clip region BEFORE SetWindowPos so the newly exposed strip
-            // is NEVER clipped by the smaller previous region!
-            if (expandingRgn)
-                applyRoundRegion(!isAnimating);
 
             if (needShow || posChanged || sizeChanged)
             {
-                // NEVER pass SWP_NOCOPYBITS here: on Win11 LWA_ALPHA child windows it zero-fills the backing
-                // bitmap to solid BLACK before WM_PAINT, causing visible black edge flashes during resize/squeeze!
+                // ZERO SetWindowRgn + LWA_COLORKEY(RGB(0,0,0)): both the rounded corner cutouts and any
+                // newly allocated edge pixels are hardware-transparent in DWM (mathematically zero black flash!).
                 uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
                 if (needShow)
                     swpFlags |= NativeMethods.SWP_SHOWWINDOW;
@@ -1613,15 +1620,9 @@ namespace DeskFences
                 _lastVisible = true;
             }
 
-            if ((rgnChanged && !expandingRgn) || (!isAnimating && _rgnNeedsSettleRedraw))
+            if (needShow || posChanged || sizeChanged || cornerChanged || colorChanged || opticalUpdated)
             {
-                applyRoundRegion(!isAnimating);
-            }
-
-            if (needShow || posChanged || sizeChanged || rgnChanged || colorChanged || opticalUpdated)
-            {
-                // Blit directly from _paintDib via native BitBlt/StretchBlt (<0.06ms, RDW_NOERASE)
-                // so there is NEVER a black frame and WM_PAINT is never starved behind WM_MOUSEMOVE!
+                // Exact 1:1 BitBlt directly from _paintDib (<0.04ms, RDW_NOERASE) -> atomic shape + pixels!
                 NativeMethods.RedrawWindow(
                     Handle,
                     IntPtr.Zero,

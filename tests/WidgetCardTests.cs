@@ -1012,20 +1012,29 @@ namespace DeskFences
                         "ReusableLayeredDib must reuse capacity without reallocating during shrink/expand animation!");
                 }
 
-                // Exercise FenceBackdropForm animated shrink -> expand -> settle lifecycle & verify direct DIB + 1:1 settle
+                // Exercise FenceBackdropForm animated shrink -> expand -> settle lifecycle & verify LWA_COLORKEY rounded corners (ZERO SetWindowRgn!)
                 using (var bd = new FenceBackdropForm())
                 {
                     bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
                     int dsAnim = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
                     var paintDib = (NativeMethods.ReusableLayeredDib)typeof(FenceBackdropForm).GetField("_paintDib", Instance).GetValue(bd);
                     Check(dsAnim == 4 && paintDib != null && paintDib.IsReady,
-                        "Animating FenceBackdropForm must use ultra-fast 1/4-scale world-locked optical render uploaded to persistent _paintDib (zero black flash!).");
+                        "Animating FenceBackdropForm must use ultra-fast 1/4-scale world-locked optical render uploaded to persistent _paintDib.");
+                    // Verify bottom-left (0, h-1) & bottom-right (w-1, h-1) corners are exact 0x000000 hardware colorkey (transparent in DWM!)
+                    // while top-left (0, 0) & center (128, 70) are strictly non-zero glass pixels!
+                    int capW = paintDib.CapacityWidth;
+                    int blCornerRgb = System.Runtime.InteropServices.Marshal.ReadInt32(paintDib.Bits, (137 * capW + 0) * 4) & 0x00FFFFFF;
+                    int brCornerRgb = System.Runtime.InteropServices.Marshal.ReadInt32(paintDib.Bits, (137 * capW + 255) * 4) & 0x00FFFFFF;
+                    int centerRgb = System.Runtime.InteropServices.Marshal.ReadInt32(paintDib.Bits, (70 * capW + 128) * 4) & 0x00FFFFFF;
+                    Check(blCornerRgb == 0 && brCornerRgb == 0 && centerRgb != 0,
+                        string.Format("FenceBackdropForm rounded bottom corners must be exact RGB(0,0,0) LWA_COLORKEY while interior is non-zero (BL={0:X6}, BR={1:X6}, C={2:X6}).", blCornerRgb, brCornerRgb, centerRgb));
                     bd.SyncVisuals(rightSqCard, new Rectangle(42, 60, 186, 138), clearTh, 30, 16, 1.0f, true, gradSurf);
+                    int sqBrRgb = System.Runtime.InteropServices.Marshal.ReadInt32(paintDib.Bits, (137 * paintDib.CapacityWidth + 185) * 4) & 0x00FFFFFF;
+                    Check(sqBrRgb == 0, "Shrunk FenceBackdropForm bottom-right corner must immediately stamp exact RGB(0,0,0) colorkey.");
                     bd.SyncVisuals(fullCard, new Rectangle(42, 60, 256, 138), clearTh, 30, 16, 1.0f, false, gradSurf);
                     int dsSettled = (int)typeof(FenceBackdropForm).GetField("_optDownscale", Instance).GetValue(bd);
-                    bool needsRgn = (bool)typeof(FenceBackdropForm).GetField("_rgnNeedsSettleRedraw", Instance).GetValue(bd);
-                    Check(dsSettled == 1 && !needsRgn,
-                        "Settled FenceBackdropForm must upgrade to crisp 1:1 optical render and clear settle-redraw flag.");
+                    Check(dsSettled == 1,
+                        "Settled FenceBackdropForm must upgrade to crisp 1:1 optical render.");
                     bd.HideBackdrop();
                 }
             }

@@ -373,6 +373,7 @@ namespace DeskFences
         [DllImport("user32.dll", SetLastError = true)]
         public static extern bool ScreenToClient(IntPtr hWnd, ref POINT lpPoint);
 
+        public const uint LWA_COLORKEY = 0x00000001;
         public const uint LWA_ALPHA = 0x00000002;
         public const int SW_HIDE = 0;
         public const uint PW_RENDERFULLCONTENT = 0x00000002;
@@ -751,6 +752,40 @@ namespace DeskFences
                 finally
                 {
                     if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
+                }
+            }
+
+            public void ApplyBottomRoundedColorKey(int width, int height, int cornerRadius)
+            {
+                if (!IsReady || width <= 0 || height <= 0 || cornerRadius <= 0) return;
+                int r = Math.Min(cornerRadius, Math.Min(width / 2, height));
+                if (r <= 1) return;
+                float rf = r - 0.35f;
+                float r2 = rf * rf;
+                float cxL = r - 0.5f;
+                float cxR = width - r - 0.5f;
+                float cyB = height - r - 0.5f;
+                int yStart = Math.Max(0, height - r);
+                for (int y = yStart; y < height; y++)
+                {
+                    float dy = y - cyB;
+                    if (dy <= 0f) continue;
+                    float dy2 = dy * dy;
+                    int rowByteOff = y * _capW * 4;
+                    // Bottom-left rounded corner cutout -> 0x00000000 (hardware transparent under LWA_COLORKEY=0)
+                    for (int x = 0; x < r; x++)
+                    {
+                        float dx = cxL - x;
+                        if (dx > 0f && (dx * dx + dy2) > r2)
+                            Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                    }
+                    // Bottom-right rounded corner cutout -> 0x00000000
+                    for (int x = width - r; x < width; x++)
+                    {
+                        float dx = x - cxR;
+                        if (dx > 0f && (dx * dx + dy2) > r2)
+                            Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                    }
                 }
             }
 
