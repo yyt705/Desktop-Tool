@@ -24,7 +24,7 @@ namespace DeskFences
         public string Id;
         public string Name;
         public CardStyleKind StyleKind;
-        public int CornerRadiusDip = 16; // Style-specific outer corner radius in DIP (2=sharp, 4=paper, 6=pop, 8=Win11, 12-18=tactile, 20=Liquid Glass)
+        public int CornerRadiusDip = 10; // Style-specific outer corner radius in DIP (2=sharp, 4=paper, 6=pop, 8=Win11, 10=Liquid Glass/walnut, 12-18=minimal/tactile)
         public Color BodyGlaze;       // Base surface glaze tint on body
         public Color HeaderGlaze;     // Slightly brighter glaze on header
         public Color TopCaustic;      // Curved glass top light reflection
@@ -306,7 +306,7 @@ namespace DeskFences
                         Id = "liquid_ice",
                         Name = "冰晶蓝白",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(24, 224, 242, 255),
                         HeaderGlaze = Color.FromArgb(36, 232, 246, 255),
                         TopCaustic = Color.FromArgb(148, 255, 255, 255),
@@ -326,7 +326,7 @@ namespace DeskFences
                         Id = "liquid_obsidian",
                         Name = "深曜黑曜",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(38, 12, 16, 26),
                         HeaderGlaze = Color.FromArgb(50, 16, 20, 32),
                         TopCaustic = Color.FromArgb(108, 255, 255, 255),
@@ -346,7 +346,7 @@ namespace DeskFences
                         Id = "liquid_aqua",
                         Name = "晴海蔚蓝",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(30, 82, 182, 255),
                         HeaderGlaze = Color.FromArgb(42, 68, 164, 246),
                         TopCaustic = Color.FromArgb(128, 236, 250, 255),
@@ -366,7 +366,7 @@ namespace DeskFences
                         Id = "liquid_champagne",
                         Name = "晨曦香槟",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(30, 255, 218, 176),
                         HeaderGlaze = Color.FromArgb(42, 248, 204, 158),
                         TopCaustic = Color.FromArgb(130, 255, 250, 240),
@@ -386,7 +386,7 @@ namespace DeskFences
                         Id = "liquid_rose",
                         Name = "樱绯粉晶",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(30, 255, 198, 224),
                         HeaderGlaze = Color.FromArgb(42, 248, 182, 212),
                         TopCaustic = Color.FromArgb(132, 255, 245, 250),
@@ -406,7 +406,7 @@ namespace DeskFences
                         Id = "liquid_emerald",
                         Name = "翠岚玉绿",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(28, 128, 232, 200),
                         HeaderGlaze = Color.FromArgb(40, 108, 216, 184),
                         TopCaustic = Color.FromArgb(128, 238, 255, 248),
@@ -841,7 +841,7 @@ namespace DeskFences
                         Id = "liquid_clear",
                         Name = "清透玻璃",
                         StyleKind = CardStyleKind.LiquidGlass,
-                        CornerRadiusDip = 20,
+                        CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(22, 250, 252, 255),
                         HeaderGlaze = Color.FromArgb(30, 252, 254, 255),
                         TopCaustic = Color.FromArgb(146, 255, 255, 255),

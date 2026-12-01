@@ -934,18 +934,20 @@ namespace DeskFences
                 Check(ncMsg.Result == new IntPtr(1),
                     "Win11AcrylicMenu must intercept WM_NCACTIVATE (0x0086) and return 1 so DefWindowProc never paints a classic Win32 caption bar!");
             }
-            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 10-18 DIP tactile/neumorph -> 20 DIP Liquid Glass)
+            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 10 DIP Liquid Glass/walnut -> 12-18 DIP minimal/tactile)
             Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
                   FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
                   FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
                   FenceTheme.Resolve("acrylic_light").CornerRadiusDip == 8 &&
                   FenceTheme.Resolve("win11_mica_auto").CornerRadiusDip == 8 &&
                   FenceTheme.Resolve("skeuo_walnut").CornerRadiusDip == 10 &&
+                  FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 10 &&
+                  FenceTheme.Resolve("liquid_ice").CornerRadiusDip == 10 &&
+                  FenceTheme.Resolve("liquid_obsidian").CornerRadiusDip == 10 &&
                   FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12 &&
                   FenceTheme.Resolve("skeuo_neumorph").CornerRadiusDip == 18 &&
-                  FenceTheme.Resolve("skeuo_neumorph_dark").CornerRadiusDip == 18 &&
-                  FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 20,
-                "Distinct card styles must provide distinct corner-radius geometry across 2 DIP..20 DIP!");
+                  FenceTheme.Resolve("skeuo_neumorph_dark").CornerRadiusDip == 18,
+                "Distinct card styles must provide consistent, non-oversized corner-radius geometry (Liquid Glass = 10 DIP with Apple G^2 continuity)!");
             Check(FenceTheme.Resolve("skeuo_walnut").EffectiveBodyTextColor.R < 80 &&
                   FenceTheme.Resolve("skeuo_walnut").TextColor.R > 220,
                 "Walnut Leather dual-polarity theme must use cream ink on dark header and dark espresso ink on cream body.");
