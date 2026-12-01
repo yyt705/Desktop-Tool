@@ -527,8 +527,8 @@ namespace DeskFences
             var defTheme = FenceTheme.Resolve("liquid_clear");
             Check(defTheme.AccentColor == sysAccent,
                 "Default accent color must follow Windows system accent! Got " + defTheme.AccentColor + ", expected " + sysAccent);
-            Check(FenceTheme.AccentPresetList.All(p => !p.Name.Contains("支付宝")),
-                "Preset accent color names must use formal names rather than brand names.");
+            Check(FenceTheme.AccentPresetList.All(p => !p.Name.Contains("支付宝") && !string.Equals(p.Value, "#1677FF", StringComparison.OrdinalIgnoreCase)),
+                "Alipay Blue (#1677FF) must be removed from preset accent colors.");
             Check(FenceTheme.NormalizeAccentSetting("system") == "",
                 "Legacy 'system' accent token must normalize cleanly to '' (follow system default).");
             var coralTheme = FenceTheme.Resolve("liquid_clear", "#F97316");
@@ -828,6 +828,47 @@ namespace DeskFences
                 "Neo-Brutalism group must expand into 2 graphic hard-edge variants.");
             Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
                 "Style menu must cleanly separate Section 1 (OS & Glass) and Section 2 (Design Schools) with 1 separator.");
+
+            // Clicking ANY level-2 style group item directly (via physical MouseUp OR PerformClick) must apply the
+            // FIRST variant of its level-3 submenu cleanly!
+            var styleDd = styleMenuItem.DropDown as Win11AcrylicDropDown;
+            Check(styleDd != null, "Style submenu must use Win11AcrylicDropDown.");
+            styleDd.CreateControl();
+            styleDd.ApplyUnifiedLayout();
+            var mDropMouseUp = typeof(Win11AcrylicDropDown).GetMethod("OnMouseUp", Instance);
+            var mItemMouseUp = typeof(Win11MenuItem).GetMethod("OnMouseUp", Instance);
+            foreach (var grp in FenceTheme.StyleCatalog)
+            {
+                var grpItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == grp.Name);
+                Check(grpItem != null, "Expected level-2 style group item: " + grp.Name);
+                pickedStyleId = null;
+                Point centerPt = new Point(grpItem.Bounds.Left + Math.Max(4, grpItem.Bounds.Width / 2),
+                                           grpItem.Bounds.Top + Math.Max(4, grpItem.Bounds.Height / 2));
+                mDropMouseUp.Invoke(styleDd, new object[] { new MouseEventArgs(MouseButtons.Left, 1, centerPt.X, centerPt.Y, 0) });
+                Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
+                    string.Format("Clicking level-2 style '{0}' directly must pick its first level-3 variant '{1}'! Got '{2}'",
+                        grp.Name, grp.Variants[0].Key, pickedStyleId));
+                pickedStyleId = null;
+                mItemMouseUp.Invoke(grpItem, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 6, 6, 0) });
+                Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
+                    string.Format("Direct Win11MenuItem.OnMouseUp on '{0}' must also pick '{1}'! Got '{2}'",
+                        grp.Name, grp.Variants[0].Key, pickedStyleId));
+            }
+
+            // WM_NCACTIVATE (0x0086) on Acrylic menus must return 1 without calling DefWindowProc (prevents classic Win32 blue title bar over top menu item!)
+            using (var ncMenu = (Win11AcrylicMenu)Win11MenuRenderer.CreateWin11Menu(true, sysAccent, 1.25f))
+            {
+                ncMenu.Items.Add(Win11MenuRenderer.CreateMenuItem("重命名分区", "\uE8AC", 1.25f));
+                ncMenu.CreateControl();
+                typeof(Win11AcrylicMenu).GetField("_acrylicActive", Instance).SetValue(ncMenu, true);
+                var mWndProc = typeof(Win11AcrylicMenu).GetMethod("WndProc", Instance);
+                Message ncMsg = Message.Create(ncMenu.Handle, 0x0086, IntPtr.Zero, IntPtr.Zero);
+                object[] mArgs = new object[] { ncMsg };
+                mWndProc.Invoke(ncMenu, mArgs);
+                ncMsg = (Message)mArgs[0];
+                Check(ncMsg.Result == new IntPtr(1),
+                    "Win11AcrylicMenu must intercept WM_NCACTIVATE (0x0086) and return 1 so DefWindowProc never paints a classic Win32 caption bar!");
+            }
             // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Win11 -> 10-18 DIP tactile/neumorph -> 20 DIP Liquid Glass)
             Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
                   FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
@@ -1800,6 +1841,20 @@ namespace DeskFences
                             Check(contrast >= 18.0,
                                 string.Format("Liquid Glass header/body divider must be clearly legible on {0} wallpaper! above={1:F1} groove={2:F1} gleam={3:F1}",
                                     pair.Item1, lAbove, lGroove, lGleam));
+                            // Edge-to-edge full-width verification (v1.15.1): divider must NOT fade out early near left/right sides!
+                            foreach (int edgeX in new[] { 4, cardR.Width - 5 })
+                            {
+                                Color eAbove = b.GetPixel(edgeX, hh - 5);
+                                Color eGroove = b.GetPixel(edgeX, hh - 2);
+                                Color eGleam = b.GetPixel(edgeX, hh - 1);
+                                double elAbove = 0.299 * eAbove.R + 0.587 * eAbove.G + 0.114 * eAbove.B;
+                                double elGroove = 0.299 * eGroove.R + 0.587 * eGroove.G + 0.114 * eGroove.B;
+                                double elGleam = 0.299 * eGleam.R + 0.587 * eGleam.G + 0.114 * eGleam.B;
+                                double edgeContrast = Math.Max(Math.Abs(elGroove - elAbove), Math.Abs(elGleam - elGroove));
+                                Check(edgeContrast >= 16.0,
+                                    string.Format("Liquid Glass divider must run full-width to edgeX={0} (no early fade!) on {1} wallpaper! contrast={2:F1}",
+                                        edgeX, pair.Item1, edgeContrast));
+                            }
                             Check(b.GetPixel(130, hh + 4).A == 0,
                                 "Icon fence divider must stay strictly inside y <= hh-1 so interior stays Alpha==0 click-through!");
                         }
@@ -1831,6 +1886,22 @@ namespace DeskFences
                                     Math.Abs(divP3.R - hdrMid.R) + Math.Abs(divP3.G - hdrMid.G) + Math.Abs(divP3.B - hdrMid.B)));
                             Check(maxDiff >= 18,
                                 string.Format("Style '{0}' must render a clearly distinguishable header/body divider! maxRgbDiff={1}", tid, maxDiff));
+                            // Full-width edge-to-edge verification near left & right inner edges (x=4 and x=faceW-5)
+                            int styleFaceW = (tid == "brutal_cream") ? (cardR.Width - 3) : cardR.Width;
+                            foreach (int edgeX in new[] { 4, styleFaceW - 5 })
+                            {
+                                Color eMid = b.GetPixel(edgeX, hh - 6);
+                                Color e1 = b.GetPixel(edgeX, hh - 1);
+                                Color e2 = b.GetPixel(edgeX, hh - 2);
+                                Color e3 = b.GetPixel(edgeX, hh - 3);
+                                int eDiff = Math.Max(
+                                    Math.Abs(e1.R - eMid.R) + Math.Abs(e1.G - eMid.G) + Math.Abs(e1.B - eMid.B),
+                                    Math.Max(
+                                        Math.Abs(e2.R - eMid.R) + Math.Abs(e2.G - eMid.G) + Math.Abs(e2.B - eMid.B),
+                                        Math.Abs(e3.R - eMid.R) + Math.Abs(e3.G - eMid.G) + Math.Abs(e3.B - eMid.B)));
+                                Check(eDiff >= 16,
+                                    string.Format("Style '{0}' divider must run full-width to edgeX={1} without stopping early! edgeDiff={2}", tid, edgeX, eDiff));
+                            }
                             Check(b.GetPixel(130, hh + 4).A == 0,
                                 "Style '" + tid + "' icon-fence divider must not leak into y >= hh interior.");
                         }

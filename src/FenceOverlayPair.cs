@@ -36,6 +36,8 @@ namespace DeskFences
         // Optional live overrides painted directly without triggering WinForms ToolStrip relayout on open menus
         public string LiveText { get; set; }
         public string LiveHintText { get; set; }
+        // Optional direct click handler for submenu parent items (WinForms normally suppresses Click on MouseUp when HasDropDownItems==true)
+        public Action OnDirectSubmenuClick { get; set; }
 
         public Win11MenuItem(string text, string fluentGlyph, float dpiScale, EventHandler onClick = null)
             : base(text, null, onClick)
@@ -45,6 +47,19 @@ namespace DeskFences
             AutoSize = false;
             Padding = Padding.Empty;
             Margin = Padding.Empty;
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left && OnDirectSubmenuClick != null && HasDropDownItems &&
+                e.X >= 0 && e.X < Width && e.Y >= 0 && e.Y < Height)
+            {
+                var action = OnDirectSubmenuClick;
+                Win11MenuRenderer.CloseMenuChain(this);
+                action();
+                return;
+            }
+            base.OnMouseUp(e);
         }
     }
 
@@ -893,6 +908,16 @@ namespace DeskFences
             return base.ProcessDialogKey(keyData);
         }
 
+        protected override void OnLayout(LayoutEventArgs e)
+        {
+            base.OnLayout(e);
+            // Belt-and-suspenders guard: never let WinForms paint classic blue ToolStripScrollButton ▲/▼ chrome over Acrylic menus
+            for (int i = 0; i < Controls.Count; i++)
+            {
+                if (Controls[i].Visible) Controls[i].Visible = false;
+            }
+        }
+
         protected override void WndProc(ref Message m)
         {
             if (m.Msg == NativeMethods.WM_ACTIVATEAPP && m.WParam == IntPtr.Zero && Visible)
@@ -906,6 +931,12 @@ namespace DeskFences
             if (m.Msg == NativeMethods.WM_NCCALCSIZE)
             {
                 m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == 0x0086 && _acrylicActive) // WM_NCACTIVATE: prevent DefWindowProc from painting classic Win32 WS_CAPTION title bar!
+            {
+                m.Result = new IntPtr(1);
+                Invalidate();
                 return;
             }
             if (m.Msg == 0x0085 && _acrylicActive) // WM_NCPAINT
@@ -1065,6 +1096,17 @@ namespace DeskFences
                 slider.HandleMouseUp(e);
                 return;
             }
+            if (e.Button == MouseButtons.Left)
+            {
+                var hitItem = GetItemAt(e.Location) as Win11MenuItem;
+                if (hitItem != null && hitItem.OnDirectSubmenuClick != null && hitItem.HasDropDownItems)
+                {
+                    var action = hitItem.OnDirectSubmenuClick;
+                    Win11MenuRenderer.CloseMenuChain(hitItem);
+                    action();
+                    return;
+                }
+            }
             base.OnMouseUp(e);
         }
 
@@ -1135,6 +1177,12 @@ namespace DeskFences
             if (m.Msg == NativeMethods.WM_NCCALCSIZE)
             {
                 m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == 0x0086 && _acrylicActive) // WM_NCACTIVATE: prevent DefWindowProc from painting classic Win32 WS_CAPTION title bar!
+            {
+                m.Result = new IntPtr(1);
+                Invalidate();
                 return;
             }
             if (m.Msg == 0x0085 && _acrylicActive) // WM_NCPAINT
@@ -1223,6 +1271,22 @@ namespace DeskFences
             parent.DropDown = new Win11AcrylicDropDown(isLight, accent, dpiScale, showCheckColumn, isLiquidGlass);
         }
 
+        internal static void CloseMenuChain(ToolStripItem item)
+        {
+            ToolStripDropDown root = null;
+            ToolStrip cur = item != null ? item.Owner : null;
+            int guard = 0;
+            while (cur != null && guard++ < 16)
+            {
+                var dd = cur as ToolStripDropDown;
+                if (dd == null) break;
+                root = dd;
+                cur = dd.OwnerItem != null ? dd.OwnerItem.Owner : null;
+            }
+            if (root != null && !root.IsDisposed && root.Visible)
+                root.Close(ToolStripDropDownCloseReason.ItemClicked);
+        }
+
         public static Win11MenuItem CreateStyleSubMenu(
             string activeThemeId,
             bool isLight,
@@ -1245,7 +1309,19 @@ namespace DeskFences
                 string previewId = groupActive ? normActive : grp.PreviewThemeId;
                 if (isMulti)
                 {
-                    var groupItem = CreateMenuItem(grp.Name, null, dpiScale);
+                    // Allow clicking the level-2 style group item directly to select the FIRST item of its level-3 submenu,
+                    // while hovering still opens the level-3 submenu for picking any specific variant!
+                    string firstVariantId = grp.Variants[0].Key;
+                    Action selectFirst = () =>
+                    {
+                        if (onSelectTheme != null) onSelectTheme(firstVariantId);
+                    };
+                    var groupItem = CreateMenuItem(grp.Name, null, dpiScale, (s, e) =>
+                    {
+                        CloseMenuChain(s as ToolStripItem);
+                        selectFirst();
+                    });
+                    groupItem.OnDirectSubmenuClick = selectFirst;
                     groupItem.GlassPreviewThemeId = previewId;
                     groupItem.IsRadioItem = true;
                     groupItem.Checked = groupActive;
@@ -4391,8 +4467,9 @@ namespace DeskFences
                 }
             }
 
-            // 3. Header/body divider tailored to EVERY CardStyleKind's architectural grammar + adaptive wallpaper contrast!
-            //    Strictly stays inside y <= hh - 1 so icon-fence interior (y >= hh) remains 100% Alpha==0 click-through.
+            // 3. Full-width edge-to-edge header/body divider tailored to EVERY CardStyleKind's architectural grammar
+            //    + adaptive wallpaper contrast! Clipped cleanly to fullSurfPath (so it connects flush to both left & right
+            //    inner rims without fading out early or protruding) and strictly stays in y <= hh - 1 (Alpha==0 interior!).
             Rectangle divScreenStrip = new Rectangle(cardBounds.X + 4, cardBounds.Y + Math.Max(0, hh - 2), Math.Max(8, faceW - 8), 2);
             bool divSurfaceIsLight = opticalSurface != null
                 ? LiquidGlassOpticalEngine.IsSurfaceRegionLight(opticalSurface, divScreenStrip, theme, opacityPct, true)
@@ -4401,61 +4478,41 @@ namespace DeskFences
             if (clearOutlineBoost > 0.0 && theme.StyleKind != CardStyleKind.Frameless)
                 divA = Math.Max(divA, (int)Math.Round(56 * clearOutlineBoost));
 
+            GraphicsState divClipSt = g.Save();
+            if (theme.StyleKind != CardStyleKind.Frameless)
+            {
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+            }
+
             if (theme.StyleKind == CardStyleKind.LiquidGlass)
             {
-                // Authentic Apple Liquid Glass adaptive dual-etched divider:
-                // - Over bright/pastel wallpapers: crisp dark etched micro-groove (hh - 2) + bright crystal specular catch-light (hh - 1)!
-                // - Over dark wallpapers: soft recess shadow (hh - 2) + luminous frosted crystal hairline (hh - 1)!
-                // Tapers smoothly to zero inside the curved 24px lens bezel so it never slices the squircle rim.
-                int lInset = Math.Min(Math.Max((int)Math.Round(14 * DpiScale), (int)Math.Round(cr * 0.75)), Math.Max(6, faceW / 6));
-                int span = faceW - lInset * 2;
-                if (span > 16)
+                // Full-width edge-to-edge Apple Liquid Glass adaptive dual-etched divider (zero early fade-out!)
+                double glassDivScale = 0.72 + 0.28 * Math.Pow(opFrac, 0.50);
+                int grooveA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 64 : 58) * glassDivScale));
+                int gleamA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 168 : 132) * glassDivScale));
+                if (clearOutlineBoost > 0.0)
                 {
-                    double glassDivScale = 0.72 + 0.28 * Math.Pow(opFrac, 0.50);
-                    int grooveA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 64 : 58) * glassDivScale));
-                    int gleamA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 168 : 132) * glassDivScale));
-                    if (clearOutlineBoost > 0.0)
-                    {
-                        grooveA = Math.Max(grooveA, (int)Math.Round(58 * clearOutlineBoost));
-                        gleamA = Math.Max(gleamA, (int)Math.Round(118 * clearOutlineBoost));
-                    }
-                    Color grooveCol = divSurfaceIsLight ? Color.FromArgb(grooveA, 18, 28, 44) : Color.FromArgb(grooveA, 0, 0, 0);
-                    Color gleamCol = Color.FromArgb(gleamA, 255, 255, 255);
-                    Rectangle divRect = new Rectangle(lInset, hh - 2, span, 2);
-
-                    using (LinearGradientBrush gGrad = new LinearGradientBrush(divRect, Color.FromArgb(0, grooveCol), Color.FromArgb(0, grooveCol), 0f))
-                    {
-                        gGrad.InterpolationColors = new ColorBlend(4)
-                        {
-                            Colors = new[] { Color.FromArgb(0, grooveCol), grooveCol, grooveCol, Color.FromArgb(0, grooveCol) },
-                            Positions = new[] { 0.0f, 0.12f, 0.88f, 1.0f }
-                        };
-                        using (Pen gp = new Pen(gGrad, 1f))
-                            g.DrawLine(gp, lInset, hh - 2, faceW - lInset, hh - 2);
-                    }
-                    using (LinearGradientBrush lGrad = new LinearGradientBrush(divRect, Color.FromArgb(0, gleamCol), Color.FromArgb(0, gleamCol), 0f))
-                    {
-                        lGrad.InterpolationColors = new ColorBlend(4)
-                        {
-                            Colors = new[] { Color.FromArgb(0, gleamCol), gleamCol, gleamCol, Color.FromArgb(0, gleamCol) },
-                            Positions = new[] { 0.0f, 0.12f, 0.88f, 1.0f }
-                        };
-                        using (Pen lp = new Pen(lGrad, 1f))
-                            g.DrawLine(lp, lInset, hh - 1, faceW - lInset, hh - 1);
-                    }
+                    grooveA = Math.Max(grooveA, (int)Math.Round(58 * clearOutlineBoost));
+                    gleamA = Math.Max(gleamA, (int)Math.Round(118 * clearOutlineBoost));
                 }
+                Color grooveCol = divSurfaceIsLight ? Color.FromArgb(grooveA, 18, 28, 44) : Color.FromArgb(grooveA, 0, 0, 0);
+                Color gleamCol = Color.FromArgb(gleamA, 255, 255, 255);
+                using (Pen gp = new Pen(grooveCol, 1f))
+                    g.DrawLine(gp, 1, hh - 2, faceW - 2, hh - 2);
+                using (Pen lp = new Pen(gleamCol, 1f))
+                    g.DrawLine(lp, 1, hh - 1, faceW - 2, hh - 1);
             }
             else if (theme.StyleKind == CardStyleKind.Win11Mica)
             {
                 // Native Windows 11 Fluent 2 Mica card: crisp full-width CardStrokeColorDefault hairline (1..faceW-2)
-                // with adaptive contrast polarity when pushed to ultra-high transparency!
                 Color baseC = (opacityPct <= 25 && opticalSurface != null)
                     ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
                     : Color.FromArgb(Math.Min(255, Math.Max(divA, 34)), theme.DividerColor);
                 if (theme.IsLightMenu && opacityPct > 25)
                 {
                     using (Pen topLight = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(110 * opFrac)), 255, 255, 255), 1f))
-                        g.DrawLine(topLight, 2, hh - 2, faceW - 3, hh - 2);
+                        g.DrawLine(topLight, 1, hh - 2, faceW - 2, hh - 2);
                 }
                 using (Pen divPen = new Pen(baseC, 1f))
                     g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
@@ -4469,7 +4526,7 @@ namespace DeskFences
                 if (theme.IsLightMenu && opacityPct > 25)
                 {
                     using (Pen sheen = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round(96 * opFrac)), 255, 255, 255), 1f))
-                        g.DrawLine(sheen, 2, hh - 2, faceW - 3, hh - 2);
+                        g.DrawLine(sheen, 1, hh - 2, faceW - 2, hh - 2);
                 }
                 using (Pen divPen = new Pen(baseC, 1f))
                     g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
@@ -4486,7 +4543,7 @@ namespace DeskFences
                 Color lineCol = Color.FromArgb(Math.Min(255, Math.Max(divA, 72)), theme.DividerColor);
                 using (Pen divPen = new Pen(lineCol, 1f))
                 {
-                    g.DrawLine(divPen, 2, hh - 1, faceW - 3, hh - 1);
+                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
                     if (theme.Id == "sharp_blueprint" && faceW > 60)
                     {
                         int tx1 = Math.Max(6, (int)Math.Round(7 * DpiScale));
@@ -4500,26 +4557,25 @@ namespace DeskFences
             {
                 if (theme.Id == "skeuo_neumorph" || theme.Id == "skeuo_neumorph_dark")
                 {
-                    // Physically debossed 2px carved Soft UI groove (dark shadow line + crisp highlight lip below)
-                    int gInset = Math.Min((int)Math.Round(12 * DpiScale), Math.Max(4, faceW / 6));
+                    // Full-width edge-to-edge physically debossed 2px carved Soft UI groove
                     bool darkNeu = theme.Id == "skeuo_neumorph_dark";
                     using (Pen darkP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 68)), theme.DividerColor), 1f))
-                        g.DrawLine(darkP, gInset, hh - 2, faceW - gInset, hh - 2);
+                        g.DrawLine(darkP, 1, hh - 2, faceW - 2, hh - 2);
                     using (Pen lightP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((darkNeu ? 86 : 225) * rimScale)), 255, 255, 255), 1f))
-                        g.DrawLine(lightP, gInset, hh - 1, faceW - gInset, hh - 1);
+                        g.DrawLine(lightP, 1, hh - 1, faceW - 2, hh - 1);
                 }
                 else
                 {
                     // Full-width machined brushed-aluminum / antique-brass leather seam (hh - 2 highlight + hh - 1 seam)
                     bool isWalnut = theme.Id == "skeuo_walnut";
                     using (Pen lipP = new Pen(Color.FromArgb(Math.Min(255, (int)Math.Round((isWalnut ? 84 : 155) * rimScale)), isWalnut ? Color.FromArgb(236, 198, 138) : Color.White), 1f))
-                        g.DrawLine(lipP, 2, hh - 2, faceW - 3, hh - 2);
+                        g.DrawLine(lipP, 1, hh - 2, faceW - 2, hh - 2);
                     using (Pen seamP = new Pen(Color.FromArgb(Math.Min(255, Math.Max(divA, 88)), theme.DividerColor), 1f))
                         g.DrawLine(seamP, 1, hh - 1, faceW - 2, hh - 1);
                     if (opacityPct > 10 && Config.IsWidgetCard)
                     {
                         int castH = Math.Max(4, (int)Math.Round(5 * DpiScale));
-                        Rectangle castR = new Rectangle(2, hh, Math.Max(2, faceW - 4), castH);
+                        Rectangle castR = new Rectangle(1, hh, Math.Max(2, faceW - 2), castH);
                         using (LinearGradientBrush cb = new LinearGradientBrush(
                             castR,
                             Color.FromArgb((int)Math.Round(36 * opFrac), 0, 0, 0),
@@ -4531,48 +4587,30 @@ namespace DeskFences
             }
             else if (theme.StyleKind == CardStyleKind.WarmPaper)
             {
-                // Editorial stationery double-ruled sepia ink line
-                int pInset = Math.Min((int)Math.Round(10 * DpiScale), Math.Max(4, faceW / 6));
+                // Full-width edge-to-edge editorial stationery double-ruled sepia ink line
                 int primaryA = Math.Min(255, Math.Max(divA, 62));
                 using (Pen p1 = new Pen(Color.FromArgb(primaryA, theme.DividerColor), 1f))
-                    g.DrawLine(p1, pInset, hh - 3, faceW - pInset, hh - 3);
+                    g.DrawLine(p1, 1, hh - 3, faceW - 2, hh - 3);
                 using (Pen p2 = new Pen(Color.FromArgb(Math.Max(28, primaryA / 2), theme.DividerColor), 1f))
-                    g.DrawLine(p2, pInset, hh - 1, faceW - pInset, hh - 1);
+                    g.DrawLine(p2, 1, hh - 1, faceW - 2, hh - 1);
             }
             else if (theme.StyleKind == CardStyleKind.Frameless)
             {
-                // Borderless floating header: refined centered glowing accent underline pill right inside header bottom!
-                int barW = Math.Max(24, Math.Min(faceW - 16, (int)Math.Round(faceW * 0.42)));
-                int bx = (faceW - barW) / 2;
+                // Full-width continuous accent hairline right across the Frameless header base
                 int barA = Math.Min(255, Math.Max(divA, 118));
-                Rectangle uRect = new Rectangle(bx, hh - 2, barW, 2);
-                using (LinearGradientBrush uGrad = new LinearGradientBrush(uRect, Color.FromArgb(0, theme.AccentColor), Color.FromArgb(0, theme.AccentColor), 0f))
-                {
-                    uGrad.InterpolationColors = new ColorBlend(4)
-                    {
-                        Colors = new[]
-                        {
-                            Color.FromArgb(0, theme.AccentColor),
-                            Color.FromArgb(barA, theme.AccentColor),
-                            Color.FromArgb(barA, theme.AccentColor),
-                            Color.FromArgb(0, theme.AccentColor)
-                        },
-                        Positions = new[] { 0.0f, 0.18f, 0.82f, 1.0f }
-                    };
-                    using (Pen up = new Pen(uGrad, Math.Max(1.4f, 1.6f * DpiScale)))
-                        g.DrawLine(up, bx, hh - 2, bx + barW, hh - 2);
-                }
+                using (Pen up = new Pen(Color.FromArgb(barA, theme.AccentColor), Math.Max(1.4f, 1.5f * DpiScale)))
+                    g.DrawLine(up, 2, hh - 2, Math.Max(4, faceW - 3), hh - 2);
             }
             else // MinimalMatte
             {
-                // Clean Swiss-editorial inset hairline with crisp visibility + ultra-transparent wallpaper adaptation
-                int divInset = Math.Min((int)Math.Round(10 * DpiScale), Math.Max(4, faceW / 6));
+                // Full-width edge-to-edge Swiss-editorial hairline with ultra-transparent wallpaper adaptation
                 Color lineC = (opacityPct <= 25 && opticalSurface != null)
                     ? (divSurfaceIsLight ? Color.FromArgb(Math.Max(divA, 54), 16, 22, 32) : Color.FromArgb(Math.Max(divA, 68), 255, 255, 255))
                     : Color.FromArgb(Math.Min(255, Math.Max(divA, 40)), theme.DividerColor);
                 using (Pen divPen = new Pen(lineC, 1f))
-                    g.DrawLine(divPen, divInset, hh - 1, faceW - divInset, hh - 1);
+                    g.DrawLine(divPen, 1, hh - 1, faceW - 2, hh - 1);
             }
+            g.Restore(divClipSt);
 
             // 4. Signature card elevation / sculpted bevel / industrial brackets / graphic ink rim
             DrawLiquidGlassRim(g, theme, faceW, faceH, cr, rimScale, clearOutlineBoost);
@@ -6742,20 +6780,19 @@ namespace DeskFences
             Size = new Size(w, h);
 
             _fTitle = new Font("Microsoft YaHei UI", 13f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel);
-            _fInput = new Font("Segoe UI", 12.5f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            _fInput = new Font("Segoe UI", 12.5f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel);
             _fSmall = new Font("Microsoft YaHei UI", 11f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel);
 
             int padX = (int)Math.Round(14 * _dpi);
             int padY = (int)Math.Round(10 * _dpi);
 
-            // Row 1: "透明度" label on left + rounded interactive numeric box [0-100] % on right
-            int numBoxW = (int)Math.Round(50 * _dpi);
-            int numBoxH = Math.Max(22, (int)Math.Round(24 * _dpi));
-            int pctSuffixW = (int)Math.Round(14 * _dpi);
-            _numBoxFrame = new Rectangle(w - padX - pctSuffixW - numBoxW, padY, numBoxW, numBoxH);
+            // Row 1: "透明度" label on left + unified native Win11 Fluent 2 NumberBox [ 20% ] flush on right
+            int numBoxW = (int)Math.Round(54 * _dpi);
+            int numBoxH = Math.Max(24, (int)Math.Round(26 * _dpi));
+            _numBoxFrame = new Rectangle(w - padX - numBoxW, padY, numBoxW, numBoxH);
 
             // Row 2: Smooth 0% (实心) -> 100% (纯透明) slider track
-            int sliderY = _numBoxFrame.Bottom + (int)Math.Round(15 * _dpi);
+            int sliderY = _numBoxFrame.Bottom + (int)Math.Round(14 * _dpi);
             int thumbPad = (int)Math.Round(7 * _dpi);
             _trackRect = new Rectangle(padX + thumbPad, sliderY, Math.Max(40, w - (padX + thumbPad) * 2), Math.Max(4, (int)Math.Round(4 * _dpi)));
 
@@ -7052,48 +7089,84 @@ namespace DeskFences
                     using (Brush tb = new SolidBrush(_fgColor))
                         g.DrawString("透明度", _fTitle, tb, new Rectangle(padX, _numBoxFrame.Y, _numBoxFrame.Left - padX - 6, _numBoxFrame.Height), sfL);
 
+                    // Native Windows 11 Fluent 2 NumberBox: unified single-frame control with '%' nested cleanly inside,
+                    // subtle Fluent elevation bottom hairline at rest, iconic 2px bottom accent focus bar when editing,
+                    // and tight text-fitted selection highlight (no double-nested colored pill!).
+                    int boxRad = Math.Max(4, (int)Math.Round(5 * _dpi));
                     Color boxBg = _light
-                        ? Color.FromArgb(_editingNumeric ? 245 : 210, 255, 255, 255)
-                        : Color.FromArgb(_editingNumeric ? 225 : 175, 52, 54, 60);
-                    Color boxRim = _editingNumeric
-                        ? Color.FromArgb(230, _accentColor)
-                        : (_light
-                            ? Color.FromArgb(_hoverNumBox ? 75 : 42, 0, 0, 0)
-                            : Color.FromArgb(_hoverNumBox ? 95 : 58, 255, 255, 255));
-                    using (GraphicsPath np = FenceChromeForm.CreateRoundRectPath(_numBoxFrame, Math.Max(4, (int)Math.Round(4 * _dpi))))
-                    using (Brush nb = new SolidBrush(boxBg))
-                    using (Pen nPen = new Pen(boxRim, _editingNumeric ? 1.4f : 1f))
+                        ? Color.FromArgb(_editingNumeric ? 252 : (_hoverNumBox ? 236 : 216), 255, 255, 255)
+                        : Color.FromArgb(_editingNumeric ? 235 : (_hoverNumBox ? 205 : 182), _editingNumeric ? 34 : 52, _editingNumeric ? 36 : 54, _editingNumeric ? 42 : 60);
+                    Color boxOuterRim = _light
+                        ? Color.FromArgb(_editingNumeric ? 48 : (_hoverNumBox ? 42 : 28), 0, 0, 0)
+                        : Color.FromArgb(_editingNumeric ? 58 : (_hoverNumBox ? 52 : 34), 255, 255, 255);
+                    using (GraphicsPath np = FenceChromeForm.CreateRoundRectPath(_numBoxFrame, boxRad))
                     {
-                        g.FillPath(nb, np);
-                        g.DrawPath(nPen, np);
-                    }
+                        using (Brush nb = new SolidBrush(boxBg))
+                            g.FillPath(nb, np);
+                        using (Pen nPen = new Pen(boxOuterRim, 1f))
+                            g.DrawPath(nPen, np);
 
-                    string disp = InputText;
-                    if (_editingNumeric && _selectAllNumeric && disp.Length > 0)
-                    {
-                        Rectangle selR = Rectangle.Inflate(_numBoxFrame, -(int)Math.Round(5 * _dpi), -(int)Math.Round(3 * _dpi));
-                        using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(selR, Math.Max(2, (int)Math.Round(3 * _dpi))))
-                        using (Brush sb = new SolidBrush(Color.FromArgb(205, _accentColor)))
-                            g.FillPath(sb, sp);
-                        using (Brush wb = new SolidBrush(Color.White))
-                            g.DrawString(disp, _fInput, wb, _numBoxFrame, sfC);
-                    }
-                    else
-                    {
-                        using (Brush nb = new SolidBrush(_fgColor))
-                            g.DrawString(disp, _fInput, nb, _numBoxFrame, sfC);
-                        if (_editingNumeric && _caretVisible)
+                        // Clipped bottom accent focus bar (2px when editing) or Win11 Fluent elevation hairline (1px at rest)
+                        GraphicsState bxSt = g.Save();
+                        g.SetClip(np, CombineMode.Intersect);
+                        if (_editingNumeric)
                         {
-                            SizeF txtSz = string.IsNullOrEmpty(disp) ? SizeF.Empty : g.MeasureString(disp, _fInput, 100, sfC);
-                            float cx = _numBoxFrame.X + _numBoxFrame.Width / 2f + txtSz.Width / 2f + 1f;
-                            cx = Math.Min(_numBoxFrame.Right - 4f, cx);
-                            using (Pen cp = new Pen(_fgColor, Math.Max(1.1f, 1.2f * _dpi)))
-                                g.DrawLine(cp, cx, _numBoxFrame.Top + 4f * _dpi, cx, _numBoxFrame.Bottom - 4f * _dpi);
+                            int barH = Math.Max(2, (int)Math.Round(2f * _dpi));
+                            using (Brush ab = new SolidBrush(_accentColor))
+                                g.FillRectangle(ab, _numBoxFrame.X, _numBoxFrame.Bottom - barH, _numBoxFrame.Width, barH);
                         }
+                        else
+                        {
+                            Color botStroke = _light
+                                ? Color.FromArgb(_hoverNumBox ? 115 : 88, 0, 0, 0)
+                                : Color.FromArgb(_hoverNumBox ? 140 : 110, 255, 255, 255);
+                            using (Brush bb = new SolidBrush(botStroke))
+                                g.FillRectangle(bb, _numBoxFrame.X, _numBoxFrame.Bottom - 1, _numBoxFrame.Width, 1);
+                        }
+                        g.Restore(bxSt);
                     }
 
-                    using (Brush pb = new SolidBrush(_mutedColor))
-                        g.DrawString("%", _fTitle, pb, new Rectangle(_numBoxFrame.Right + 2, _numBoxFrame.Y, (int)Math.Round(14 * _dpi), _numBoxFrame.Height), sfC);
+                    // Measure digit string + muted '%' suffix cleanly paired inside _numBoxFrame
+                    string disp = InputText;
+                    int suffixW = Math.Max(13, (int)Math.Round(13 * _dpi));
+                    int innerPadR = Math.Max(5, (int)Math.Round(6 * _dpi));
+                    int innerPadL = Math.Max(5, (int)Math.Round(6 * _dpi));
+                    Rectangle suffixR = new Rectangle(_numBoxFrame.Right - innerPadR - suffixW, _numBoxFrame.Y, suffixW, _numBoxFrame.Height);
+                    Rectangle numTextR = new Rectangle(_numBoxFrame.X + innerPadL, _numBoxFrame.Y, Math.Max(12, suffixR.Left - (_numBoxFrame.X + innerPadL) - 1), _numBoxFrame.Height);
+
+                    using (StringFormat sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces })
+                    {
+                        SizeF digitSz = string.IsNullOrEmpty(disp) ? SizeF.Empty : g.MeasureString(disp, _fInput, 100, sfR);
+                        if (_editingNumeric && _selectAllNumeric && disp.Length > 0)
+                        {
+                            float padSel = Math.Max(2f, 2.2f * _dpi);
+                            float selW = Math.Min(numTextR.Width + padSel, Math.Max(10f, digitSz.Width + padSel * 2f));
+                            float selH = Math.Min(_numBoxFrame.Height - 6f * _dpi, Math.Max(14f, digitSz.Height + 2f * _dpi));
+                            float selX = Math.Max(_numBoxFrame.X + 3f, numTextR.Right - digitSz.Width - padSel);
+                            RectangleF selR = new RectangleF(selX, _numBoxFrame.Y + (_numBoxFrame.Height - selH) * 0.5f, selW, selH);
+                            using (GraphicsPath sp = AppleCornerGeometry.CreateContinuousRoundRectPathF(selR, Math.Max(2f, 2.5f * _dpi)))
+                            using (Brush sb = new SolidBrush(Color.FromArgb(220, _accentColor)))
+                                g.FillPath(sb, sp);
+                            using (Brush wb = new SolidBrush(Color.White))
+                                g.DrawString(disp, _fInput, wb, numTextR, sfR);
+                        }
+                        else
+                        {
+                            using (Brush nb = new SolidBrush(_fgColor))
+                                g.DrawString(disp, _fInput, nb, numTextR, sfR);
+                            if (_editingNumeric && _caretVisible)
+                            {
+                                float cx = Math.Min(numTextR.Right + 1f, _numBoxFrame.Right - innerPadR - suffixW);
+                                float caretTop = _numBoxFrame.Top + 5f * _dpi;
+                                float caretBot = _numBoxFrame.Bottom - 6f * _dpi;
+                                using (Pen cp = new Pen(_fgColor, Math.Max(1.0f, 1.1f * _dpi)))
+                                    g.DrawLine(cp, cx, caretTop, cx, caretBot);
+                            }
+                        }
+
+                        using (Brush pb = new SolidBrush(_mutedColor))
+                            g.DrawString("%", _fSmall, pb, suffixR, sfC);
+                    }
 
                     // Native Win11 slim slider track
                     int trackRad = Math.Max(2, _trackRect.Height / 2);

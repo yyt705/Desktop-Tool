@@ -144,7 +144,6 @@ namespace DeskFences
         public static readonly AccentPreset[] AccentPresetList = new[]
         {
             new AccentPreset { Value = "",        Name = "跟随系统主题色（默认）", Swatch = Color.Empty },
-            new AccentPreset { Value = "#1677FF", Name = "钴蓝",                   Swatch = Color.FromArgb(22, 119, 255) },
             new AccentPreset { Value = "#0078D4", Name = "天蓝",                   Swatch = Color.FromArgb(0, 120, 212) },
             new AccentPreset { Value = "#6366F1", Name = "靛紫",                   Swatch = Color.FromArgb(99, 102, 241) },
             new AccentPreset { Value = "#10B981", Name = "翠绿",                   Swatch = Color.FromArgb(16, 185, 129) },
@@ -1115,7 +1114,7 @@ namespace DeskFences
         public int OuterCols { get; set; }
         public int OuterRows { get; set; }
         public string ThemeId { get; set; }
-        public string AccentColorHex { get; set; } // "" (default Alipay Blue #1677FF), "#RRGGBB", or "system"
+        public string AccentColorHex { get; set; } // "" (follow Windows system accent), "#RRGGBB", or legacy "system"
         public double BackdropOpacity { get; set; } // Legacy scalar (0.0..1.6); kept synced with GlassOpacityPercent
         public int? GlassOpacityPercent { get; set; } // Smooth user-facing 0..100% opacity
         public double HeaderOpacity { get; set; }
