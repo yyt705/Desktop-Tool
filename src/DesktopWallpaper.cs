@@ -2240,8 +2240,6 @@ namespace DeskFences
             double gamma;
             if (style == CardStyleKind.LiquidGlass)
                 gamma = isHeader ? 0.50 : 0.58;
-            else if (style == CardStyleKind.Frameless)
-                gamma = isHeader ? 0.85 : 1.00;
             else if (style == CardStyleKind.Skeuomorphic || style == CardStyleKind.NeoBrutalism)
                 gamma = isHeader ? 0.68 : 0.78;
             else
@@ -2436,18 +2434,15 @@ namespace DeskFences
                 return theme.TextColor;
             }
             bool isLiquid = theme.StyleKind == CardStyleKind.LiquidGlass;
-            bool isFrameless = theme.StyleKind == CardStyleKind.Frameless;
             // For non-Liquid framed styles at high solidness (>55%), native card glaze already guarantees contrast
-            if (!isLiquid && !isFrameless && opacityPct > 55)
+            if (!isLiquid && opacityPct > 55)
                 return theme.TextColor;
 
             float opFrac = Math.Max(0f, Math.Min(1f, opacityPct / 100f));
             float tintW = isLiquid
                 ? ComputeLiquidVariantTintWeight(theme, opFrac, isHeader)
-                : (isFrameless ? (isHeader ? 1.0f : 0f) : (float)Math.Pow(opFrac, 0.80));
-            float surfA = isFrameless
-                ? (ComputeFallbackSurfaceAlpha(CardStyleKind.Frameless, opacityPct, isHeader) / 255f)
-                : (ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f);
+                : (float)Math.Pow(opFrac, 0.80);
+            float surfA = ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPct, isHeader) / 255f;
             byte[] sampleLayer = (isLiquid && opFrac <= 0.68f && surface.CrystalBgr != null)
                 ? surface.CrystalBgr
                 : (theme.StyleKind == CardStyleKind.Win11Mica && surface.MicaBgr != null && surface.MicaWidth > 1
@@ -2555,8 +2550,6 @@ namespace DeskFences
                 return null;
             if (opacityPct <= 0)
                 return null;
-            if (theme.StyleKind == CardStyleKind.Frameless && !isHeaderSlice)
-                return null;
 
             int sw = sliceLocalRect.Width;
             int sh = sliceLocalRect.Height;
@@ -2615,10 +2608,6 @@ namespace DeskFences
                 tintW = isHeaderSlice
                     ? Math.Min(1f, (float)Math.Pow(opFrac, 0.65) * 1.05f)
                     : (float)Math.Pow(opFrac, 0.76);
-            }
-            else if (theme.StyleKind == CardStyleKind.Frameless)
-            {
-                tintW = (float)Math.Pow(opFrac, 0.90);
             }
             else // MinimalMatte / WarmPaper
             {

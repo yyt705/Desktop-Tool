@@ -633,11 +633,6 @@ namespace DeskFences
                     botCol = Color.FromArgb(252, 244, 236, 222);
                     rimCol = Color.FromArgb(170, 196, 182, 158);
                     break;
-                case "frameless_clean":
-                    topCol = Color.FromArgb(40, 255, 255, 255);
-                    botCol = Color.FromArgb(25, 220, 228, 240);
-                    rimCol = menuLight ? Color.FromArgb(135, 130, 140, 156) : Color.FromArgb(155, 185, 194, 210);
-                    break;
                 default: // liquid_clear
                     topCol = Color.FromArgb(235, 255, 255, 255);
                     botCol = Color.FromArgb(220, 218, 230, 246);
@@ -680,8 +675,6 @@ namespace DeskFences
                         Positions = new[] { 0.0f, 0.36f, 0.38f, 1.0f }
                     };
                 }
-                if (themeId == "frameless_clean")
-                    rp.DashStyle = DashStyle.Dash;
                 g.FillPath(lb, p);
                 g.DrawPath(rp, p);
                 if (isLiquid)
@@ -1774,7 +1767,7 @@ namespace DeskFences
                 var ensure = Handle;
             }
 
-            if (opacityPercent <= 0 || theme == null || theme.StyleKind == CardStyleKind.Frameless)
+            if (opacityPercent <= 0 || theme == null)
             {
                 HideBackdrop();
                 return;
@@ -2782,7 +2775,7 @@ namespace DeskFences
             // atomically inside ONE UpdateLayeredWindow commit at 120+ FPS!
             FenceTheme theme = FenceTheme.Resolve(Config);
             bool canUseBackdropWing = !Config.IsWidgetCard && !_isDragSurfaceActive && _desktopVisible &&
-                Config.EffectiveOpacityPercent > 0 && theme.StyleKind != CardStyleKind.Frameless &&
+                Config.EffectiveOpacityPercent > 0 &&
                 Backdrop != null && !Backdrop.IsDisposed && Backdrop.HasVisibleScreenBodyRect &&
                 target.Y == Bounds.Y && target.Height == Bounds.Height;
             if (canUseBackdropWing)
@@ -3245,7 +3238,7 @@ namespace DeskFences
             if (Backdrop == null || Backdrop.IsDisposed) return;
             int opacityPct = Config.EffectiveOpacityPercent;
             FenceTheme theme = FenceTheme.Resolve(Config);
-            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0 || theme.StyleKind == CardStyleKind.Frameless)
+            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0)
             {
                 Backdrop.HideBackdrop();
                 return;
@@ -3923,7 +3916,7 @@ namespace DeskFences
             using (GraphicsPath fullSurfPath = AppleCornerGeometry.CreateContinuousRoundRectPathF(fullSurfRectF, fullSurfCrF))
             {
             bool drewOpticalHeader = false;
-            if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+            if (opticalSurface != null && opacityPct > 0)
             {
                 int hdrDownscale = fastAnim ? 3 : 1;
                 using (Bitmap hdrBmp = LiquidGlassOpticalEngine.RenderCardSlice(
@@ -3960,40 +3953,31 @@ namespace DeskFences
                     ? 1
                     : Math.Max(4, (int)LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(theme.StyleKind, opacityPct, true));
 
-                if (theme.StyleKind == CardStyleKind.Frameless)
-                {
-                    using (GraphicsPath hdrPath = CreateRoundRectPath(new Rectangle(2, 2, Math.Max(4, faceW - 4), Math.Max(4, hh - 4)), Math.Max(6, (hh - 4) / 2)))
-                    using (Brush hb = new SolidBrush(Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B)))
-                        g.FillPath(hb, hdrPath);
-                }
-                else
-                {
-                    GraphicsState saved = g.Save();
-                    g.SetClip(fullSurfPath, CombineMode.Intersect);
-                    g.SetClip(hdrBandRect, CombineMode.Intersect);
-                    Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
-                    using (Brush hb = new SolidBrush(hdrGlaze))
-                        g.FillRectangle(hb, hdrBandRect);
+                GraphicsState saved = g.Save();
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+                Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
+                using (Brush hb = new SolidBrush(hdrGlaze))
+                    g.FillRectangle(hb, hdrBandRect);
 
-                    if (opacityPct > 0 && theme.StyleKind == CardStyleKind.LiquidGlass)
+                if (opacityPct > 0 && theme.StyleKind == CardStyleKind.LiquidGlass)
+                {
+                    int causticAlpha = Math.Max(10, (int)Math.Round(theme.TopCaustic.A * Math.Max(0.28, hdrAlpha / 255.0)));
+                    Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
+                    using (LinearGradientBrush caustic = new LinearGradientBrush(
+                        new Rectangle(0, 0, Math.Max(4, faceW), hh),
+                        topCaustic,
+                        Color.FromArgb(0, 255, 255, 255),
+                        90f))
                     {
-                        int causticAlpha = Math.Max(10, (int)Math.Round(theme.TopCaustic.A * Math.Max(0.28, hdrAlpha / 255.0)));
-                        Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
-                        using (LinearGradientBrush caustic = new LinearGradientBrush(
-                            new Rectangle(0, 0, Math.Max(4, faceW), hh),
-                            topCaustic,
-                            Color.FromArgb(0, 255, 255, 255),
-                            90f))
-                        {
-                            g.FillRectangle(caustic, hdrBandRect);
-                        }
+                        g.FillRectangle(caustic, hdrBandRect);
                     }
-                    else if (opacityPct > 0 && theme.StyleKind == CardStyleKind.Win11Acrylic)
-                    {
-                        g.FillRectangle(FrostedGlassTexture.GetBrush(), hdrBandRect);
-                    }
-                    g.Restore(saved);
                 }
+                else if (opacityPct > 0 && theme.StyleKind == CardStyleKind.Win11Acrylic)
+                {
+                    g.FillRectangle(FrostedGlassTexture.GetBrush(), hdrBandRect);
+                }
+                g.Restore(saved);
             }
 
             // 1a. Liquid Glass delicate header zone separation sheen (makes header read cleanly as title band while staying one sculpted glass slab)
@@ -4047,7 +4031,7 @@ namespace DeskFences
             }
 
             // 1c. Signature sculptural header overlays (brushed metal gradient, leather saddle stitching, Swiss top bar, cyber accent tab)
-            if (opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+            if (opacityPct > 0)
             {
                 int hdrOvA = Math.Max(8, (int)LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, opacityPct, true));
                 GraphicsState hs = g.Save();
@@ -4111,7 +4095,7 @@ namespace DeskFences
             {
                 Rectangle widgetBody = new Rectangle(hdrInset, hh, Math.Max(4, faceW - hdrInset * 2), Math.Max(4, faceH - hh - hdrInset));
                 Bitmap cachedWidgetSlice = null;
-                if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                if (opticalSurface != null && opacityPct > 0)
                 {
                     int targetDownscale = fastAnim ? 4 : 1;
                     bool wCacheValid = _widgetOpticalBmp != null &&
@@ -4186,7 +4170,7 @@ namespace DeskFences
                 // hides during drag and FenceChromeForm renders the EXACT same optical glass slice directly
                 // underneath the captured 32-bit ARGB icons (zero color jump on pickup, live refraction on drag,
                 // zero color jump on drop!).
-                if (_oldSlotMaskActive && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                if (_oldSlotMaskActive && opacityPct > 0)
                 {
                     const int inset = 1;
                     Rectangle glassRect = new Rectangle(inset, hh, Math.Max(4, faceW - inset * 2), Math.Max(4, faceH - hh - inset));
@@ -4291,7 +4275,7 @@ namespace DeskFences
                 // 2) Any overlapping OldSlotMaskForm icon rects are unioned into the same region so expanded
                 //    margins never show wallpaper cutouts, while interior pixels over FenceBackdropForm stay
                 //    strictly Alpha==0 (zero double-glass!).
-                if (opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                if (opacityPct > 0)
                 {
                     const int inset = 1;
                     Rectangle bodyLocalRect = new Rectangle(
@@ -4485,15 +4469,12 @@ namespace DeskFences
                 ? LiquidGlassOpticalEngine.IsSurfaceRegionLight(opticalSurface, divScreenStrip, theme, opacityPct, true)
                 : theme.IsLightMenu;
             int divA = (int)Math.Round(theme.DividerColor.A * (0.64 + 0.36 * Math.Pow(opFrac, 0.55)));
-            if (clearOutlineBoost > 0.0 && theme.StyleKind != CardStyleKind.Frameless)
+            if (clearOutlineBoost > 0.0)
                 divA = Math.Max(divA, (int)Math.Round(56 * clearOutlineBoost));
 
             GraphicsState divClipSt = g.Save();
-            if (theme.StyleKind != CardStyleKind.Frameless)
-            {
-                g.SetClip(fullSurfPath, CombineMode.Intersect);
-                g.SetClip(hdrBandRect, CombineMode.Intersect);
-            }
+            g.SetClip(fullSurfPath, CombineMode.Intersect);
+            g.SetClip(hdrBandRect, CombineMode.Intersect);
 
             if (theme.StyleKind == CardStyleKind.LiquidGlass)
             {
@@ -4606,13 +4587,6 @@ namespace DeskFences
                 using (Pen p2 = new Pen(Color.FromArgb(Math.Max(28, primaryA / 2), theme.DividerColor), 1f))
                     g.DrawLine(p2, 1, hh - 1, faceW - 2, hh - 1);
             }
-            else if (theme.StyleKind == CardStyleKind.Frameless)
-            {
-                // Full-width continuous accent hairline right across the Frameless header base
-                int barA = Math.Min(255, Math.Max(divA, 118));
-                using (Pen up = new Pen(Color.FromArgb(barA, theme.AccentColor), Math.Max(1.4f, 1.5f * DpiScale)))
-                    g.DrawLine(up, 2, hh - 2, Math.Max(4, faceW - 3), hh - 2);
-            }
             else // MinimalMatte
             {
                 // Full-width edge-to-edge Swiss-editorial hairline with ultra-transparent wallpaper adaptation
@@ -4627,13 +4601,12 @@ namespace DeskFences
             // 4. Signature card elevation / sculpted bevel / industrial brackets / graphic ink rim
             DrawLiquidGlassRim(g, theme, faceW, faceH, cr, rimScale, clearOutlineBoost);
 
-            // WCAG >= 4.5:1 adaptive header text/icon ink across Liquid Glass & high-transparency / Frameless styles!
+            // WCAG >= 4.5:1 adaptive header text/icon ink across Liquid Glass & high-transparency styles!
             Color hdrTextColor = theme.TextColor;
             bool hdrDarkShadow = theme.TextShadow;
             bool hdrLightHalo = false;
             if (opticalSurface != null &&
                 (theme.StyleKind == CardStyleKind.LiquidGlass ||
-                 theme.StyleKind == CardStyleKind.Frameless ||
                  opacityPct <= 55))
             {
                 Rectangle hdrScreen = new Rectangle(cardBounds.X + hdrRect.X, cardBounds.Y + hdrRect.Y, hdrRect.Width, hdrRect.Height);
@@ -4737,11 +4710,8 @@ namespace DeskFences
             float cy = menuRect.Top + menuRect.Height / 2f;
             double pillScale = isLiquidCard ? Math.Max(0.88, Math.Min(1.16, _menuPillScale)) : 1.0;
             GraphicsState menuClipSt = g.Save();
-            if (theme.StyleKind != CardStyleKind.Frameless)
-            {
-                g.SetClip(fullSurfPath, CombineMode.Intersect);
-                g.SetClip(hdrBandRect, CombineMode.Intersect);
-            }
+            g.SetClip(fullSurfPath, CombineMode.Intersect);
+            g.SetClip(hdrBandRect, CombineMode.Intersect);
             if (isLiquidCard && (_hoverMenuBtn || Math.Abs(pillScale - 1.0) > 0.008))
             {
                 float swF = Math.Max(14f, (float)(menuRect.Width * pillScale));
@@ -4828,10 +4798,6 @@ namespace DeskFences
             // crisp and unmistakable over BOTH light and dark desktop wallpapers!
             int minDarkEdgeA = (int)Math.Round(54 * clearOutlineBoost);
             int minLightRimA = (int)Math.Round(122 * clearOutlineBoost);
-
-            // Frameless style: no outer frame — just a refined glowing accent hairline beneath header
-            if (theme.StyleKind == CardStyleKind.Frameless)
-                return;
 
             // Win11 Mica & Win11 Acrylic: authentic Fluent 2 ControlElevationBorder (soft ambient shadow + directional 1px card stroke)
             if (theme.StyleKind == CardStyleKind.Win11Mica || theme.StyleKind == CardStyleKind.Win11Acrylic)

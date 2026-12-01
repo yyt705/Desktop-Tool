@@ -15,8 +15,7 @@ namespace DeskFences
         SharpIndustrial, // Crisp 2 DIP architectural sharp corners (blueprint L-brackets / Swiss Bauhaus accent bar)
         NeoBrutalism,    // Bold 6 DIP graphic pop cards (thick ink outline + crisp hard offset drop shadow)
         MinimalMatte,    // Clean calm matte card (12 DIP corners + refined hairline border)
-        WarmPaper,       // Editorial stationery index card (4 DIP corners + warm ivory paper + ruled hairline)
-        Frameless        // Ultra-minimal borderless floating title bar + subtle accent underline
+        WarmPaper        // Editorial stationery index card (4 DIP corners + warm ivory paper + ruled hairline)
     }
 
     public class FenceTheme
@@ -25,6 +24,7 @@ namespace DeskFences
         public string Name;
         public CardStyleKind StyleKind;
         public int CornerRadiusDip = 10; // Style-specific outer corner radius in DIP (2=sharp, 4=paper, 6=pop, 8=Win11, 10=Liquid Glass/walnut, 12-18=minimal/tactile)
+        public int RecommendedTransparencyPercent { get { return GetRecommendedTransparencyPercent(Id); } }
         public Color BodyGlaze;       // Base surface glaze tint on body
         public Color HeaderGlaze;     // Slightly brighter glaze on header
         public Color TopCaustic;      // Curved glass top light reflection
@@ -106,7 +106,6 @@ namespace DeskFences
             new KeyValuePair<string, string>("minimal_dark",    "极简深空"),
             new KeyValuePair<string, string>("sharp_bauhaus",   "瑞士极简（直角）"),
             new KeyValuePair<string, string>("sharp_blueprint", "建筑蓝图（直角）"),
-            new KeyValuePair<string, string>("frameless_clean", "极简无框"),
         };
 
         public static readonly KeyValuePair<string, string>[] BrutalVariants = new[]
@@ -180,7 +179,6 @@ namespace DeskFences
             new KeyValuePair<string, string>("minimal_light",    "极简浅白"),
             new KeyValuePair<string, string>("minimal_dark",     "极简深空"),
             new KeyValuePair<string, string>("paper_warm",       "暖白纸感"),
-            new KeyValuePair<string, string>("frameless_clean",  "极简无框"),
         };
 
         public static string GetShortDisplayName(string themeId)
@@ -213,8 +211,57 @@ namespace DeskFences
                 case "minimal_light":    return "极简浅白";
                 case "minimal_dark":     return "极简深空";
                 case "paper_warm":       return "暖白纸感";
-                case "frameless_clean":  return "极简无框";
                 default:                 return "清透玻璃";
+            }
+        }
+
+        /// <summary>
+        /// Returns the most visually balanced user-facing Transparency percentage (0% = solid, 100% = clear)
+        /// tailored to each style's optical shader and material grammar. Automatically synced when switching styles.
+        /// </summary>
+        public static int GetRecommendedTransparencyPercent(string themeId)
+        {
+            string norm = NormalizeThemeId(themeId);
+            switch (norm)
+            {
+                case "acrylic_auto":
+                case "acrylic_light":
+                case "acrylic_dark":
+                    return 40; // Win11 Fluent Acrylic classic translucent frost
+                case "win11_mica_auto":
+                case "win11_mica_light":
+                case "win11_mica_dark":
+                case "win11_mica_tint":
+                    return 25; // Win11 native Mica calm atmospheric tint
+                case "liquid_clear":
+                case "liquid_ice":
+                case "liquid_obsidian":
+                case "liquid_aqua":
+                case "liquid_champagne":
+                case "liquid_rose":
+                case "liquid_emerald":
+                    return 35; // Apple iOS 26 crystal-clear curved lens sweet spot
+                case "skeuo_neumorph":
+                case "skeuo_neumorph_dark":
+                    return 5;  // Soft UI ceramic/graphite sculpted light & shadow
+                case "skeuo_linen":
+                    return 8;  // Brushed aluminum & linen tactile craft
+                case "skeuo_walnut":
+                    return 5;  // Stitched walnut leather & warm parchment
+                case "paper_warm":
+                    return 10; // Editorial warm stationery paper
+                case "minimal_light":
+                case "minimal_dark":
+                    return 20; // Calm modern frosted matte minimalism
+                case "sharp_bauhaus":
+                    return 12; // Crisp Swiss modernist geometric surface
+                case "sharp_blueprint":
+                    return 15; // Deep architectural blueprint paper
+                case "brutal_cream":
+                case "brutal_dark":
+                    return 0;  // Neo-Brutalism bold opaque pop block & crisp ink border
+                default:
+                    return 35;
             }
         }
 
@@ -231,6 +278,9 @@ namespace DeskFences
         {
             if (string.IsNullOrWhiteSpace(themeId)) return "liquid_clear";
             string t = themeId.Trim();
+            // Backward-compatible migration for retired frameless preset
+            if (string.Equals(t, "frameless_clean", StringComparison.OrdinalIgnoreCase))
+                return "minimal_light";
             foreach (var kv in PresetList)
                 if (string.Equals(kv.Key, t, StringComparison.OrdinalIgnoreCase))
                     return kv.Key;
@@ -809,26 +859,6 @@ namespace DeskFences
                         RimBottomRight = Color.FromArgb(175, 210, 198, 182),
                         DividerColor = Color.FromArgb(72, 110, 92, 68),
                         TextColor = Color.FromArgb(46, 38, 30),
-                        TextShadow = false,
-                        AccentColor = accent,
-                        IsLightMenu = true
-                    };
-                case "frameless_clean":
-                    return new FenceTheme
-                    {
-                        Id = "frameless_clean",
-                        Name = "极简无框",
-                        StyleKind = CardStyleKind.Frameless,
-                        CornerRadiusDip = 14,
-                        BodyGlaze = Color.FromArgb(22, 255, 255, 255),
-                        HeaderGlaze = Color.FromArgb(128, 248, 250, 254),
-                        TopCaustic = Color.FromArgb(0, 255, 255, 255),
-                        BottomBounce = Color.FromArgb(0, 255, 255, 255),
-                        RimTopLeft = Color.FromArgb(0, 255, 255, 255),
-                        RimMid = Color.FromArgb(0, 255, 255, 255),
-                        RimBottomRight = Color.FromArgb(0, 255, 255, 255),
-                        DividerColor = Color.FromArgb(150, accent.R, accent.G, accent.B),
-                        TextColor = Color.FromArgb(24, 28, 36),
                         TextShadow = false,
                         AccentColor = accent,
                         IsLightMenu = true

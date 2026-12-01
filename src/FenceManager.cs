@@ -3242,7 +3242,7 @@ namespace DeskFences
                 return referenceCard.EffectiveOpacityPercent;
             if (Config != null && Config.Fences != null && Config.Fences.Count > 0)
                 return Config.Fences[0].EffectiveOpacityPercent;
-            return 30;
+            return 100 - FenceTheme.GetRecommendedTransparencyPercent(GetGlobalThemeId());
         }
 
         /// <summary>
@@ -3259,18 +3259,23 @@ namespace DeskFences
             if (fc == null) return;
             fc.ThemeId = GetGlobalThemeId();
             fc.AccentColorHex = GetGlobalAccentSetting();
-            if (Config != null && Config.GlobalOpacityPercent.HasValue)
-                fc.SetOpacityPercent(Config.GlobalOpacityPercent.Value);
+            fc.SetOpacityPercent(GetGlobalOpacityPercent());
         }
 
         public void ApplyThemeToAll(string themeId)
         {
             string norm = FenceTheme.NormalizeThemeId(themeId);
+            int recTransp = FenceTheme.GetRecommendedTransparencyPercent(norm);
+            int recOpacity = Math.Max(0, Math.Min(100, 100 - recTransp));
             Config.GlobalThemeId = norm;
+            Config.GlobalOpacityPercent = recOpacity;
             if (Config.Fences != null)
             {
                 foreach (var fc in Config.Fences)
+                {
                     fc.ThemeId = norm;
+                    fc.SetOpacityPercent(recOpacity);
+                }
             }
             if (!_exiting) SaveConfig();
             if (_forms != null)

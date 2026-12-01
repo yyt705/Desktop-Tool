@@ -416,16 +416,6 @@ namespace DeskFences
             if (bodyRect.Width <= 4 || bodyRect.Height <= 4) return;
             int pct = cfg.EffectiveOpacityPercent;
 
-            // Frameless style: ultra-minimal sheer clickable zone letting wallpaper breathe
-            if (theme.StyleKind == CardStyleKind.Frameless)
-            {
-                int framelessA = pct <= 0 ? 1 : Math.Max(4, Math.Min(110, (int)Math.Round(pct * 0.95)));
-                using (GraphicsPath fp = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
-                using (Brush fb = new SolidBrush(Color.FromArgb(framelessA, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
-                    g.FillPath(fb, fp);
-                return;
-            }
-
             if (pct <= 0)
             {
                 // 100% pure transparent widget: invisible Alpha=1 fill keeps clicks interactive while showing raw wallpaper!
