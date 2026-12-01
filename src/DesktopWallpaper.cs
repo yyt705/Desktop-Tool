@@ -2175,7 +2175,8 @@ namespace DeskFences
             float dpiScale,
             bool isHeaderSlice,
             bool opaqueOutput,
-            int renderDownscale = 1)
+            int renderDownscale = 1,
+            bool clipSdfAlpha = true)
         {
             if (surface == null || surface.IsLiveWallpaper || surface.BlurBgr == null ||
                 sliceLocalRect.Width <= 0 || sliceLocalRect.Height <= 0 ||
@@ -2379,16 +2380,17 @@ namespace DeskFences
                         }
 
                         float distIn = -sd;
-                        if (!opaqueOutput && distIn <= -0.5f)
+                        bool applySdfClip = !opaqueOutput && clipSdfAlpha;
+                        if (applySdfClip && distIn <= -0.5f)
                             continue;
 
-                        float edgeAlpha = opaqueOutput ? 1f : (distIn >= 0.5f ? 1f : (distIn + 0.5f));
+                        float edgeAlpha = !applySdfClip ? 1f : (distIn >= 0.5f ? 1f : (distIn + 0.5f));
                         if (edgeAlpha <= 0f) continue;
 
                         float baseSx = (offX + cx) * invScale;
                         float r, g, b;
 
-                        if (isLiquid && distIn < bevelW && distIn > -0.5f)
+                        if (isLiquid && distIn < bevelW && (!applySdfClip || distIn > -0.5f))
                         {
                             // Exact SDF unit outward normal (nx, ny)
                             float sxSign = dx >= 0f ? 1f : -1f;

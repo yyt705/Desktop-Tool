@@ -1279,6 +1279,152 @@ namespace DeskFences
                           after.Single(x => x.Identity == icons[1].Identity).GridCol(grid) == 3 &&
                           after.Single(x => x.Identity == icons[3].Identity).GridCol(grid) == 4,
                         "End-to-end ComCtl v6 bounced insertion must reflow [A,B,C,D] -> [A,C,B,D] cleanly!");
+
+                    // 4c. Full-fence last-slot right-edge insertion (move A from slot 0 -> right half of D at slot 3 -> [B,C,D,A])
+                    var fullNow = controller.GetAllIcons();
+                    Point dropRightOfLast = new Point(grid.OriginX + 4 * grid.CellWidth + (int)(grid.CellWidth * 0.78), grid.OriginY + grid.CellHeight + grid.CellHeight / 2);
+                    var endPlan = FenceManager.FindInFenceInsertionPlanForDrop(cfg.Fences, icons[0].Identity, dropRightOfLast, fullNow, grid, new Point(1, 1));
+                    Check(endPlan != null && endPlan.IsFullFence &&
+                          endPlan.InsertCell == new Point(4, 1) &&
+                          endPlan.MovedCells[icons[0].Identity] == new Point(4, 1) &&
+                          endPlan.MovedCells[icons[3].Identity] == new Point(3, 1),
+                        "Dragging first icon to right half of last slot in a 100% full fence must shift siblings left and insert at end!");
+
+                    // 4d. Full-fence Explorer bounce outside fence + premature settle guard:
+                    //     1) While unmoved (dx=0), real-Explorer minUnmovedSettleMs=90 must prevent premature firing at elapsed=10ms,
+                    //        then fire cleanly at elapsed=100ms.
+                    //     2) When Explorer bounces dropped icon OUTSIDE the full fence (col 8), TryPeekSingleInsertionDrag
+                    //        must consume it IMMEDIATELY (anchorMoved=true) and EnforceAllRules must clamp its animation
+                    //        StartPos strictly INSIDE the fence (ZERO fly-in from outside!).
+                    var gGuard = new DesktopDragGesture();
+                    var icM = fullNow.Single(x => x.Identity == icons[2].Identity); // currently at col 2
+                    Point pressM = new Point(icM.IconBounds.Left + 8, icM.IconBounds.Top + 8);
+                    Point dropAt4 = new Point(grid.OriginX + 4 * grid.CellWidth + (int)(grid.CellWidth * 0.75), grid.OriginY + grid.CellHeight + grid.CellHeight / 2);
+                    gGuard.Begin(pressM, fullNow);
+                    gGuard.Release(dropAt4, true, new Size(4, 4), 1000);
+                    string pId; Point pDrop, pOrig; bool pMoved;
+                    Check(!gGuard.TryPeekSingleInsertionDrag(fullNow, grid, 1010, out pId, out pDrop, out pOrig, out pMoved, 90),
+                        "Unmoved drop at elapsed=10ms must wait for Explorer OLE drop settle (minUnmovedSettleMs=90)!");
+                    Check(gGuard.TryPeekSingleInsertionDrag(fullNow, grid, 1100, out pId, out pDrop, out pOrig, out pMoved, 90) && !pMoved,
+                        "Unmoved bounced drop must trigger cleanly once elapsed >= minUnmovedSettleMs!");
+
+                    // Simulate Explorer bouncing icons[2] OUTSIDE the full fence to col 8 (5 cells outside!)
+                    int idxM = fullNow.Single(x => x.Identity == icons[2].Identity).Index;
+                    view.SetSnap(false);
+                    view.Items[idxM].Position = new Point(grid.OriginX + 8 * grid.CellWidth + 10, grid.OriginY + grid.CellHeight + 10);
+                    view.Items[idxM].Selected = true;
+                    view.SetSnap(true);
+                    var bouncedIcons = controller.GetAllIcons();
+                    Check(gGuard.TryPeekSingleInsertionDrag(bouncedIcons, grid, 1010, out pId, out pDrop, out pOrig, out pMoved, 90) && pMoved,
+                        "When Explorer already bounced dropped icon far outside full fence, wide-bounce peek must consume IMMEDIATELY!");
+
+                    var animTimer = new Timer { Interval = 8 };
+                    var animWatch = new System.Diagnostics.Stopwatch();
+                    typeof(FenceManager).GetField("_iconAnimTimer", Instance).SetValue(mgr, animTimer);
+                    typeof(FenceManager).GetField("_iconAnimWatch", Instance).SetValue(mgr, animWatch);
+                    typeof(FenceManager).GetField("_desktopDrag", Instance).SetValue(mgr, gGuard);
+                    known.Clear();
+                    foreach (var ic in fullNow) known[ic.Identity] = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                    typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, false);
+                    try
+                    {
+                        typeof(FenceManager).GetMethod("EnforceAllRules", Instance).Invoke(mgr, new object[] { true, true, false });
+                        var tracksObj = typeof(FenceManager).GetField("_iconAnimTracks", Instance).GetValue(mgr) as System.Collections.IEnumerable;
+                        Check(tracksObj != null, "Bounced full-fence insertion must launch smooth in-fence reflow animation.");
+                        bool checkedDraggedTrack = false;
+                        int innerMinPx = grid.OriginX + 1 * grid.CellWidth - 8;
+                        int innerMaxPx = grid.OriginX + 5 * grid.CellWidth + 8;
+                        foreach (object tr in tracksObj)
+                        {
+                            var trInfo = (DesktopIconInfo)tr.GetType().GetField("IconInfo").GetValue(tr);
+                            if (string.Equals(trInfo.Identity, icons[2].Identity, StringComparison.OrdinalIgnoreCase))
+                            {
+                                Point startPos = (Point)tr.GetType().GetField("StartPos").GetValue(tr);
+                                Check(startPos.X >= innerMinPx && startPos.X <= innerMaxPx,
+                                    string.Format("Full-fence bounced icon must clamp StartPos strictly INSIDE the fence (never fly back from col 8)! startPos={0} range=[{1},{2}]",
+                                        startPos, innerMinPx, innerMaxPx));
+                                checkedDraggedTrack = true;
+                            }
+                        }
+                        Check(checkedDraggedTrack, "Expected animation track for full-fence dragged icon.");
+                        typeof(FenceManager).GetMethod("FinishIconAnimationImmediately", Instance).Invoke(mgr, new object[] { true });
+                    }
+                    finally
+                    {
+                        animTimer.Stop();
+                        animTimer.Dispose();
+                        typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+                        string cfgFile = AppConfig.GetConfigPath();
+                        if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (File.Exists(cfgFile)) File.Delete(cfgFile);
+                            string bakFile = AppConfig.GetBackupPath(cfgFile);
+                            if (File.Exists(bakFile)) File.Delete(bakFile);
+                        }
+                    }
+
+                    // 4e. Order-preserving Compact Arrange (FenceSortMode.CompactOrder):
+                    //     Scatter 3 icons in non-alphabetical order with empty gaps:
+                    //     icons[3] ("Delta") at (3,1), icons[0] ("Alpha") at (1,2), icons[2] ("Gamma") at (4,2) in a 4x2 fence
+                    //     -> CompactOrder MUST preserve exact [Delta, Alpha, Gamma] reading order and pack into (1,1), (2,1), (3,1)!
+                    var compactFence = new FenceConfig
+                    {
+                        Title = "紧凑测试",
+                        OuterCol = 0, OuterRow = 0, OuterCols = 6, OuterRows = 4, // inner 4x2: cols 1..4, rows 1..2
+                        MemberIconIds = new List<string> { icons[3].Identity, icons[0].Identity, icons[2].Identity }
+                    };
+                    view.SetSnap(false);
+                    view.Items[icons[3].Index].Position = new Point(grid.OriginX + 3 * grid.CellWidth + 8, grid.OriginY + 1 * grid.CellHeight + 8);
+                    view.Items[icons[0].Index].Position = new Point(grid.OriginX + 1 * grid.CellWidth + 8, grid.OriginY + 2 * grid.CellHeight + 8);
+                    view.Items[icons[2].Index].Position = new Point(grid.OriginX + 4 * grid.CellWidth + 8, grid.OriginY + 2 * grid.CellHeight + 8);
+                    view.SetSnap(true);
+                    var scatteredAll = controller.GetAllIcons();
+                    var scatteredMembers = scatteredAll.Where(x => compactFence.MemberIconIds.Contains(x.Identity)).ToList();
+                    var compactOrdered = FenceManager.ComputeSortedMemberOrder(scatteredMembers, grid, FenceSortMode.CompactOrder);
+                    Check(compactOrdered.Count == 3 &&
+                          compactOrdered[0].Identity == icons[3].Identity &&
+                          compactOrdered[1].Identity == icons[0].Identity &&
+                          compactOrdered[2].Identity == icons[2].Identity,
+                        "CompactOrder MUST preserve exact visual reading order (row-major) without re-sorting alphabetically!");
+                    var nameOrdered = FenceManager.ComputeSortedMemberOrder(scatteredMembers, grid, FenceSortMode.Name);
+                    Check(nameOrdered[0].Identity == icons[0].Identity,
+                        "Name sort must still sort alphabetically (Alpha first), distinct from CompactOrder.");
+
+                    // 4f. Win11 Fluent 2 insertion bar visual alignment (must align to icon artwork + first label line, NOT sag low!)
+                    var sampleIcons = new List<DesktopIconInfo>
+                    {
+                        new DesktopIconInfo
+                        {
+                            Identity = "left",
+                            ClientPosition = new Point(100, 100),
+                            ScreenBounds = new Rectangle(100, 100, 96, 96),
+                            IconBounds = new Rectangle(124, 104, 48, 48),
+                            LabelBounds = new Rectangle(108, 156, 80, 18)
+                        },
+                        new DesktopIconInfo
+                        {
+                            Identity = "right",
+                            ClientPosition = new Point(196, 100),
+                            ScreenBounds = new Rectangle(196, 100, 96, 96),
+                            IconBounds = new Rectangle(220, 104, 48, 48),
+                            LabelBounds = new Rectangle(204, 156, 80, 18)
+                        }
+                    };
+                    var alignMetrics = new DesktopGridMetrics { OriginX = 4, OriginY = 4, CellWidth = 96, CellHeight = 96 };
+                    var alignFence = new FenceConfig { OuterCol = 0, OuterRow = 0, OuterCols = 5, OuterRows = 3 };
+                    var alignPlan = new FenceManager.InFenceInsertionPlan { TargetFence = alignFence, DraggedId = "other", VisualSeamCol = 2, VisualSeamRow = 1 };
+                    Rectangle formB = new Rectangle(80, 50, 320, 220);
+                    Rectangle alignedBar = FenceManager.ComputeInsertionBarRect(alignFence, formB, 42, 8, 1.0f, alignPlan, sampleIcons, alignMetrics);
+                    int barCenterScreenX = formB.Left + alignedBar.Left + alignedBar.Width / 2;
+                    int barCenterScreenY = formB.Top + alignedBar.Top + alignedBar.Height / 2;
+                    int expectedGapCenterX = (124 + 48 + 220) / 2; // midpoint between left IconBounds.Right (172) and right IconBounds.Left (220) = 196
+                    int iconVisualCenterY = 104 + 48 / 2 + 8; // icon center (128) + slight bias toward first text line (~136)
+                    Check(alignedBar.Width == 3 &&
+                          Math.Abs(barCenterScreenX - expectedGapCenterX) <= 1 &&
+                          Math.Abs(barCenterScreenY - iconVisualCenterY) <= 8 &&
+                          (formB.Top + alignedBar.Top) <= 108,
+                        string.Format("Win11 insertion bar must be 3px wide, horizontally centered in icon gap ({0}), and vertically aligned to icon+label (~{1}), NOT sagging low! Got rect={2} center=({3},{4})",
+                            expectedGapCenterX, iconVisualCenterY, alignedBar, barCenterScreenX, barCenterScreenY));
                 }
             });
         }
@@ -1384,11 +1530,11 @@ namespace DeskFences
                                 restHdr, dragHdr, hdrDiff));
 
                         // Dragged body MUST match FenceBackdropForm's exact RenderCardSlice (zero chalky white flash!)
-                        Rectangle bodyLocal = new Rectangle(2, hh, restBounds.Width - 4, restBounds.Height - hh - 2);
+                        Rectangle bodyLocal = new Rectangle(1, hh, restBounds.Width - 2, restBounds.Height - hh - 1);
                         using (var expectedBody = LiquidGlassOpticalEngine.RenderCardSlice(
-                            surf, restBounds, bodyLocal, clearTheme.GetCornerRadius(1.0f), clearTheme, 60, 1.0f, false, false, 1))
+                            surf, restBounds, bodyLocal, clearTheme.GetCornerRadius(1.0f), clearTheme, 60, 1.0f, false, false, 1, false))
                         {
-                            Color expPx = expectedBody.GetPixel(108, 40);
+                            Color expPx = expectedBody.GetPixel(109, 40);
                             Color dragBodyPx = dragSamePosBmp.GetPixel(110, hh + 40);
                             int bodyDiff = Math.Abs(expPx.A - dragBodyPx.A) + Math.Abs(expPx.R - dragBodyPx.R) + Math.Abs(expPx.G - dragBodyPx.G) + Math.Abs(expPx.B - dragBodyPx.B);
                             Check(bodyDiff <= 6,
@@ -1700,6 +1846,90 @@ namespace DeskFences
                 Color frameless35Dark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
                     darkSurf, new Rectangle(10, 10, 220, 34), FenceTheme.Resolve("frameless_clean"), 65, true, out ds, out lh);
                 Check(frameless35Dark.R < 60, "35% transparent frameless_clean has a bright header pill and must keep crisp dark ink! Got " + frameless35Dark);
+            }
+
+            // 8. Top-corner single-contour continuity + ZERO '...' hover bleed outside card + Win11 Fluent insertion bar paint (v1.15.0)
+            foreach (float testDpi in new[] { 1.0f, 1.25f })
+            {
+                var cornerCfg = new FenceConfig { Id = "t_corner_" + testDpi, Title = "网络", CardKind = CardKinds.Icons, ThemeId = "liquid_clear" };
+                cornerCfg.SetTransparencyPercent(40);
+                using (var cf = new FenceChromeForm(null, cornerCfg))
+                using (var wp = new Bitmap(360, 240, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(wp)) g.Clear(Color.FromArgb(148, 178, 198));
+                    cf.TestOpticalSurfaceOverride = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wp, new Rectangle(0, 0, 360, 240));
+                    typeof(FenceChromeForm).GetProperty("DpiScale").SetValue(cf, testDpi);
+                    int hh = (int)Math.Round(42 * testDpi);
+                    typeof(FenceChromeForm).GetField("_headerHeight", Instance).SetValue(cf, hh);
+                    Rectangle cardR = new Rectangle(0, 0, 360, 240);
+                    int cr = FenceTheme.Resolve("liquid_clear").GetCornerRadius(testDpi);
+                    var mGetMenuRect = typeof(FenceChromeForm).GetMethod("GetMenuButtonRect", Instance, null, new[] { typeof(int) }, null);
+                    Rectangle menuR = (Rectangle)mGetMenuRect.Invoke(cf, new object[] { cardR.Width });
+
+                    // Render resting baseline FIRST (no hover), then render full hover directly on '...' menu button!
+                    using (var bRest = new Bitmap(cardR.Width, cardR.Height, PixelFormat.Format32bppPArgb))
+                    using (var b = new Bitmap(cardR.Width, cardR.Height, PixelFormat.Format32bppPArgb))
+                    {
+                        using (var gRest = Graphics.FromImage(bRest))
+                            cf.DrawLayeredSurface(gRest, cardR, false);
+
+                        // Simulate full hover directly on '...' menu button (blooming pill + bright pointer sheen at right edge!)
+                        typeof(FenceChromeForm).GetField("_hoverMenuBtn", Instance).SetValue(cf, true);
+                        typeof(FenceChromeForm).GetField("_menuPillScale", Instance).SetValue(cf, 1.08);
+                        typeof(FenceChromeForm).GetField("_hoverHeaderActive", Instance).SetValue(cf, true);
+                        typeof(FenceChromeForm).GetField("_hoverSheenAlpha", Instance).SetValue(cf, 1.0);
+                        typeof(FenceChromeForm).GetField("_hoverSheenX", Instance).SetValue(cf, (double)menuR.Right);
+                        // Also enable Win11 Fluent insertion bar inside body to smoke-test its clean capsule rendering!
+                        typeof(FenceChromeForm).GetField("_insertionBarRect", Instance).SetValue(cf, new Rectangle(120, hh + 12, Math.Max(3, (int)Math.Round(3 * testDpi)), 56));
+
+                        using (var g = Graphics.FromImage(b))
+                            cf.DrawLayeredSurface(g, cardR, false);
+
+                        // a) ZERO 2px transparent moat between outer hairline (row 0 / col 0) and header fill (row 1 / col 1 / col w-2)
+                        Check(b.GetPixel(cardR.Width / 2, 1).A >= 245 &&
+                              b.GetPixel(1, hh - 4).A >= 245 &&
+                              b.GetPixel(cardR.Width - 2, hh - 4).A >= 245,
+                            string.Format("Header fill must sit flush at 1px inset (ZERO 2px gap moat!) at DPI={0}. Got topA={1} leftA={2} rightA={3}",
+                                testDpi, b.GetPixel(cardR.Width / 2, 1).A, b.GetPixel(1, hh - 4).A, b.GetPixel(cardR.Width - 2, hh - 4).A));
+
+                        // b) ZERO hover highlight or rim bleed strictly outside the Apple G^2 continuous top-left/top-right corners!
+                        //    Check BOTH absolute transparency outside the 0.6px AA-padded outer contour AND exact zero delta
+                        //    vs resting silhouette on every exterior pixel!
+                        float rEff, sEff, pEff;
+                        AppleCornerGeometry.ComputeCornerMetrics((cardR.Width - 1) * 0.5f, (cardR.Height - 1) * 0.5f, cr, out rEff, out sEff, out pEff);
+                        int bleedPixels = 0;
+                        int hoverExteriorDelta = 0;
+                        int scanYMax = Math.Min(hh, (int)Math.Ceiling(pEff) + 2);
+                        for (int y = 0; y < scanYMax; y++)
+                        {
+                            float insetOuter = AppleCornerGeometry.ComputeCornerEdgeInset(y + 0.65f, rEff, sEff);
+                            int outLimit = (int)Math.Floor(insetOuter - 1.5f);
+                            for (int x = 0; x < outLimit; x++)
+                            {
+                                if (b.GetPixel(x, y).A > 0) bleedPixels++;
+                                if (b.GetPixel(cardR.Width - 1 - x, y).A > 0) bleedPixels++;
+                            }
+                            // Also verify hovering '...' NEVER brightens or increases alpha on ANY exterior/row-0 contact pixel!
+                            for (int x = 0; x < cardR.Width; x++)
+                            {
+                                if (y == 0 || x == 0 || x == cardR.Width - 1)
+                                {
+                                    Color p0 = bRest.GetPixel(x, y);
+                                    Color p1 = b.GetPixel(x, y);
+                                    if (p1.A > p0.A + 2 || p1.R > p0.R + 4 || p1.G > p0.G + 4 || p1.B > p0.B + 4)
+                                        hoverExteriorDelta++;
+                                }
+                            }
+                        }
+                        Check(bleedPixels == 0 && hoverExteriorDelta == 0,
+                            string.Format("Hovering '...' menu button must produce ZERO overflow pixels outside the top rounded corners at DPI={0}! bleed={1} extDelta={2}",
+                                testDpi, bleedPixels, hoverExteriorDelta));
+
+                        // c) Win11 Fluent 2 insertion bar renders crisp accent core with ZERO chunky dumbbell blobs
+                        Color barCore = b.GetPixel(121, hh + 38);
+                        Check(barCore.A >= 240, "Win11 Fluent insertion bar core must render crisply.");
+                    }
+                }
             }
         }
 

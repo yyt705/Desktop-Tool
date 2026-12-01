@@ -1737,7 +1737,7 @@ namespace DeskFences
                         bodyScreenRect.Y - cardScreenRect.Y,
                         w, h);
                     Bitmap nextBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                        opticalSurface, cardScreenRect, localSlice, cr + 2, theme, opacityPercent, dpiScale, false, true, targetDownscale);
+                        opticalSurface, cardScreenRect, localSlice, cr + 1, theme, opacityPercent, dpiScale, false, true, targetDownscale);
                     if (nextBmp != null)
                     {
                         if (_opticalBmp != null) _opticalBmp.Dispose();
@@ -2650,7 +2650,7 @@ namespace DeskFences
 
         private Rectangle ComputeBodyScreenRect(Rectangle cardBounds, out int bodyCr)
         {
-            const int inset = 2;
+            const int inset = 1;
             FenceTheme theme = FenceTheme.Resolve(Config);
             int shadowExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
             int hh = HeaderHeight;
@@ -3164,7 +3164,7 @@ namespace DeskFences
                 Backdrop.HideBackdrop();
                 return;
             }
-            int inset = 2;
+            int inset = 1;
             int shadowExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
             int hh = HeaderHeight;
             int cr = theme.GetCornerRadius(DpiScale);
@@ -3824,40 +3824,45 @@ namespace DeskFences
                 }
             }
 
-            // 1. Header bar: uses style-appropriate geometry & surface craft (optical glass / brushed metal / walnut leather / Swiss bar / pop band)
-            //    For LiquidGlass, match body's exact 2px side inset so the curved translucent lens wall has zero 1px step at y == hh!
-            int hdrInset = theme.StyleKind == CardStyleKind.LiquidGlass ? 2 : 1;
+            // 1. Header bar: unified 1px-inset concentric surface geometry matching outerR (0..faceW-1) and rimR (1..faceW-2)
+            //    to 0.00px sub-pixel precision, clipped by the FULL-CARD Apple G^2 continuous path so top corners NEVER
+            //    form double-layered or mismatched arcs at any DPI (even when corner lead-in p > hh)!
+            const int hdrInset = 1;
             Rectangle hdrRect = new Rectangle(hdrInset, hdrInset, Math.Max(4, faceW - hdrInset * 2), Math.Max(4, hh - hdrInset));
+            Rectangle hdrOpticalRect = new Rectangle(0, 0, Math.Max(4, faceW), Math.Max(4, hh));
+            Rectangle hdrBandRect = new Rectangle(0, 0, faceW, hh);
             int innerCr = Math.Max(1, cr - hdrInset);
+            RectangleF fullSurfRectF = new RectangleF(0.5f, 0.5f, Math.Max(4f, faceW - 2f), Math.Max(4f, faceH - 2f));
+            float fullSurfCrF = Math.Max(1f, cr - 0.5f);
+            using (GraphicsPath fullSurfPath = AppleCornerGeometry.CreateContinuousRoundRectPathF(fullSurfRectF, fullSurfCrF))
+            {
             bool drewOpticalHeader = false;
             if (opticalSurface != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
             {
                 int hdrDownscale = fastAnim ? 3 : 1;
                 using (Bitmap hdrBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                    opticalSurface, cardBounds, hdrRect, cr, theme, opacityPct, DpiScale, true, false, hdrDownscale))
+                    opticalSurface, cardBounds, hdrOpticalRect, cr, theme, opacityPct, DpiScale, true, false, hdrDownscale, false))
                 {
                     if (hdrBmp != null)
                     {
-                        using (GraphicsPath hdrPath = CreateTopRoundedPath(hdrRect, innerCr))
+                        GraphicsState saved = g.Save();
+                        g.SetClip(fullSurfPath, CombineMode.Intersect);
+                        g.SetClip(hdrBandRect, CombineMode.Intersect);
+                        if (hdrBmp.Width == hdrOpticalRect.Width && hdrBmp.Height == hdrOpticalRect.Height)
                         {
-                            GraphicsState saved = g.Save();
-                            g.SetClip(hdrPath, CombineMode.Intersect);
-                            if (hdrBmp.Width == hdrRect.Width && hdrBmp.Height == hdrRect.Height)
-                            {
-                                g.DrawImageUnscaled(hdrBmp, hdrRect.X, hdrRect.Y);
-                            }
-                            else
-                            {
-                                g.InterpolationMode = InterpolationMode.Bilinear;
-                                g.PixelOffsetMode = PixelOffsetMode.Half;
-                                using (var ia = new ImageAttributes())
-                                {
-                                    ia.SetWrapMode(WrapMode.TileFlipXY);
-                                    g.DrawImage(hdrBmp, hdrRect, 0, 0, hdrBmp.Width, hdrBmp.Height, GraphicsUnit.Pixel, ia);
-                                }
-                            }
-                            g.Restore(saved);
+                            g.DrawImageUnscaled(hdrBmp, 0, 0);
                         }
+                        else
+                        {
+                            g.InterpolationMode = InterpolationMode.Bilinear;
+                            g.PixelOffsetMode = PixelOffsetMode.Half;
+                            using (var ia = new ImageAttributes())
+                            {
+                                ia.SetWrapMode(WrapMode.TileFlipXY);
+                                g.DrawImage(hdrBmp, hdrOpticalRect, 0, 0, hdrBmp.Width, hdrBmp.Height, GraphicsUnit.Pixel, ia);
+                            }
+                        }
+                        g.Restore(saved);
                         drewOpticalHeader = true;
                     }
                 }
@@ -3869,31 +3874,39 @@ namespace DeskFences
                     ? 1
                     : Math.Max(4, (int)LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(theme.StyleKind, opacityPct, true));
 
-                using (GraphicsPath hdrPath = theme.StyleKind == CardStyleKind.Frameless
-                    ? CreateRoundRectPath(new Rectangle(2, 2, Math.Max(4, faceW - 4), Math.Max(4, hh - 4)), Math.Max(6, (hh - 4) / 2))
-                    : CreateTopRoundedPath(hdrRect, innerCr))
+                if (theme.StyleKind == CardStyleKind.Frameless)
                 {
+                    using (GraphicsPath hdrPath = CreateRoundRectPath(new Rectangle(2, 2, Math.Max(4, faceW - 4), Math.Max(4, hh - 4)), Math.Max(6, (hh - 4) / 2)))
+                    using (Brush hb = new SolidBrush(Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B)))
+                        g.FillPath(hb, hdrPath);
+                }
+                else
+                {
+                    GraphicsState saved = g.Save();
+                    g.SetClip(fullSurfPath, CombineMode.Intersect);
+                    g.SetClip(hdrBandRect, CombineMode.Intersect);
                     Color hdrGlaze = Color.FromArgb(hdrAlpha, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B);
                     using (Brush hb = new SolidBrush(hdrGlaze))
-                        g.FillPath(hb, hdrPath);
+                        g.FillRectangle(hb, hdrBandRect);
 
                     if (opacityPct > 0 && theme.StyleKind == CardStyleKind.LiquidGlass)
                     {
                         int causticAlpha = Math.Max(10, (int)Math.Round(theme.TopCaustic.A * Math.Max(0.28, hdrAlpha / 255.0)));
                         Color topCaustic = Color.FromArgb(causticAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
                         using (LinearGradientBrush caustic = new LinearGradientBrush(
-                            new Rectangle(1, 1, Math.Max(4, faceW - 2), hh),
+                            new Rectangle(0, 0, Math.Max(4, faceW), hh),
                             topCaustic,
                             Color.FromArgb(0, 255, 255, 255),
                             90f))
                         {
-                            g.FillPath(caustic, hdrPath);
+                            g.FillRectangle(caustic, hdrBandRect);
                         }
                     }
                     else if (opacityPct > 0 && theme.StyleKind == CardStyleKind.Win11Acrylic)
                     {
-                        g.FillPath(FrostedGlassTexture.GetBrush(), hdrPath);
+                        g.FillRectangle(FrostedGlassTexture.GetBrush(), hdrBandRect);
                     }
+                    g.Restore(saved);
                 }
             }
 
@@ -3907,105 +3920,104 @@ namespace DeskFences
                 int botA = (int)Math.Round((hdrIsLight ? 16 : 8) * sheenScale);
                 if (topA > 2)
                 {
-                    using (GraphicsPath hdrClip = CreateTopRoundedPath(hdrRect, innerCr))
+                    GraphicsState saved = g.Save();
+                    g.SetClip(fullSurfPath, CombineMode.Intersect);
+                    g.SetClip(hdrBandRect, CombineMode.Intersect);
                     using (LinearGradientBrush hSheen = new LinearGradientBrush(
-                        hdrRect,
+                        hdrBandRect,
                         Color.FromArgb(topA, 255, 255, 255),
                         Color.FromArgb(botA, 255, 255, 255),
                         90f))
                     {
-                        g.FillPath(hSheen, hdrClip);
+                        g.FillRectangle(hSheen, hdrBandRect);
                     }
+                    g.Restore(saved);
                 }
             }
 
-            // 1b. Apple iOS 26 Liquid Glass flowing pointer specular sheen on hover (0% CPU when idle!)
+            // 1b. Apple iOS 26 Liquid Glass flowing pointer specular sheen on hover (strictly clipped to fullSurfPath!)
             if (theme.StyleKind == CardStyleKind.LiquidGlass && !_isDragSurfaceActive && _hoverSheenAlpha > 0.02 && faceW > 24)
             {
-                using (GraphicsPath hdrClip = CreateTopRoundedPath(hdrRect, innerCr))
+                GraphicsState ss = g.Save();
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+                float orbW = Math.Max(84f * DpiScale, Math.Min(170f * DpiScale, faceW * 0.52f));
+                float orbH = Math.Max(hh * 2.0f, 52f * DpiScale);
+                float ox = (float)_hoverSheenX - orbW * 0.5f;
+                float oy = -orbH * 0.28f;
+                using (GraphicsPath orbP = new GraphicsPath())
                 {
-                    GraphicsState ss = g.Save();
-                    g.SetClip(hdrClip, CombineMode.Intersect);
-                    float orbW = Math.Max(84f * DpiScale, Math.Min(170f * DpiScale, faceW * 0.52f));
-                    float orbH = Math.Max(hh * 2.0f, 52f * DpiScale);
-                    float ox = (float)_hoverSheenX - orbW * 0.5f;
-                    float oy = -orbH * 0.28f;
-                    using (GraphicsPath orbP = new GraphicsPath())
+                    orbP.AddEllipse(ox, oy, orbW, orbH);
+                    using (PathGradientBrush pgb = new PathGradientBrush(orbP))
                     {
-                        orbP.AddEllipse(ox, oy, orbW, orbH);
-                        using (PathGradientBrush pgb = new PathGradientBrush(orbP))
-                        {
-                            int peakA = Math.Min(255, (int)Math.Round((theme.IsLightMenu ? 88 : 66) * _hoverSheenAlpha));
-                            pgb.CenterColor = Color.FromArgb(peakA, 255, 255, 255);
-                            pgb.SurroundColors = new[] { Color.FromArgb(0, 224, 240, 255) };
-                            pgb.FocusScales = new PointF(0.28f, 0.25f);
-                            g.FillPath(pgb, orbP);
-                        }
+                        int peakA = Math.Min(255, (int)Math.Round((theme.IsLightMenu ? 88 : 66) * _hoverSheenAlpha));
+                        pgb.CenterColor = Color.FromArgb(peakA, 255, 255, 255);
+                        pgb.SurroundColors = new[] { Color.FromArgb(0, 224, 240, 255) };
+                        pgb.FocusScales = new PointF(0.28f, 0.25f);
+                        g.FillPath(pgb, orbP);
                     }
-                    g.Restore(ss);
                 }
+                g.Restore(ss);
             }
 
-            // 1b. Signature sculptural header overlays (brushed metal gradient, leather saddle stitching, Swiss top bar, cyber accent tab)
-            if (opacityPct > 0)
+            // 1c. Signature sculptural header overlays (brushed metal gradient, leather saddle stitching, Swiss top bar, cyber accent tab)
+            if (opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
             {
                 int hdrOvA = Math.Max(8, (int)LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, opacityPct, true));
-                using (GraphicsPath hdrClip = CreateTopRoundedPath(hdrRect, innerCr))
+                GraphicsState hs = g.Save();
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+                if (theme.StyleKind == CardStyleKind.Skeuomorphic)
                 {
-                    GraphicsState hs = g.Save();
-                    g.SetClip(hdrClip, CombineMode.Intersect);
-                    if (theme.StyleKind == CardStyleKind.Skeuomorphic)
+                    if (theme.Id == "skeuo_linen")
                     {
-                        if (theme.Id == "skeuo_linen")
+                        // Classic brushed anodized aluminum 3-stop header bevel + crisp top highlight lip
+                        Color mTop = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.62)), 255, 255, 255);
+                        Color mMid = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.16)), 230, 234, 240);
+                        Color mBot = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.32)), 142, 148, 160);
+                        using (LinearGradientBrush mg = new LinearGradientBrush(hdrRect, mTop, mBot, 90f))
                         {
-                            // Classic brushed anodized aluminum 3-stop header bevel + crisp top highlight lip
-                            Color mTop = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.62)), 255, 255, 255);
-                            Color mMid = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.16)), 230, 234, 240);
-                            Color mBot = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.32)), 142, 148, 160);
-                            using (LinearGradientBrush mg = new LinearGradientBrush(hdrRect, mTop, mBot, 90f))
+                            mg.InterpolationColors = new ColorBlend(3)
                             {
-                                mg.InterpolationColors = new ColorBlend(3)
-                                {
-                                    Colors = new[] { mTop, mMid, mBot },
-                                    Positions = new[] { 0.0f, 0.48f, 1.0f }
-                                };
-                                g.FillRectangle(mg, hdrRect);
-                            }
-                            using (Pen lip = new Pen(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.85)), 255, 255, 255), 1f))
-                                g.DrawLine(lip, hdrRect.Left + innerCr / 2, hdrRect.Top + 1, hdrRect.Right - innerCr / 2, hdrRect.Top + 1);
+                                Colors = new[] { mTop, mMid, mBot },
+                                Positions = new[] { 0.0f, 0.48f, 1.0f }
+                            };
+                            g.FillRectangle(mg, hdrRect);
                         }
-                        else if (theme.Id == "skeuo_walnut")
+                        using (Pen lip = new Pen(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.85)), 255, 255, 255), 1f))
+                            g.DrawLine(lip, hdrRect.Left + innerCr / 2, hdrRect.Top + 1, hdrRect.Right - innerCr / 2, hdrRect.Top + 1);
+                    }
+                    else if (theme.Id == "skeuo_walnut")
+                    {
+                        // Sculpted warm saddle-leather vertical highlight + delicate antique-brass stitch inlay
+                        Color lTop = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.28)), 232, 186, 134);
+                        Color lBot = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.34)), 24, 14, 8);
+                        using (LinearGradientBrush lg = new LinearGradientBrush(hdrRect, lTop, lBot, 90f))
+                            g.FillRectangle(lg, hdrRect);
+                        Rectangle stitchR = new Rectangle(hdrRect.X + 4, hdrRect.Y + 4, Math.Max(4, hdrRect.Width - 8), Math.Max(4, hdrRect.Height - 4));
+                        using (Pen stitchP = new Pen(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.48)), 228, 192, 136), 1f))
                         {
-                            // Sculpted warm saddle-leather vertical highlight + delicate antique-brass stitch inlay
-                            Color lTop = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.28)), 232, 186, 134);
-                            Color lBot = Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.34)), 24, 14, 8);
-                            using (LinearGradientBrush lg = new LinearGradientBrush(hdrRect, lTop, lBot, 90f))
-                                g.FillRectangle(lg, hdrRect);
-                            Rectangle stitchR = new Rectangle(hdrRect.X + 4, hdrRect.Y + 4, Math.Max(4, hdrRect.Width - 8), Math.Max(4, hdrRect.Height - 4));
-                            using (Pen stitchP = new Pen(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.48)), 228, 192, 136), 1f))
-                            {
-                                stitchP.DashStyle = DashStyle.Custom;
-                                stitchP.DashPattern = new[] { 3.5f, 2.5f };
-                                g.DrawLine(stitchP, stitchR.Left + 4, stitchR.Top, stitchR.Right - 4, stitchR.Top);
-                            }
+                            stitchP.DashStyle = DashStyle.Custom;
+                            stitchP.DashPattern = new[] { 3.5f, 2.5f };
+                            g.DrawLine(stitchP, stitchR.Left + 4, stitchR.Top, stitchR.Right - 4, stitchR.Top);
                         }
                     }
-                    else if (theme.StyleKind == CardStyleKind.SharpIndustrial && theme.Id == "sharp_bauhaus")
-                    {
-                        // Signature Dieter Rams / Swiss modernist 3px solid accent top bar
-                        int barH = Math.Max(3, (int)Math.Round(3 * DpiScale));
-                        using (Brush barB = new SolidBrush(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.96)), theme.AccentColor)))
-                            g.FillRectangle(barB, hdrRect.Left, hdrRect.Top, hdrRect.Width, barH);
-                    }
-                    else if (theme.StyleKind == CardStyleKind.NeoBrutalism && theme.Id == "brutal_dark")
-                    {
-                        // Cyber-pop crisp left accent indicator stripe in header
-                        int stripeW = Math.Max(4, (int)Math.Round(4 * DpiScale));
-                        using (Brush sb = new SolidBrush(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.96)), theme.AccentColor)))
-                            g.FillRectangle(sb, hdrRect.Left, hdrRect.Top, stripeW, hdrRect.Height);
-                    }
-                    g.Restore(hs);
                 }
+                else if (theme.StyleKind == CardStyleKind.SharpIndustrial && theme.Id == "sharp_bauhaus")
+                {
+                    // Signature Dieter Rams / Swiss modernist 3px solid accent top bar
+                    int barH = Math.Max(3, (int)Math.Round(3 * DpiScale));
+                    using (Brush barB = new SolidBrush(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.96)), theme.AccentColor)))
+                        g.FillRectangle(barB, hdrRect.Left, hdrRect.Top, hdrRect.Width, barH);
+                }
+                else if (theme.StyleKind == CardStyleKind.NeoBrutalism && theme.Id == "brutal_dark")
+                {
+                    // Cyber-pop crisp left accent indicator stripe in header
+                    int stripeW = Math.Max(4, (int)Math.Round(4 * DpiScale));
+                    using (Brush sb = new SolidBrush(Color.FromArgb(Math.Min(255, (int)(hdrOvA * 0.96)), theme.AccentColor)))
+                        g.FillRectangle(sb, hdrRect.Left, hdrRect.Top, stripeW, hdrRect.Height);
+                }
+                g.Restore(hs);
             }
 
             _hasOldSlotGlassBridge = false;
@@ -4026,7 +4038,7 @@ namespace DeskFences
                     if (!wCacheValid)
                     {
                         Bitmap nextWidgetOpt = LiquidGlassOpticalEngine.RenderCardSlice(
-                            opticalSurface, cardBounds, widgetBody, Math.Max(1, innerCr) + hdrInset, theme, opacityPct, DpiScale, false, false, targetDownscale);
+                            opticalSurface, cardBounds, widgetBody, cr, theme, opacityPct, DpiScale, false, false, targetDownscale, false);
                         if (nextWidgetOpt != null)
                         {
                             if (_widgetOpticalBmp != null) _widgetOpticalBmp.Dispose();
@@ -4090,38 +4102,37 @@ namespace DeskFences
                 // zero color jump on drop!).
                 if (_oldSlotMaskActive && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
                 {
-                    int inset = 2;
+                    const int inset = 1;
                     Rectangle glassRect = new Rectangle(inset, hh, Math.Max(4, faceW - inset * 2), Math.Max(4, faceH - hh - inset));
+                    Rectangle bodyBandRect = new Rectangle(0, hh, faceW, Math.Max(4, faceH - hh));
                     int bodyCr = Math.Max(1, cr - inset);
                     bool drewOpticalDragBody = false;
                     if (opticalSurface != null)
                     {
                         int dragDownscale = fastAnim ? 4 : ((glassRect.Width * glassRect.Height > 320000) ? 2 : 1);
                         using (Bitmap dragOptBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                            opticalSurface, cardBounds, glassRect, bodyCr + 2, theme, opacityPct, DpiScale, false, false, dragDownscale))
+                            opticalSurface, cardBounds, glassRect, cr, theme, opacityPct, DpiScale, false, false, dragDownscale, false))
                         {
                             if (dragOptBmp != null)
                             {
-                                using (GraphicsPath glassPath = CreateBottomRoundedPath(glassRect, bodyCr))
+                                GraphicsState saved = g.Save();
+                                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                                g.SetClip(bodyBandRect, CombineMode.Intersect);
+                                if (dragOptBmp.Width == glassRect.Width && dragOptBmp.Height == glassRect.Height)
                                 {
-                                    GraphicsState saved = g.Save();
-                                    g.SetClip(glassPath, CombineMode.Intersect);
-                                    if (dragOptBmp.Width == glassRect.Width && dragOptBmp.Height == glassRect.Height)
-                                    {
-                                        g.DrawImageUnscaled(dragOptBmp, glassRect.X, glassRect.Y);
-                                    }
-                                    else
-                                    {
-                                        g.InterpolationMode = InterpolationMode.Bilinear;
-                                        g.PixelOffsetMode = PixelOffsetMode.Half;
-                                        using (var ia = new ImageAttributes())
-                                        {
-                                            ia.SetWrapMode(WrapMode.TileFlipXY);
-                                            g.DrawImage(dragOptBmp, glassRect, 0, 0, dragOptBmp.Width, dragOptBmp.Height, GraphicsUnit.Pixel, ia);
-                                        }
-                                    }
-                                    g.Restore(saved);
+                                    g.DrawImageUnscaled(dragOptBmp, glassRect.X, glassRect.Y);
                                 }
+                                else
+                                {
+                                    g.InterpolationMode = InterpolationMode.Bilinear;
+                                    g.PixelOffsetMode = PixelOffsetMode.Half;
+                                    using (var ia = new ImageAttributes())
+                                    {
+                                        ia.SetWrapMode(WrapMode.TileFlipXY);
+                                        g.DrawImage(dragOptBmp, glassRect, 0, 0, dragOptBmp.Width, dragOptBmp.Height, GraphicsUnit.Pixel, ia);
+                                    }
+                                }
+                                g.Restore(saved);
                                 drewOpticalDragBody = true;
                             }
                         }
@@ -4133,7 +4144,9 @@ namespace DeskFences
                         Color cTop = Color.FromArgb(targetAlpha, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
                         Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
                         Color cBot = Color.FromArgb(targetAlpha, theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
-                        using (GraphicsPath glassPath = CreateBottomRoundedPath(glassRect, bodyCr))
+                        GraphicsState saved = g.Save();
+                        g.SetClip(fullSurfPath, CombineMode.Intersect);
+                        g.SetClip(bodyBandRect, CombineMode.Intersect);
                         using (LinearGradientBrush gb = new LinearGradientBrush(glassRect, cTop, cBot, 90f))
                         {
                             gb.InterpolationColors = new ColorBlend(3)
@@ -4141,40 +4154,42 @@ namespace DeskFences
                                 Colors = new[] { cTop, cMid, cBot },
                                 Positions = new[] { 0.0f, 0.35f, 1.0f }
                             };
-                            g.FillPath(gb, glassPath);
+                            g.FillRectangle(gb, bodyBandRect);
                             if (theme.StyleKind == CardStyleKind.Win11Acrylic)
-                                g.FillPath(FrostedGlassTexture.GetBrush(), glassPath);
+                                g.FillRectangle(FrostedGlassTexture.GetBrush(), bodyBandRect);
                         }
+                        g.Restore(saved);
                     }
                 }
                 if (_dragNativeIconsLayer != null)
                 {
-                    using (GraphicsPath bodyPath = CreateBottomRoundedPath(new Rectangle(1, hh, Math.Max(4, faceW - 2), Math.Max(2, faceH - hh - 1)), innerCr))
-                    {
-                        g.SetClip(bodyPath);
-                        g.InterpolationMode = InterpolationMode.NearestNeighbor;
-                        g.PixelOffsetMode = PixelOffsetMode.None;
-                        int iconDrawX = (int)Math.Round(_curDragIconOffsetX);
-                        g.DrawImage(
-                            _dragNativeIconsLayer,
-                            new Rectangle(iconDrawX, hh, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
-                            new Rectangle(0, 0, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
-                            GraphicsUnit.Pixel);
-                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                        g.ResetClip();
-                    }
+                    GraphicsState saved = g.Save();
+                    g.SetClip(fullSurfPath, CombineMode.Intersect);
+                    g.SetClip(new Rectangle(0, hh, faceW, Math.Max(2, faceH - hh)), CombineMode.Intersect);
+                    g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                    g.PixelOffsetMode = PixelOffsetMode.None;
+                    int iconDrawX = (int)Math.Round(_curDragIconOffsetX);
+                    g.DrawImage(
+                        _dragNativeIconsLayer,
+                        new Rectangle(iconDrawX, hh, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
+                        new Rectangle(0, 0, _dragNativeIconsLayer.Width, _dragNativeIconsLayer.Height),
+                        GraphicsUnit.Pixel);
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.Restore(saved);
                 }
             }
             else
             {
-                // At rest: give the slim resize rim an almost-invisible hit-testable glaze (Alpha=1 at 100% transparent)
-                // while interior remains strictly Alpha==0 (100% native Windows desktop click-through!).
+                // At rest: give the slim resize rim BELOW the header an almost-invisible hit-testable glaze (Alpha=1 at
+                // 100% transparent) while keeping the header corners untouched and interior strictly Alpha==0 click-through!
                 using (GraphicsPath outerGrab = CreateRoundRectPath(new Rectangle(0, 0, faceW - 1, faceH - 1), cr))
                 using (Pen grabPen = new Pen(Color.FromArgb(opacityPct <= 0 ? 1 : 5, 255, 255, 255), bt * 2f))
                 {
-                    g.SetClip(outerGrab);
+                    GraphicsState gs = g.Save();
+                    g.SetClip(outerGrab, CombineMode.Intersect);
+                    g.SetClip(new Rectangle(0, hh, faceW, Math.Max(0, faceH - hh)), CombineMode.Intersect);
                     g.DrawPath(grabPen, outerGrab);
-                    g.ResetClip();
+                    g.Restore(gs);
                 }
                 g.CompositingMode = CompositingMode.SourceCopy;
                 using (Brush clearInterior = new SolidBrush(Color.Transparent))
@@ -4192,7 +4207,7 @@ namespace DeskFences
                 //    strictly Alpha==0 (zero double-glass!).
                 if (opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
                 {
-                    int inset = 2;
+                    const int inset = 1;
                     Rectangle bodyLocalRect = new Rectangle(
                         inset, hh,
                         Math.Max(4, faceW - inset * 2),
@@ -4258,7 +4273,7 @@ namespace DeskFences
                                 {
                                     int bridgeStep = (fastAnim && unionLocal.Width * unionLocal.Height > 48000) ? 4 : 1;
                                     using (Bitmap bridgeBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                                        opticalSurface, cardBounds, unionLocal, bodyCr + 2, theme, opacityPct, DpiScale, false, false, bridgeStep))
+                                        opticalSurface, cardBounds, unionLocal, cr, theme, opacityPct, DpiScale, false, false, bridgeStep, false))
                                     {
                                         if (bridgeBmp != null)
                                         {
@@ -4309,25 +4324,69 @@ namespace DeskFences
                     }
                 }
 
-                // Phone-style glowing vertical insertion indicator bar while dragging an icon between two icons
+                // Native Windows 11 Fluent 2 luminous vertical insertion pill (no clunky dumbbell dots;
+                // layered soft ambient glow + contrast halo + smooth vertical accent gradient + inner light spine!)
                 if (!_insertionBarRect.IsEmpty && _insertionBarRect.Width > 0 && _insertionBarRect.Height > 8)
                 {
-                    Rectangle barR = _insertionBarRect;
-                    Rectangle glowR = Rectangle.Inflate(barR, Math.Max(2, (int)Math.Round(2.5f * DpiScale)), Math.Max(2, (int)Math.Round(2f * DpiScale)));
-                    using (GraphicsPath glowP = CreateRoundRectPath(glowR, Math.Max(3, glowR.Width / 2)))
-                    using (Brush glowB = new SolidBrush(Color.FromArgb(72, theme.AccentColor)))
-                        g.FillPath(glowB, glowP);
+                    RectangleF barF = new RectangleF(_insertionBarRect.X, _insertionBarRect.Y, _insertionBarRect.Width, _insertionBarRect.Height);
+                    Color acc = theme.AccentColor;
+                    Color accLight = Color.FromArgb(255,
+                        Math.Min(255, acc.R + (255 - acc.R) * 34 / 100),
+                        Math.Min(255, acc.G + (255 - acc.G) * 34 / 100),
+                        Math.Min(255, acc.B + (255 - acc.B) * 34 / 100));
 
-                    using (GraphicsPath barP = CreateRoundRectPath(barR, Math.Max(2, barR.Width / 2)))
-                    using (Brush barB = new SolidBrush(Color.FromArgb(240, theme.AccentColor)))
-                        g.FillPath(barB, barP);
+                    // Soft feathered outer ambient bloom (2 subtle concentric pill layers)
+                    float g2PadX = Math.Max(2.5f, 3.4f * DpiScale);
+                    float g2PadY = Math.Max(2.0f, 2.8f * DpiScale);
+                    RectangleF bloom2 = new RectangleF(barF.X - g2PadX, barF.Y - g2PadY, barF.Width + g2PadX * 2f, barF.Height + g2PadY * 2f);
+                    using (GraphicsPath bp2 = CreateCapsulePathF(bloom2))
+                    using (Brush bb2 = new SolidBrush(Color.FromArgb(26, acc)))
+                        g.FillPath(bb2, bp2);
 
-                    int dotSz = Math.Max(5, (int)Math.Round(6 * DpiScale));
-                    int dotX = barR.X + (barR.Width - dotSz) / 2;
-                    using (Brush dotB = new SolidBrush(Color.FromArgb(250, theme.AccentColor)))
+                    float g1PadX = Math.Max(1.3f, 1.8f * DpiScale);
+                    float g1PadY = Math.Max(1.0f, 1.5f * DpiScale);
+                    RectangleF bloom1 = new RectangleF(barF.X - g1PadX, barF.Y - g1PadY, barF.Width + g1PadX * 2f, barF.Height + g1PadY * 2f);
+                    using (GraphicsPath bp1 = CreateCapsulePathF(bloom1))
+                    using (Brush bb1 = new SolidBrush(Color.FromArgb(58, acc)))
+                        g.FillPath(bb1, bp1);
+
+                    // Crisp 0.8px contrast back-plate so accent pill pops over matching wallpaper colors
+                    RectangleF rimF = RectangleF.Inflate(barF, 0.7f, 0.7f);
+                    using (GraphicsPath rp = CreateCapsulePathF(rimF))
+                    using (Brush rb = new SolidBrush(Color.FromArgb(92, theme.IsLightMenu ? Color.White : Color.Black)))
+                        g.FillPath(rb, rp);
+
+                    // Primary Win11 Fluent 2 full-capsule vertical accent pill with gentle top-center luminance
+                    using (GraphicsPath barP = CreateCapsulePathF(barF))
+                    using (LinearGradientBrush barGrad = new LinearGradientBrush(
+                        new RectangleF(barF.X, barF.Y - 1f, Math.Max(2f, barF.Width), barF.Height + 2f),
+                        acc, acc, 90f))
                     {
-                        g.FillEllipse(dotB, dotX, barR.Top - dotSz / 2, dotSz, dotSz);
-                        g.FillEllipse(dotB, dotX, barR.Bottom - dotSz / 2, dotSz, dotSz);
+                        barGrad.InterpolationColors = new ColorBlend(3)
+                        {
+                            Colors = new[] { Color.FromArgb(245, acc), Color.FromArgb(255, accLight), Color.FromArgb(245, acc) },
+                            Positions = new[] { 0.0f, 0.42f, 1.0f }
+                        };
+                        g.FillPath(barGrad, barP);
+                    }
+
+                    // Hair-thin luminous inner specular spine
+                    float spineW = Math.Max(1.0f, barF.Width * 0.34f);
+                    float spineInsetY = Math.Max(2.5f, barF.Width * 0.85f);
+                    if (barF.Height > spineInsetY * 2f + 4f)
+                    {
+                        RectangleF spineF = new RectangleF(
+                            barF.X + (barF.Width - spineW) * 0.5f,
+                            barF.Y + spineInsetY,
+                            spineW,
+                            barF.Height - spineInsetY * 2f);
+                        using (GraphicsPath sp = CreateCapsulePathF(spineF))
+                        using (LinearGradientBrush sg = new LinearGradientBrush(
+                            spineF,
+                            Color.FromArgb(145, 255, 255, 255),
+                            Color.FromArgb(24, 255, 255, 255),
+                            90f))
+                            g.FillPath(sg, sp);
                     }
                 }
             }
@@ -4622,10 +4681,17 @@ namespace DeskFences
             }
 
             // 7. Floating Liquid Glass capsule button with sub-pixel centered pill bloom + rock-solid stationary 3 dots
+            //    Strictly clipped inside fullSurfPath ∩ hdrBandRect so hover glow/bloom can NEVER bleed outside the card!
             bool isLiquidCard = theme.StyleKind == CardStyleKind.LiquidGlass;
             float cx = menuRect.Left + menuRect.Width / 2f;
             float cy = menuRect.Top + menuRect.Height / 2f;
             double pillScale = isLiquidCard ? Math.Max(0.88, Math.Min(1.16, _menuPillScale)) : 1.0;
+            GraphicsState menuClipSt = g.Save();
+            if (theme.StyleKind != CardStyleKind.Frameless)
+            {
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+            }
             if (isLiquidCard && (_hoverMenuBtn || Math.Abs(pillScale - 1.0) > 0.008))
             {
                 float swF = Math.Max(14f, (float)(menuRect.Width * pillScale));
@@ -4666,6 +4732,8 @@ namespace DeskFences
                     g.FillEllipse(db, dx, cy - dotR, dotR * 2, dotR * 2);
                 }
             }
+            g.Restore(menuClipSt);
+            } // end using (fullSurfPath)
         }
 
         private static GraphicsPath CreateCapsulePathF(RectangleF r)
@@ -4673,8 +4741,18 @@ namespace DeskFences
             var path = new GraphicsPath();
             float d = Math.Min(r.Width, r.Height);
             if (d <= 1f) { path.AddRectangle(r); return path; }
-            path.AddArc(r.X, r.Y, d, d, 90f, 180f);
-            path.AddArc(r.Right - d, r.Y, d, d, 270f, 180f);
+            if (r.Height > r.Width + 0.01f)
+            {
+                // Vertical capsule (top semicircle + bottom semicircle)
+                path.AddArc(r.X, r.Y, d, d, 180f, 180f);
+                path.AddArc(r.X, r.Bottom - d, d, d, 0f, 180f);
+            }
+            else
+            {
+                // Horizontal capsule (left semicircle + right semicircle)
+                path.AddArc(r.X, r.Y, d, d, 90f, 180f);
+                path.AddArc(r.Right - d, r.Y, d, d, 270f, 180f);
+            }
             path.CloseFigure();
             return path;
         }
@@ -4877,57 +4955,44 @@ namespace DeskFences
                 using (Pen rimPen = new Pen(rimGrad, strokeW))
                     g.DrawPath(rimPen, rimPath);
 
-                // Pointer-tracking specular hot-spot along the top rim when hovering a Liquid Glass card
+                // Pointer-tracking specular hot-spot along the top rim when hovering a Liquid Glass card:
+                // strictly clipped inside the outer card silhouette and smoothly attenuated near far corners
+                // so hovering the right-side "..." menu button NEVER spills highlight outside the card!
                 if (_hoverSheenAlpha > 0.03 && w > 36)
                 {
+                    float edgeMargin = Math.Max(14f * DpiScale, cr * 0.65f);
+                    float distFromEdge = Math.Min((float)_hoverSheenX, Math.Max(0f, (w - 1) - (float)_hoverSheenX));
+                    float cornerAtten = Math.Max(0.20f, Math.Min(1.0f, distFromEdge / Math.Max(1f, edgeMargin)));
                     float spotW = Math.Max(56f * DpiScale, Math.Min(130f * DpiScale, w * 0.40f));
-                    RectangleF spotR = new RectangleF((float)_hoverSheenX - spotW * 0.5f, 0f, spotW, Math.Max(16f, cr * 1.4f));
-                    GraphicsState rimSt = g.Save();
-                    g.SetClip(spotR, CombineMode.Intersect);
-                    using (LinearGradientBrush hotGrad = new LinearGradientBrush(
-                        new RectangleF(spotR.X, 0f, spotR.Width, 4f),
-                        Color.FromArgb(0, 255, 255, 255),
-                        Color.FromArgb(0, 255, 255, 255),
-                        0f))
+                    float spotLeft = Math.Max(0.5f, (float)_hoverSheenX - spotW * 0.5f);
+                    float spotRight = Math.Min(w - 1.5f, (float)_hoverSheenX + spotW * 0.5f);
+                    if (spotRight > spotLeft + 4f)
                     {
-                        int hotA = Math.Min(255, (int)Math.Round(195 * _hoverSheenAlpha));
-                        hotGrad.InterpolationColors = new ColorBlend(3)
+                        RectangleF spotR = new RectangleF(spotLeft, 0.5f, spotRight - spotLeft, Math.Max(16f, cr * 1.35f));
+                        using (GraphicsPath innerCardClip = AppleCornerGeometry.CreateContinuousRoundRectPathF(
+                            new RectangleF(0.5f, 0.5f, Math.Max(4f, w - 2f), Math.Max(4f, h - 2f)), Math.Max(1f, cr - 0.5f)))
                         {
-                            Colors = new[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(hotA, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) },
-                            Positions = new[] { 0.0f, 0.5f, 1.0f }
-                        };
-                        using (Pen hotPen = new Pen(hotGrad, Math.Max(1.25f, 1.35f * DpiScale)))
-                            g.DrawPath(hotPen, rimPath);
+                            GraphicsState rimSt = g.Save();
+                            g.SetClip(innerCardClip, CombineMode.Intersect);
+                            g.SetClip(spotR, CombineMode.Intersect);
+                            using (LinearGradientBrush hotGrad = new LinearGradientBrush(
+                                new RectangleF((float)_hoverSheenX - spotW * 0.5f, 0f, spotW, 4f),
+                                Color.FromArgb(0, 255, 255, 255),
+                                Color.FromArgb(0, 255, 255, 255),
+                                0f))
+                            {
+                                int hotA = Math.Min(255, (int)Math.Round(175 * _hoverSheenAlpha * cornerAtten));
+                                hotGrad.InterpolationColors = new ColorBlend(3)
+                                {
+                                    Colors = new[] { Color.FromArgb(0, 255, 255, 255), Color.FromArgb(hotA, 255, 255, 255), Color.FromArgb(0, 255, 255, 255) },
+                                    Positions = new[] { 0.0f, 0.5f, 1.0f }
+                                };
+                                using (Pen hotPen = new Pen(hotGrad, Math.Max(1.0f, 1.15f * DpiScale)))
+                                    g.DrawPath(hotPen, rimPath);
+                            }
+                            g.Restore(rimSt);
+                        }
                     }
-                    g.Restore(rimSt);
-                }
-            }
-
-            // 3. Whisper-subtle 1px inner crystal glint (zero thick pillow band, zero interior overlap!)
-            Rectangle innerR = new Rectangle(2, 2, w - 5, h - 5);
-            if (innerR.Width > 10 && innerR.Height > 10)
-            {
-                int innerCrR = Math.Max(3, cr - 2);
-                using (GraphicsPath innerPath = CreateRoundRectPath(innerR, innerCrR))
-                using (LinearGradientBrush innerSpecGrad = new LinearGradientBrush(
-                    innerR,
-                    sc(Color.FromArgb(theme.IsLightMenu ? 46 : 42, 255, 255, 255)),
-                    sc(Color.FromArgb(theme.IsLightMenu ? 24 : 22, 232, 244, 255)),
-                    42f))
-                {
-                    innerSpecGrad.InterpolationColors = new ColorBlend(4)
-                    {
-                        Colors = new[]
-                        {
-                            sc(Color.FromArgb(theme.IsLightMenu ? 46 : 42, 255, 255, 255)),
-                            Color.FromArgb(0, 255, 255, 255),
-                            Color.FromArgb(0, 255, 255, 255),
-                            sc(Color.FromArgb(theme.IsLightMenu ? 24 : 22, 232, 244, 255))
-                        },
-                        Positions = new[] { 0.0f, 0.24f, 0.76f, 1.0f }
-                    };
-                    using (Pen innerPen = new Pen(innerSpecGrad, 1f))
-                        g.DrawPath(innerPen, innerPath);
                 }
             }
         }
@@ -4997,11 +5062,12 @@ namespace DeskFences
         private Rectangle GetMenuButtonRect(int width)
         {
             bool ultraCompact = width < (int)Math.Round(110 * DpiScale);
+            bool isLiquid = FenceTheme.Resolve(Config).StyleKind == CardStyleKind.LiquidGlass;
             int padR = ultraCompact
                 ? Math.Max(2, (int)Math.Round(3 * DpiScale))
                 : (width < (int)Math.Round(136 * DpiScale)
                     ? Math.Max(4, (int)Math.Round(5 * DpiScale))
-                    : (int)Math.Round(8 * DpiScale));
+                    : (int)Math.Round((isLiquid ? 11 : 8) * DpiScale));
             int btnSz = ultraCompact
                 ? Math.Min((int)Math.Round(20 * DpiScale), Math.Max(16, width / 4))
                 : Math.Min((int)Math.Round(28 * DpiScale), Math.Max(18, width / 3));
@@ -6243,6 +6309,8 @@ namespace DeskFences
                 else
                 {
                     Win11MenuRenderer.StyleSubMenu(sortSub, menuLight, theme.AccentColor, DpiScale);
+                    sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("紧凑排列（保持顺序）", "\uE80A", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.CompactOrder)));
+                    sortSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(DpiScale));
                     sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按名称排列", "\uE8C1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Name)));
                     sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按类型排列", "\uE8F1", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.Type)));
                     sortSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("按修改时间排列", "\uE823", DpiScale, (s, e) => _manager.SortFenceIcons(Config.Id, FenceSortMode.ModifiedTime)));

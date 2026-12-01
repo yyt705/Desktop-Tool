@@ -36,11 +36,14 @@ namespace DeskFences
             long now,
             out string anchorId,
             out Point dropPt,
-            out Point originClientPos)
+            out Point originClientPos,
+            out bool anchorMoved,
+            long minUnmovedSettleMs = 0)
         {
             anchorId = null;
             dropPt = Point.Empty;
             originClientPos = Point.Empty;
+            anchorMoved = false;
             if (_released < 0 || _origins.Count != 1 || string.IsNullOrEmpty(_anchor)) return false;
             if (now - _released > 1200) { Cancel(); return false; }
 
@@ -52,9 +55,18 @@ namespace DeskFences
             {
                 if (!string.Equals(ic.Identity, _anchor, StringComparison.OrdinalIgnoreCase)) continue;
                 if (!ic.Selected) return false;
+                Point orig = _origins[_anchor];
+                bool moved = ic.ClientPosition != orig;
+                // On real Windows Explorer, OLE DoDragDrop commits ~15-70ms AFTER WM_LBUTTONUP:
+                // wait minUnmovedSettleMs before assuming dx==0 means Explorer bounced back to origin,
+                // so we NEVER fire reflow prematurely and race with Explorer's own drop!
+                // If Explorer already moved/bounced the icon (moved == true), consume it immediately!
+                if (!moved && minUnmovedSettleMs > 0 && now >= _released && (now - _released) < minUnmovedSettleMs)
+                    return false;
                 anchorId = _anchor;
                 dropPt = _drop;
-                originClientPos = _origins[_anchor];
+                originClientPos = orig;
+                anchorMoved = moved;
                 return true;
             }
             return false;
@@ -169,7 +181,7 @@ namespace DeskFences
         }
     }
 
-    public enum FenceSortMode { Name, Type, ModifiedTime }
+    public enum FenceSortMode { CompactOrder, Name, Type, ModifiedTime }
 
     internal enum DesktopMenuCommand { None, NewItem, Paste }
 
@@ -378,6 +390,7 @@ namespace DeskFences
         private bool _isAnimatingIcons;
         private List<IconSlideTrack> _pendingDropOutsiderTracks;
         private bool _pendingDropSnapEnabled;
+        private bool _insertionPreviewSnapSuspended;
 
         // Real-time live outsider icon evasion & automatic return-to-home during card drag (120 FPS LVM_SETITEMPOSITION32 springs)
         private sealed class LiveOutsiderTrack
@@ -1129,18 +1142,153 @@ namespace DeskFences
                 return;
             }
 
+            // Full-fence zero-bounce guard: when dragging an icon over an insertion seam in a 100% FULL fence,
+            // suspend LVS_EX_SNAPTOGRID ONCE so on mouse-up Explorer drops the icon right at the cursor pixel
+            // INSIDE the fence instead of bouncing it outside the fence first! Restored cleanly after drop settles.
+            if (plan.IsFullFence && !_insertionPreviewSnapSuspended && _lastGridMetrics.SnapToGridEnabled && CanCommitToCurrentDesktop())
+            {
+                _controller.SuspendSnapToGrid();
+                _insertionPreviewSnapSuspended = true;
+            }
+
             ClearAllInsertionIndicators(plan.TargetFence.Id);
-            int barW = Math.Max(3, (int)Math.Round(3.5f * form.DpiScale));
-            int padY = Math.Max(10, (int)Math.Round(_lastGridMetrics.CellHeight * 0.14));
-            int screenX = _lastGridMetrics.OriginX + plan.VisualSeamCol * _lastGridMetrics.CellWidth;
-            int localX = screenX - form.Left - barW / 2;
-            int minX = form.RegionBorderThickness + Math.Max(3, (int)Math.Round(4 * form.DpiScale));
-            int maxX = Math.Max(minX, form.Width - form.RegionBorderThickness - barW - Math.Max(3, (int)Math.Round(4 * form.DpiScale)));
+            Rectangle barLocal = ComputeInsertionBarRect(
+                plan.TargetFence,
+                form.Bounds,
+                form.HeaderHeight,
+                form.RegionBorderThickness,
+                form.DpiScale,
+                plan,
+                _inputSnapshot,
+                _lastGridMetrics);
+            form.SetInsertionIndicator(barLocal);
+        }
+
+        private void RestoreInsertionPreviewSnapIfIdle()
+        {
+            if (!_insertionPreviewSnapSuspended) return;
+            if (_isMutatingFence || _isAnimatingIcons) return;
+            bool leftDown = (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0;
+            bool dragActive = _desktopDrag != null && (_desktopDrag.Pressed || _desktopDrag.HasPendingRelease);
+            if (leftDown || dragActive) return;
+            _insertionPreviewSnapSuspended = false;
+            ReleaseFreeIconMoveModeIfIdle();
+        }
+
+        /// <summary>
+        /// Computes the native Windows 11 Fluent 2 vertical insertion pill bounds in fence-local coordinates,
+        /// aligned directly to the live visual icon artwork + first label line of the target row (never sagging
+        /// into bottom cell padding) and centered horizontally in the exact gap between flanking neighbor icons.
+        /// </summary>
+        internal static Rectangle ComputeInsertionBarRect(
+            FenceConfig fence,
+            Rectangle formBounds,
+            int headerHeight,
+            int borderThickness,
+            float dpiScale,
+            InFenceInsertionPlan plan,
+            List<DesktopIconInfo> icons,
+            DesktopGridMetrics m)
+        {
+            float d = Math.Max(1f, dpiScale);
+            int barW = Math.Max(3, (int)Math.Round(3.0f * d));
+            int seamCol = plan.VisualSeamCol;
+            int seamRow = plan.VisualSeamRow;
+            int innerLeftCol = fence.OuterCol + 1;
+            int innerRightCol = fence.OuterCol + fence.OuterCols - 2;
+
+            DesktopIconInfo? leftNeighbor = null;
+            DesktopIconInfo? rightNeighbor = null;
+            var rowIconTops = new List<int>();
+            var rowIconBots = new List<int>();
+            var fallbackIconTops = new List<int>();
+            var fallbackIconBots = new List<int>();
+
+            if (icons != null && m.CellWidth > 0 && m.CellHeight > 0)
+            {
+                foreach (var ic in icons)
+                {
+                    if (ic.IconBounds.Width <= 0 || ic.IconBounds.Height <= 0) continue;
+                    int c = ic.GridCol(m);
+                    int r = ic.GridRow(m);
+                    if (!fence.IsInInnerRect(c, r)) continue;
+
+                    if (r == seamRow)
+                    {
+                        rowIconTops.Add(ic.IconBounds.Top);
+                        rowIconBots.Add(ic.IconBounds.Bottom);
+                        bool isDragged = !string.IsNullOrEmpty(plan.DraggedId) &&
+                            string.Equals(ic.Identity, plan.DraggedId, StringComparison.OrdinalIgnoreCase);
+                        if (!isDragged)
+                        {
+                            if (c == seamCol - 1) leftNeighbor = ic;
+                            else if (c == seamCol) rightNeighbor = ic;
+                        }
+                    }
+                    else
+                    {
+                        int rowShiftY = (seamRow - r) * m.CellHeight;
+                        fallbackIconTops.Add(ic.IconBounds.Top + rowShiftY);
+                        fallbackIconBots.Add(ic.IconBounds.Bottom + rowShiftY);
+                    }
+                }
+            }
+
+            // Horizontal X: exact visual midpoint between flanking neighbors' IconBounds when available
+            int screenX = m.OriginX + seamCol * m.CellWidth;
+            if (leftNeighbor.HasValue && rightNeighbor.HasValue)
+            {
+                screenX = (leftNeighbor.Value.IconBounds.Right + rightNeighbor.Value.IconBounds.Left) / 2;
+            }
+            else if (leftNeighbor.HasValue && seamCol > innerRightCol)
+            {
+                int halfGap = Math.Max(6, (m.CellWidth - leftNeighbor.Value.IconBounds.Width) / 2);
+                screenX = leftNeighbor.Value.IconBounds.Right + halfGap;
+            }
+            else if (rightNeighbor.HasValue && seamCol <= innerLeftCol)
+            {
+                int halfGap = Math.Max(6, (m.CellWidth - rightNeighbor.Value.IconBounds.Width) / 2);
+                screenX = rightNeighbor.Value.IconBounds.Left - halfGap;
+            }
+
+            int localX = screenX - formBounds.Left - barW / 2;
+            int minX = borderThickness + Math.Max(3, (int)Math.Round(4f * d));
+            int maxX = Math.Max(minX, formBounds.Width - borderThickness - barW - Math.Max(3, (int)Math.Round(4f * d)));
             localX = Math.Max(minX, Math.Min(maxX, localX));
-            int localY = (_lastGridMetrics.OriginY + plan.VisualSeamRow * _lastGridMetrics.CellHeight + padY) - form.Top;
-            int barH = Math.Max(20, _lastGridMetrics.CellHeight - padY * 2);
-            localY = Math.Max(form.HeaderHeight + 4, Math.Min(form.Height - form.RegionBorderThickness - barH - 4, localY));
-            form.SetInsertionIndicator(new Rectangle(localX, localY, barW, barH));
+
+            // Vertical Y & height: align cleanly with the visual icon artwork + first label line (NEVER sagging low!)
+            int cellTop = m.OriginY + seamRow * m.CellHeight;
+            int barTopScreen;
+            int barBotScreen;
+            var useTops = rowIconTops.Count > 0 ? rowIconTops : fallbackIconTops;
+            var useBots = rowIconBots.Count > 0 ? rowIconBots : fallbackIconBots;
+            if (useTops.Count > 0 && useBots.Count > 0)
+            {
+                useTops.Sort();
+                useBots.Sort();
+                int medTop = useTops[useTops.Count / 2];
+                int medBot = useBots[useBots.Count / 2];
+                int iconH = Math.Max(20, medBot - medTop);
+                // Span from ~2px below top of icon graphic down to the optical midpoint of the first text line below the icon
+                barTopScreen = medTop + Math.Max(1, (int)Math.Round(2f * d));
+                int labelSpan = Math.Max(11, Math.Min((int)Math.Round(16f * d), Math.Max(11, m.CellHeight - iconH - (int)Math.Round(12f * d))));
+                barBotScreen = medBot + labelSpan;
+            }
+            else
+            {
+                // Fallback when IconBounds are unavailable: Windows 11 icons sit in the upper ~68% of CellHeight
+                barTopScreen = cellTop + Math.Max(3, (int)Math.Round(m.CellHeight * 0.05));
+                barBotScreen = cellTop + Math.Max(30, (int)Math.Round(m.CellHeight * 0.68));
+            }
+
+            int localTop = barTopScreen - formBounds.Top;
+            int barH = Math.Max(Math.Max(24, (int)Math.Round(36f * d)), barBotScreen - barTopScreen);
+            int maxAllowedH = Math.Max(16, formBounds.Height - headerHeight - borderThickness - 8);
+            if (barH > maxAllowedH) barH = maxAllowedH;
+            int minY = headerHeight + Math.Max(3, (int)Math.Round(4f * d));
+            int maxY = Math.Max(minY, formBounds.Height - borderThickness - barH - Math.Max(3, (int)Math.Round(4f * d)));
+            localTop = Math.Max(minY, Math.Min(maxY, localTop));
+            return new Rectangle(localX, localTop, barW, barH);
         }
 
         internal sealed class InFenceInsertionPlan
@@ -1150,6 +1298,7 @@ namespace DeskFences
             public Point InsertCell;
             public int VisualSeamCol;
             public int VisualSeamRow;
+            public bool IsFullFence;
             public Dictionary<string, Point> MovedCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
         }
 
@@ -1273,6 +1422,26 @@ namespace DeskFences
                     insertBeforeIdx = curIdx + 1;
                     seamCol = innerLeftCol + innerCols;
                 }
+                else if (curIdx + 1 == cap)
+                {
+                    // Right half of the very last slot of the fence: allow inserting at the end (cap)
+                    // when a free slot exists earlier (e.g. moving an earlier icon to the end of a 100% FULL fence!)
+                    bool hasFreeEarlier = false;
+                    for (int k = curIdx - 1; k >= 0; k--)
+                    {
+                        if (!slotToIcon[k].HasValue) { hasFreeEarlier = true; break; }
+                    }
+                    if (hasFreeEarlier)
+                    {
+                        insertBeforeIdx = cap;
+                        seamCol = innerLeftCol + innerCols;
+                    }
+                    else
+                    {
+                        insertBeforeIdx = curIdx;
+                        seamCol = innerLeftCol + rawCol;
+                    }
+                }
                 else
                 {
                     insertBeforeIdx = curIdx;
@@ -1376,7 +1545,8 @@ namespace DeskFences
                 DraggedId = draggedId,
                 InsertCell = new Point(innerLeftCol + (finalDraggedIdx % innerCols), innerTopRow + (finalDraggedIdx / innerCols)),
                 VisualSeamCol = seamCol,
-                VisualSeamRow = seamRow
+                VisualSeamRow = seamRow,
+                IsFullFence = (otherCount >= cap - 1)
             };
 
             foreach (var kv in shifted)
@@ -2207,6 +2377,7 @@ namespace DeskFences
             if (nowMs > _burstUntilMs)
             {
                 _burstWatchTimer.Stop();
+                RestoreInsertionPreviewSnapIfIdle();
                 return;
             }
             if (_isMutatingFence || _isEnforcing || _isAnimatingIcons || _isDrawingRegion || _forms.Count == 0)
@@ -3398,7 +3569,7 @@ namespace DeskFences
 
         private void ReleaseFreeIconMoveModeIfIdle()
         {
-            if (_isMutatingFence || _isAnimatingIcons) return;
+            if (_isMutatingFence || _isAnimatingIcons || _insertionPreviewSnapSuspended) return;
             _controller.RestoreSnapToGrid();
         }
 
@@ -4876,6 +5047,7 @@ namespace DeskFences
             // Do not interfere while left mouse button is held down (user is actively dragging icons or a fence)
             if ((NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) != 0)
                 return;
+            RestoreInsertionPreviewSnapIfIdle();
 
             long nowMs = _sessionClock.ElapsedMilliseconds;
             int curCount = _controller.GetDesktopItemCount();
@@ -5038,16 +5210,21 @@ namespace DeskFences
                         }
                     }
 
-                    // If Explorer's SnapToGrid bounced a single dragged icon right back to its origin cell (dx=0,dy=0)
-                    // because the user dropped it right between two occupied icons inside a fence, detect and honor it!
+                    // If Explorer's SnapToGrid bounced a single dragged icon back to its origin cell (dx=0,dy=0)
+                    // OR bounced it far outside a crowded/full fence (>2.25 cells, exceeding MovedItems's normal slack),
+                    // detect and honor the in-fence insertion cleanly!
+                    // On real out-of-process Explorer, wait 90ms before treating an UNMOVED icon as bounced so we NEVER
+                    // fire reflow at t=1ms BEFORE Explorer's OLE DoDragDrop commits and kicks the icon outside the fence!
                     if (dragged.Count == 0)
                     {
+                        long minUnmovedSettleMs = _controller.IsOutOfProcessHost() ? 90 : 0;
                         Action<DesktopDragGesture> tryConsumeBounced = g =>
                         {
                             if (g == null || dragged.Count > 0) return;
                             string bId;
                             Point bDrop, bOrigin;
-                            if (!g.TryPeekSingleInsertionDrag(icons, m, nowMs, out bId, out bDrop, out bOrigin))
+                            bool bMoved;
+                            if (!g.TryPeekSingleInsertionDrag(icons, m, nowMs, out bId, out bDrop, out bOrigin, out bMoved, minUnmovedSettleMs))
                                 return;
                             Point? bOriginCell = null;
                             Point knownCell;
@@ -5451,8 +5628,16 @@ namespace DeskFences
                     if (activeInsertionPlan != null && activeInsertionPlan.MovedCells.Count > 0)
                     {
                         var iconById = new Dictionary<string, DesktopIconInfo>(StringComparer.OrdinalIgnoreCase);
+                        DesktopIconInfo? gridRefIcon = null;
                         foreach (var ic in icons)
+                        {
                             if (!string.IsNullOrEmpty(ic.Identity)) iconById[ic.Identity] = ic;
+                            if (!gridRefIcon.HasValue &&
+                                !string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase))
+                            {
+                                gridRefIcon = ic;
+                            }
+                        }
 
                         // Release old occupied cells for all participating icons first, then claim their new cells
                         foreach (var kv in activeInsertionPlan.MovedCells)
@@ -5470,15 +5655,70 @@ namespace DeskFences
                             Point destCell = kv.Value;
                             occupied.Add(keyOf(destCell.X, destCell.Y));
                             finalCells[ic.Identity] = destCell;
-                            if (destCell.X != curCol || destCell.Y != curRow)
+
+                            bool isDragged = string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase);
+                            int targetClientX = ic.ClientPosition.X + (destCell.X - curCol) * m.CellWidth;
+                            int targetClientY = ic.ClientPosition.Y + (destCell.Y - curRow) * m.CellHeight;
+                            if (isDragged)
                             {
-                                int targetClientX = ic.ClientPosition.X + (destCell.X - curCol) * m.CellWidth;
-                                int targetClientY = ic.ClientPosition.Y + (destCell.Y - curRow) * m.CellHeight;
+                                // Compute EXACT grid-snapped target ClientPosition from a stationary grid-aligned
+                                // icon (or pre-drag origin) so full-fence off-grid drops land on the exact pixel grid!
+                                Point origClient;
+                                Point knownOrigCell;
+                                if (dragOriginPositions.TryGetValue(ic.Identity, out origClient) &&
+                                    _knownIconCells.TryGetValue(ic.Identity, out knownOrigCell))
+                                {
+                                    targetClientX = origClient.X + (destCell.X - knownOrigCell.X) * m.CellWidth;
+                                    targetClientY = origClient.Y + (destCell.Y - knownOrigCell.Y) * m.CellHeight;
+                                }
+                                else if (gridRefIcon.HasValue)
+                                {
+                                    int refCol = gridRefIcon.Value.GridCol(m);
+                                    int refRow = gridRefIcon.Value.GridRow(m);
+                                    targetClientX = gridRefIcon.Value.ClientPosition.X + (destCell.X - refCol) * m.CellWidth;
+                                    targetClientY = gridRefIcon.Value.ClientPosition.Y + (destCell.Y - refRow) * m.CellHeight;
+                                }
+                            }
+
+                            Point targetPos = new Point(targetClientX, targetClientY);
+                            if (destCell.X != curCol || destCell.Y != curRow || ic.ClientPosition != targetPos)
+                            {
+                                Point startPos = ic.ClientPosition;
+                                // Full-fence zero-fly-out guard: if Explorer bounced the dropped icon OUTSIDE the fence
+                                // because every inner slot was occupied, NEVER animate it flying back across the desktop
+                                // from outside! Start its settle spring right inside the fence at the user's release point!
+                                if (isDragged &&
+                                    activeInsertionPlan.TargetFence != null &&
+                                    !activeInsertionPlan.TargetFence.IsInInnerRect(curCol, curRow))
+                                {
+                                    Point relDropPt;
+                                    if (dragDropPoints.TryGetValue(ic.Identity, out relDropPt))
+                                    {
+                                        int destCenterX = m.OriginX + destCell.X * m.CellWidth + m.CellWidth / 2;
+                                        int destCenterY = m.OriginY + destCell.Y * m.CellHeight + m.CellHeight / 2;
+                                        int maxOffX = Math.Max(8, m.CellWidth / 2);
+                                        int maxOffY = Math.Max(8, m.CellHeight / 2);
+                                        int clampedOffX = Math.Max(-maxOffX, Math.Min(maxOffX, relDropPt.X - destCenterX));
+                                        int clampedOffY = Math.Max(-maxOffY, Math.Min(maxOffY, relDropPt.Y - destCenterY));
+                                        var tf = activeInsertionPlan.TargetFence;
+                                        int innerMinX = targetClientX - (destCell.X - (tf.OuterCol + 1)) * m.CellWidth;
+                                        int innerMaxX = targetClientX + ((tf.OuterCol + tf.OuterCols - 2) - destCell.X) * m.CellWidth;
+                                        int innerMinY = targetClientY - (destCell.Y - (tf.OuterRow + 1)) * m.CellHeight;
+                                        int innerMaxY = targetClientY + ((tf.OuterRow + tf.OuterRows - 2) - destCell.Y) * m.CellHeight;
+                                        int sx = Math.Max(innerMinX, Math.Min(innerMaxX, targetClientX + clampedOffX));
+                                        int sy = Math.Max(innerMinY, Math.Min(innerMaxY, targetClientY + clampedOffY));
+                                        startPos = new Point(sx, sy);
+                                    }
+                                    else
+                                    {
+                                        startPos = targetPos;
+                                    }
+                                }
                                 animTracks.Add(new IconSlideTrack
                                 {
                                     IconInfo = ic,
-                                    StartPos = ic.ClientPosition,
-                                    TargetPos = new Point(targetClientX, targetClientY),
+                                    StartPos = startPos,
+                                    TargetPos = targetPos,
                                     LastSentPos = ic.ClientPosition
                                 });
                             }
@@ -5753,9 +5993,11 @@ namespace DeskFences
 
                     if (animTracks.Count > 0)
                     {
+                        bool snapWasSuspended = _insertionPreviewSnapSuspended;
+                        _insertionPreviewSnapSuspended = false;
                         if (animateMoves)
                         {
-                            StartIconSlideAnimation(animTracks, m.SnapToGridEnabled);
+                            StartIconSlideAnimation(animTracks, m.SnapToGridEnabled || snapWasSuspended);
                         }
                         else
                         {
@@ -5770,10 +6012,14 @@ namespace DeskFences
                             }
                             finally
                             {
-                                if (suspendSnap) _controller.RestoreSnapToGrid();
+                                if (suspendSnap || snapWasSuspended) _controller.RestoreSnapToGrid();
                             }
                             ApplyTracksToInputSnapshot(animTracks);
                         }
+                    }
+                    else
+                    {
+                        RestoreInsertionPreviewSnapIfIdle();
                     }
                 }
                 else if (_recentContextPlacements.Count > 0)
@@ -5814,6 +6060,8 @@ namespace DeskFences
                         }
                     }
                 }
+
+                RestoreInsertionPreviewSnapIfIdle();
 
                 // Update known icon positions snapshot
                 _knownIconCells.Clear();
@@ -6863,7 +7111,7 @@ namespace DeskFences
         {
             if (!PrepareFenceInteraction()) return;
             var fence = Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal));
-            if (fence == null || fence.MemberIconIds.Count <= 1) return;
+            if (fence == null || fence.MemberIconIds.Count == 0) return;
 
             var icons = _controller.GetAllIcons(true);
             if (!_controller.SnapshotComplete) return;
@@ -6872,49 +7120,9 @@ namespace DeskFences
 
             var memberSet = new HashSet<string>(fence.MemberIconIds, StringComparer.OrdinalIgnoreCase);
             var members = icons.Where(ic => memberSet.Contains(ic.Identity)).ToList();
-            if (members.Count <= 1) return;
+            if (members.Count == 0) return;
 
-            Func<DesktopIconInfo, bool> isDir = ic =>
-            {
-                try { return !string.IsNullOrEmpty(ic.ParsingName) && Directory.Exists(ic.ParsingName); }
-                catch { return false; }
-            };
-            Func<DesktopIconInfo, DateTime> modTime = ic =>
-            {
-                try
-                {
-                    if (string.IsNullOrEmpty(ic.ParsingName)) return DateTime.MinValue;
-                    if (Directory.Exists(ic.ParsingName)) return Directory.GetLastWriteTimeUtc(ic.ParsingName);
-                    if (File.Exists(ic.ParsingName)) return File.GetLastWriteTimeUtc(ic.ParsingName);
-                }
-                catch { }
-                return DateTime.MinValue;
-            };
-            Func<DesktopIconInfo, string> extOf = ic =>
-            {
-                if (isDir(ic)) return "";
-                try { return Path.GetExtension(ic.ParsingName ?? "") ?? ""; }
-                catch { return ""; }
-            };
-
-            List<DesktopIconInfo> sorted;
-            switch (mode)
-            {
-                case FenceSortMode.Type:
-                    sorted = members.OrderByDescending(isDir)
-                        .ThenBy(extOf, StringComparer.OrdinalIgnoreCase)
-                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-                    break;
-                case FenceSortMode.ModifiedTime:
-                    sorted = members.OrderByDescending(modTime)
-                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-                    break;
-                case FenceSortMode.Name:
-                default:
-                    sorted = members.OrderByDescending(isDir)
-                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
-                    break;
-            }
+            List<DesktopIconInfo> sorted = ComputeSortedMemberOrder(members, m, mode);
 
             var tracks = new List<IconSlideTrack>();
             int innerCols = Math.Max(1, fence.OuterCols - 2);
@@ -6945,6 +7153,64 @@ namespace DeskFences
                 SyncActiveProfileFromFinalCells(icons, _knownIconCells, m, true);
                 SaveConfig();
                 StartIconSlideAnimation(tracks, m.SnapToGridEnabled);
+            }
+        }
+
+        internal static List<DesktopIconInfo> ComputeSortedMemberOrder(
+            List<DesktopIconInfo> members,
+            DesktopGridMetrics m,
+            FenceSortMode mode)
+        {
+            if (members == null || members.Count <= 1)
+                return members != null ? new List<DesktopIconInfo>(members) : new List<DesktopIconInfo>();
+
+            if (mode == FenceSortMode.CompactOrder)
+            {
+                // Preserve exact current reading order (row-major: top-to-bottom, left-to-right), removing all gaps!
+                return members
+                    .OrderBy(ic => ic.GridRow(m))
+                    .ThenBy(ic => ic.GridCol(m))
+                    .ThenBy(ic => ic.ClientPosition.Y)
+                    .ThenBy(ic => ic.ClientPosition.X)
+                    .ToList();
+            }
+
+            Func<DesktopIconInfo, bool> isDir = ic =>
+            {
+                try { return !string.IsNullOrEmpty(ic.ParsingName) && Directory.Exists(ic.ParsingName); }
+                catch { return false; }
+            };
+            Func<DesktopIconInfo, DateTime> modTime = ic =>
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(ic.ParsingName)) return DateTime.MinValue;
+                    if (Directory.Exists(ic.ParsingName)) return Directory.GetLastWriteTimeUtc(ic.ParsingName);
+                    if (File.Exists(ic.ParsingName)) return File.GetLastWriteTimeUtc(ic.ParsingName);
+                }
+                catch { }
+                return DateTime.MinValue;
+            };
+            Func<DesktopIconInfo, string> extOf = ic =>
+            {
+                if (isDir(ic)) return "";
+                try { return Path.GetExtension(ic.ParsingName ?? "") ?? ""; }
+                catch { return ""; }
+            };
+
+            switch (mode)
+            {
+                case FenceSortMode.Type:
+                    return members.OrderByDescending(isDir)
+                        .ThenBy(extOf, StringComparer.OrdinalIgnoreCase)
+                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                case FenceSortMode.ModifiedTime:
+                    return members.OrderByDescending(modTime)
+                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                case FenceSortMode.Name:
+                default:
+                    return members.OrderByDescending(isDir)
+                        .ThenBy(ic => ic.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
             }
         }
 
@@ -7120,6 +7386,7 @@ namespace DeskFences
             foreach (var form in _forms.Values.ToList())
                 form.SettleInteraction(canMove, false);
             FinishIconAnimationImmediately(canMove);
+            _insertionPreviewSnapSuspended = false;
             ReleaseFreeIconMoveModeIfIdle();
         }
 
@@ -7137,6 +7404,8 @@ namespace DeskFences
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
             if (_widgetTimer != null) _widgetTimer.Stop();
             StopDragInsertionPreview();
+            _insertionPreviewSnapSuspended = false;
+            if (_controller != null) _controller.RestoreSnapToGrid();
             if (_dragPreviewTimer != null) { try { _dragPreviewTimer.Dispose(); } catch { } _dragPreviewTimer = null; }
             UninstallPassiveMouseHook();
             UninstallDesktopWinEventHook();

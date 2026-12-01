@@ -2888,8 +2888,13 @@ namespace DeskFences
 
         internal static GraphicsPath CreateContinuousRoundRectPath(Rectangle r, int radius)
         {
+            return CreateContinuousRoundRectPathF(new RectangleF(r.X, r.Y, r.Width, r.Height), radius);
+        }
+
+        internal static GraphicsPath CreateContinuousRoundRectPathF(RectangleF r, float radius)
+        {
             var path = new GraphicsPath();
-            if (r.Width <= 0 || r.Height <= 0) return path;
+            if (r.Width <= 0f || r.Height <= 0f) return path;
             float rEff, s, p;
             ComputeCornerMetrics(r.Width * 0.5f, r.Height * 0.5f, radius, out rEff, out s, out p);
             if (rEff <= 1f) { path.AddRectangle(r); return path; }
