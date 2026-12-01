@@ -2411,6 +2411,161 @@ namespace DeskFences
             }
         }
 
+        private static void CheckSettingsWindowAndStreamlinedTray(string dir)
+        {
+            // 1. New AppConfig flags default to true for legacy JSON and persist false cleanly
+            string legPath = Path.Combine(dir, "settings_legacy_flags.json");
+            File.WriteAllText(legPath, "{\"Fences\":[]}");
+            var legCfg = AppConfig.Load(legPath);
+            Check(legCfg.AutoSyncStyleTransparency && legCfg.AllowSqueezeOnCreate,
+                "Legacy config without v1.18 flags must default AutoSyncStyleTransparency & AllowSqueezeOnCreate to true.");
+
+            legCfg.AutoSyncStyleTransparency = false;
+            legCfg.AllowSqueezeOnCreate = false;
+            string flagPath = Path.Combine(dir, "settings_flags_roundtrip.json");
+            legCfg.Save(flagPath);
+            var flagLoaded = AppConfig.Load(flagPath);
+            Check(!flagLoaded.AutoSyncStyleTransparency && !flagLoaded.AllowSqueezeOnCreate,
+                "Explicit false values for AutoSyncStyleTransparency & AllowSqueezeOnCreate must persist across Save/Load.");
+
+            // 2. AllowSqueezeOnCreate=false strictly forbids squeezed fallback placement when only squeezed slot fits
+            var sqMetrics = new DesktopGridMetrics { OriginX = 0, OriginY = 0, CellWidth = 100, CellHeight = 100 };
+            var sqArea = new Rectangle(0, 0, 4, 4); // width 4: existing 3-col fence at X=0..2 leaves only squeezed slots (X=1 flush-squeezed or X=2 bezel-squeezed)!
+            var existingFence = new FenceConfig { Id = "f_exist", OuterCol = 0, OuterRow = 0, OuterCols = 3, OuterRows = 4 };
+            Rectangle withSqueeze = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingFence }, new HashSet<long>(), new[] { sqArea }, sqArea,
+                new Point(1, 0), new Size(3, 4), sqMetrics, 1.0f, new Size(3, 4), allowSqueezeFallback: true);
+            Rectangle noSqueeze = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingFence }, new HashSet<long>(), new[] { sqArea }, sqArea,
+                new Point(1, 0), new Size(3, 4), sqMetrics, 1.0f, new Size(3, 4), allowSqueezeFallback: false);
+            Check(!withSqueeze.IsEmpty && noSqueeze.IsEmpty,
+                "FindIconFreeFencePlacement must honor allowSqueezeFallback=false by refusing squeezed fallback placements.");
+
+            // 3. Streamlined tray right-click menu: "打开设置" at top with NO "双击图标" hint text!
+            var cfg = new AppConfig();
+            cfg.Fences.Add(new FenceConfig { Id = "s_f1", Title = "工作文档", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 4, ThemeId = "liquid_clear" });
+            cfg.Fences.Add(new FenceConfig { Id = "s_f2", Title = "今日待办", CardKind = CardKinds.Todo, OuterCol = 5, OuterRow = 0, OuterCols = 4, OuterRows = 4, ThemeId = "liquid_clear", WidgetData = WidgetCardData.CreateStarterData(CardKinds.Todo) });
+            cfg.ActiveProfileKey = "prof_active";
+            cfg.DisplayProfiles["prof_active"] = new DisplayProfile { Key = "prof_active", Label = "当前主屏 2560×1440" };
+            cfg.DisplayProfiles["prof_old"] = new DisplayProfile { Key = "prof_old", Label = "旧屏幕 1920×1080" };
+
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+
+            using (var tray = mgr.BuildTrayContextMenu(1.0f, true, Color.FromArgb(0, 120, 212)))
+            {
+                var menuItems = tray.Items.OfType<Win11MenuItem>().ToList();
+                Check(menuItems.Count > 0 && menuItems[0].Text == "打开设置",
+                    "First tray menu item must be '打开设置'.");
+                Check(string.IsNullOrEmpty(menuItems[0].HintText) || !menuItems[0].HintText.Contains("双击"),
+                    "Tray menu '打开设置' must NOT show a '双击图标' hint label.");
+                Check(menuItems.Any(i => i.Text == "框选区域新建分区") &&
+                      menuItems.Any(i => i.Text == "新建空白分区") &&
+                      menuItems.Any(i => i.Text == "新建功能卡片") &&
+                      menuItems.Any(i => i.Text == "锁定位置与大小") &&
+                      menuItems.Any(i => i.Text == "隐藏所有桌面卡片") &&
+                      menuItems.Any(i => i.Text == "退出 DeskFences"),
+                    "Streamlined tray menu must preserve all essential quick actions.");
+                Check(!menuItems.Any(i => i.Text == "开机自动启动" || i.Text == "外观风格" || i.Text == "关于 DeskFences"),
+                    "Settings-owned options (Startup/Style/About) must be consolidated into SettingsForm rather than cluttering tray menu.");
+            }
+
+            // 4. SettingsForm full 5-tab render, dynamic accent color following, live appearance & card/profile/backup controls
+            using (var sf = new SettingsForm(mgr, 0))
+            using (var bmp = new Bitmap(920, 680, PixelFormat.Format32bppPArgb))
+            {
+                sf.Size = new Size(920, 680);
+                // Render all 5 tabs cleanly with zero exceptions & verify live hit registration
+                for (int tab = 0; tab < 5; tab++)
+                {
+                    sf.SelectTab(tab);
+                    sf.RenderToBitmap(bmp);
+                    Check(sf.SelectedTab == tab && sf.RegisteredHitCount >= 6,
+                        "SettingsForm tab " + tab + " must render cleanly and register interactive hit regions.");
+                }
+
+                // Tab 0 (常规): lock & squeeze toggles work live (and no double-click setting row)
+                sf.SelectTab(0);
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("tgl_lock") && mgr.IsLocked,
+                    "Clicking '锁定分区位置与大小' toggle in SettingsForm must update Config.Locked.");
+                Check(sf.SimulateClickById("tgl_squeeze") && !mgr.AllowSqueezeOnCreate,
+                    "Clicking '允许挤压邻近卡片' toggle in SettingsForm must update Config.AllowSqueezeOnCreate.");
+                Check(!sf.SimulateClickById("cmb_tray_dblclick"),
+                    "SettingsForm must NOT expose a redundant tray double-click setting control.");
+
+                // Tab 1 (外观): dynamic accent color following + visual style gallery + auto-sync transparency toggle
+                sf.SelectTab(1);
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("style_brutal_cream") &&
+                      mgr.GetGlobalThemeId() == "brutal_cream" &&
+                      mgr.GetGlobalTransparencyPercent() == 0,
+                    "Clicking a style tile in SettingsForm must apply theme and auto-sync its recommended transparency.");
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("cat_1"), "Clicking Liquid Glass category filter must succeed.");
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("tgl_autosync") && !mgr.AutoSyncStyleTransparency,
+                    "Disabling auto-sync recommended transparency must persist in Config.");
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("style_liquid_clear") &&
+                      mgr.GetGlobalThemeId() == "liquid_clear" &&
+                      mgr.GetGlobalTransparencyPercent() == 0,
+                    "When AutoSyncStyleTransparency is off, switching style must preserve the user's current transparency.");
+
+                // Accent color sync: pick coral orange (#F97316) -> SettingsForm itself must live-tint its UI!
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("acc_4") &&
+                      mgr.GetGlobalAccentSetting() == "#F97316" &&
+                      sf.ActiveAccentColor == Color.FromArgb(249, 115, 22),
+                    "Picking an accent color swatch in SettingsForm must immediately update both global accent and SettingsForm.ActiveAccentColor!");
+                sf.RenderToBitmap(bmp);
+                // Verify orange accent pixel actually rendered onto the left nav active indicator bar!
+                bool foundOrangeAccentPx = false;
+                for (int y = 70; y < 220 && !foundOrangeAccentPx; y++)
+                {
+                    for (int x = 8; x < 30; x++)
+                    {
+                        Color px = bmp.GetPixel(x, y);
+                        if (px.R > 220 && px.G > 80 && px.G < 150 && px.B < 60)
+                        {
+                            foundOrangeAccentPx = true;
+                            break;
+                        }
+                    }
+                }
+                Check(foundOrangeAccentPx,
+                    "SettingsForm navigation indicator & chrome must visually follow the active accent color (#F97316)!");
+
+                // Tab 2 (卡片管理) & Tab 3 (屏幕与备份): rename, profile cleanup, export/import
+                Check(mgr.RenameFence("s_f1", "项目资料") && cfg.Fences[0].Title == "项目资料",
+                    "RenameFence must update card title cleanly.");
+                Check(!mgr.DeleteSavedDisplayProfile("prof_active") && mgr.DeleteSavedDisplayProfile("prof_old") &&
+                      cfg.DisplayProfiles.ContainsKey("prof_active") && !cfg.DisplayProfiles.ContainsKey("prof_old"),
+                    "DeleteSavedDisplayProfile must remove inactive display profiles while protecting the active profile.");
+
+                string expPath = Path.Combine(dir, "exported_backup.json");
+                string ioErr;
+                Check(mgr.ExportConfigToFile(expPath, out ioErr) && File.Exists(expPath),
+                    "ExportConfigToFile must write a valid JSON backup file: " + ioErr);
+                cfg.Fences[0].Title = "临时改动";
+                Check(mgr.ImportConfigFromFile(expPath, out ioErr) &&
+                      mgr.Config.Fences.Any(f => f.Title == "项目资料"),
+                    "ImportConfigFromFile must restore the exported configuration cleanly: " + ioErr);
+
+                // Tab 4 (关于): reset appearance back to default
+                sf.SelectTab(4);
+                sf.RenderToBitmap(bmp);
+                Check(sf.SimulateClickById("ab_reset") &&
+                      mgr.GetGlobalThemeId() == "liquid_clear" &&
+                      mgr.GetGlobalAccentSetting() == "" &&
+                      mgr.AutoSyncStyleTransparency &&
+                      mgr.GetGlobalTransparencyPercent() == 35,
+                    "ResetAppearanceToDefault in About tab must restore liquid_clear, system accent, and recommended 35% transparency.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -2421,6 +2576,7 @@ namespace DeskFences
             CheckAccentOpacityWinDAndInsertion(dir);
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
             CheckWallpaperAutoSyncAndAtomicRefresh(dir);
+            CheckSettingsWindowAndStreamlinedTray(dir);
         }
     }
 }

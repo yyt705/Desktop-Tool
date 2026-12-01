@@ -300,6 +300,7 @@ namespace DeskFences
         private readonly NotifyIcon _trayIcon;
         private ContextMenuStrip _trayMenu;
         private Icon _trayAppIcon;
+        private SettingsForm _settingsForm;
         private readonly Timer _watchTimer;
         private readonly Timer _burstWatchTimer;
         private readonly Timer _iconAnimTimer;
@@ -566,10 +567,8 @@ namespace DeskFences
             public bool UseSpring;
         }
 
-        private ToolStripMenuItem _miProfileInfo;
         private ToolStripMenuItem _miLock;
         private ToolStripMenuItem _miHideAll;
-        private ToolStripMenuItem _miStartup;
 
         public FenceManager() : this(AppConfig.Load()) { }
 
@@ -3332,22 +3331,6 @@ namespace DeskFences
             catch { }
         }
 
-        private void ShowAboutDialog()
-        {
-            string ver = GetAppVersion();
-            int activeCount = Config != null ? DisplayProfileManager.GetActiveFences(Config.Fences).Count : 0;
-            int parkedCount = Config != null ? DisplayProfileManager.GetParkedFences(Config.Fences).Count : 0;
-            string detail = parkedCount > 0
-                ? string.Format("当前桌面显示 {0} 个卡片，另有 {1} 个暂存卡片将在切回大屏时自动恢复。", activeCount, parkedCount)
-                : string.Format("当前桌面共 {0} 个分区与功能卡片。", activeCount);
-            MessageBox.Show(
-                string.Format("DeskFences v{0}\nWindows 11 轻量原生桌面分区与功能卡片工具\n\n{1}\n配置文件：{2}",
-                    ver, detail, AppConfig.GetConfigPath()),
-                "关于 DeskFences",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Information);
-        }
-
         private bool SyncActiveProfileFromFinalCells(
             IEnumerable<DesktopIconInfo> icons,
             Dictionary<string, Point> finalCells,
@@ -3439,6 +3422,7 @@ namespace DeskFences
                 {
                     RefreshTrayVisuals();
                     foreach (var form in _forms.Values) form.RefreshVisuals();
+                    RefreshSettingsWindowIfOpen();
                     ScheduleWallpaperCheck(false, 320);
                 });
             }
@@ -3456,11 +3440,12 @@ namespace DeskFences
                 if (!form.IsInteracting)
                     form.RefreshVisuals();
             }
+            RefreshSettingsWindowIfOpen();
         }
 
         internal LiquidGlassOpticalEngine.OpticalSurface GetOpticalWallpaperSurface(Rectangle cardScreenRect)
         {
-            if (!DesktopReady || !_controller.IsOutOfProcessHost()) return null;
+            if (!DesktopReady || _controller == null || !_controller.IsOutOfProcessHost()) return null;
             bool isCached;
             var surface = LiquidGlassOpticalEngine.TryGetCachedSurfaceForRect(cardScreenRect, out isCached);
             if (isCached) return surface;
@@ -3561,16 +3546,19 @@ namespace DeskFences
         public void ApplyThemeToAll(string themeId)
         {
             string norm = FenceTheme.NormalizeThemeId(themeId);
+            bool autoSync = Config == null || Config.AutoSyncStyleTransparency;
             int recTransp = FenceTheme.GetRecommendedTransparencyPercent(norm);
             int recOpacity = Math.Max(0, Math.Min(100, 100 - recTransp));
             Config.GlobalThemeId = norm;
-            Config.GlobalOpacityPercent = recOpacity;
+            if (autoSync)
+                Config.GlobalOpacityPercent = recOpacity;
             if (Config.Fences != null)
             {
                 foreach (var fc in Config.Fences)
                 {
                     fc.ThemeId = norm;
-                    fc.SetOpacityPercent(recOpacity);
+                    if (autoSync)
+                        fc.SetOpacityPercent(recOpacity);
                 }
             }
             if (!_exiting) SaveConfig();
@@ -3580,6 +3568,7 @@ namespace DeskFences
                     form.RefreshVisuals();
             }
             RefreshTrayVisuals();
+            RefreshSettingsWindowIfOpen();
         }
 
         public void ApplyAccentColorToAll(string accentColorHex)
@@ -3598,6 +3587,7 @@ namespace DeskFences
                     form.RefreshVisuals();
             }
             RefreshTrayVisuals();
+            RefreshSettingsWindowIfOpen();
         }
 
         public void ApplyOpacityPercentToAll(int percent, bool save = true)
@@ -3616,6 +3606,7 @@ namespace DeskFences
                     form.RefreshVisuals();
             }
             if (save) RefreshTrayVisuals();
+            RefreshSettingsWindowIfOpen();
         }
 
         public void ApplyTransparencyPercentToAll(int transparencyPercent, bool save = true)
@@ -3655,9 +3646,12 @@ namespace DeskFences
 
         internal ContextMenuStrip BuildTrayContextMenu(float dpiScale, bool sysLight, Color accent)
         {
-            // Tray menu has checkable toggles (Lock, Hide, Startup), so use Win11's native 2-column
-            // ([✓] [Icon] [Label] [Hint]) layout — icons stay aligned right next to checkmarks!
+            // Streamlined Win11 Fluent 2 tray menu: primary "打开设置" entry on top (no redundant double-click hint),
+            // quick create + lock/hide actions, and dynamic parked-card shelter when needed.
             var menu = Win11MenuRenderer.CreateWin11Menu(sysLight, accent, dpiScale, true);
+            menu.Items.Add(Win11MenuRenderer.CreateMenuItem("打开设置", "\uE713", dpiScale, (s, e) => ShowSettingsWindow(0)));
+            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
+
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("框选区域新建分区", "\uE7A8", dpiScale, (s, e) => StartRegionDrawNewFence()));
             menu.Items.Add(Win11MenuRenderer.CreateMenuItem("新建空白分区", "\uE710", dpiScale, (s, e) => CreateNewFence()));
             var widgetSub = Win11MenuRenderer.CreateMenuItem("新建功能卡片", "\uF0E2", dpiScale);
@@ -3668,64 +3662,6 @@ namespace DeskFences
                 widgetSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem(winfo.MenuLabel, winfo.FluentGlyph, dpiScale, (s, e) => CreateWidgetCard(kind)));
             }
             menu.Items.Add(widgetSub);
-            menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-
-            string curThemeId = GetGlobalThemeId();
-            menu.Items.Add(Win11MenuRenderer.CreateStyleSubMenu(
-                curThemeId,
-                sysLight,
-                accent,
-                dpiScale,
-                tid => ApplyThemeToAll(tid)));
-
-            string curAccentNorm = GetGlobalAccentSetting();
-            var trayAccentSub = Win11MenuRenderer.CreateMenuItem("主题强调色", "\uE790", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(trayAccentSub, sysLight, accent, dpiScale, true);
-            foreach (var preset in FenceTheme.AccentPresetList)
-            {
-                string val = preset.Value;
-                Color swatch = preset.Swatch.IsEmpty ? NativeMethods.GetSystemAccentColor() : preset.Swatch;
-                var mi = Win11MenuRenderer.CreateMenuItem(preset.Name, null, dpiScale, (s, e) => ApplyAccentColorToAll(val));
-                mi.SwatchColor = swatch;
-                mi.IsRadioItem = true;
-                mi.Checked = string.Equals(curAccentNorm, val, StringComparison.OrdinalIgnoreCase);
-                trayAccentSub.DropDownItems.Add(mi);
-            }
-            trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-            trayAccentSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("自定义颜色…", "\uEF3C", dpiScale, (s, e) => PickGlobalCustomAccentColor()));
-            menu.Items.Add(trayAccentSub);
-
-            bool trayOpacityDirty = false;
-            OpacitySliderMenuHost trayOpacityHost;
-            var trayOpacitySub = Win11MenuRenderer.CreateOpacitySubMenu(
-                GetGlobalTransparencyPercent(),
-                sysLight,
-                accent,
-                dpiScale,
-                pct =>
-                {
-                    trayOpacityDirty = true;
-                    ApplyTransparencyPercentToAll(pct, false);
-                },
-                out trayOpacityHost);
-            menu.Items.Add(trayOpacitySub);
-            menu.Opening += (s, e) =>
-            {
-                int latestPct = GetGlobalTransparencyPercent();
-                string pctBadge = string.Format("{0}%", latestPct);
-                trayOpacitySub.HintText = pctBadge;
-                trayOpacitySub.LiveHintText = pctBadge;
-                if (trayOpacityHost != null && !trayOpacityHost.IsDisposed)
-                    trayOpacityHost.SliderControl.SetPercent(latestPct, false);
-            };
-            menu.Closed += (s, e) =>
-            {
-                if (trayOpacityDirty)
-                {
-                    trayOpacityDirty = false;
-                    if (!_exiting) SaveConfig();
-                }
-            };
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
             // Small-screen overflow shelter: shown dynamically whenever cards are parked on a constrained display
@@ -3751,41 +3687,13 @@ namespace DeskFences
                 menu.Items.Add(parkedSub);
             }
 
-            var layoutSub = Win11MenuRenderer.CreateMenuItem("屏幕与布局", "\uE7F4", dpiScale);
-            Win11MenuRenderer.StyleSubMenu(layoutSub, sysLight, accent, dpiScale, false);
-            _miProfileInfo = Win11MenuRenderer.CreateMenuItem("当前屏幕：检测中…", "\uE7F4", dpiScale);
-            _miProfileInfo.Enabled = false;
-            layoutSub.DropDownItems.Add(_miProfileInfo);
-            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("恢复当前屏幕布局", "\uE72C", dpiScale, (s, e) => ReapplyCurrentDisplayProfile()));
-            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("紧凑整理所有卡片", "\uE8A9", dpiScale, (s, e) => CompactRelayoutCurrentScreen()));
-            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-            layoutSub.DropDownItems.Add(Win11MenuRenderer.CreateMenuItem("打开配置目录", "\uE838", dpiScale, (s, e) => OpenConfigFolder()));
-            menu.Items.Add(layoutSub);
-
-            _miLock = Win11MenuRenderer.CreateMenuItem("锁定分区位置与大小", "\uE72E", dpiScale, (s, e) =>
-            {
-                Config.Locked = !Config.Locked;
-                SaveConfig();
-                UpdateTrayStates();
-            });
+            _miLock = Win11MenuRenderer.CreateMenuItem("锁定位置与大小", "\uE72E", dpiScale, (s, e) => SetLocked(!IsLocked));
             menu.Items.Add(_miLock);
 
-            _miHideAll = Win11MenuRenderer.CreateMenuItem("隐藏所有桌面卡片", "\uED1A", dpiScale, (s, e) =>
-            {
-                _fencesHiddenByUser = !_fencesHiddenByUser;
-                SyncDesktopVisibility();
-                UpdateTrayStates();
-            });
+            _miHideAll = Win11MenuRenderer.CreateMenuItem("隐藏所有桌面卡片", "\uED1A", dpiScale, (s, e) => SetHiddenByUser(!IsHiddenByUser));
             menu.Items.Add(_miHideAll);
 
-            _miStartup = Win11MenuRenderer.CreateMenuItem("开机自动启动", "\uE7B5", dpiScale, (s, e) => ToggleStartup());
-            menu.Items.Add(_miStartup);
-
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
-            var aboutMi = Win11MenuRenderer.CreateMenuItem("关于 DeskFences", "\uE946", dpiScale, (s, e) => ShowAboutDialog());
-            aboutMi.HintText = "v" + GetAppVersion();
-            menu.Items.Add(aboutMi);
 
             var exitMi = Win11MenuRenderer.CreateMenuItem("退出 DeskFences", "\uE7E8", dpiScale, (s, e) => ExitApplication());
             exitMi.IsDestructive = true;
@@ -3793,7 +3701,7 @@ namespace DeskFences
             return menu;
         }
 
-        private static string GetAppVersion()
+        internal static string GetAppVersion()
         {
             var attrs = typeof(FenceManager).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false);
             if (attrs != null && attrs.Length > 0)
@@ -3803,6 +3711,259 @@ namespace DeskFences
             }
             var v = typeof(FenceManager).Assembly.GetName().Version;
             return v != null ? string.Format("{0}.{1}.{2}", v.Major, v.Minor, v.Build) : "1.0.0";
+        }
+
+        internal bool IsLocked { get { return Config != null && Config.Locked; } }
+        internal bool IsHiddenByUser { get { return _fencesHiddenByUser; } }
+        internal bool AutoSyncStyleTransparency { get { return Config == null || Config.AutoSyncStyleTransparency; } }
+        internal bool AllowSqueezeOnCreate { get { return Config == null || Config.AllowSqueezeOnCreate; } }
+        internal bool IsStartupEnabledPublic() { return IsStartupEnabled(); }
+        internal void OpenConfigFolderPublic() { OpenConfigFolder(); }
+
+        internal void SetLocked(bool locked)
+        {
+            if (Config == null) return;
+            if (Config.Locked == locked) return;
+            Config.Locked = locked;
+            if (!_exiting) SaveConfig();
+            UpdateTrayStates();
+            RefreshSettingsWindowIfOpen();
+        }
+
+        internal void SetHiddenByUser(bool hidden)
+        {
+            if (_fencesHiddenByUser == hidden) return;
+            _fencesHiddenByUser = hidden;
+            SyncDesktopVisibility();
+            UpdateTrayStates();
+            RefreshSettingsWindowIfOpen();
+        }
+
+        internal void SetAutoSyncStyleTransparency(bool enabled)
+        {
+            if (Config == null) return;
+            if (Config.AutoSyncStyleTransparency == enabled) return;
+            Config.AutoSyncStyleTransparency = enabled;
+            if (!_exiting) SaveConfig();
+            RefreshSettingsWindowIfOpen();
+        }
+
+        internal void SetAllowSqueezeOnCreate(bool enabled)
+        {
+            if (Config == null) return;
+            if (Config.AllowSqueezeOnCreate == enabled) return;
+            Config.AllowSqueezeOnCreate = enabled;
+            if (!_exiting) SaveConfig();
+            RefreshSettingsWindowIfOpen();
+        }
+
+        internal bool SetStartupEnabled(bool enabled)
+        {
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(StartupRegKey, true))
+                {
+                    if (key == null) return IsStartupEnabled();
+                    if (enabled)
+                        key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
+                    else
+                        key.DeleteValue(AppName, false);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show("设置开机自启动失败：\n" + ex.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            UpdateTrayStates();
+            RefreshSettingsWindowIfOpen();
+            return IsStartupEnabled();
+        }
+
+        internal void RefreshWallpaperSamplingNow()
+        {
+            if (_exiting) return;
+            DesktopWallpaperCache.Invalidate();
+            ScheduleWallpaperCheck(true, 10);
+        }
+
+        internal void LocateFenceOnDesktop(string fenceId)
+        {
+            if (string.IsNullOrEmpty(fenceId) || _forms == null) return;
+            if (_fencesHiddenByUser)
+                SetHiddenByUser(false);
+            FenceChromeForm form;
+            if (_forms.TryGetValue(fenceId, out form) && form != null && !form.IsDisposed && form.IsHandleCreated)
+            {
+                form.TriggerLocatePulse();
+            }
+        }
+
+        internal bool RenameFence(string fenceId, string newTitle)
+        {
+            if (string.IsNullOrEmpty(fenceId) || string.IsNullOrWhiteSpace(newTitle) || Config == null)
+                return false;
+            var fc = Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal));
+            if (fc == null) return false;
+            fc.Title = newTitle.Trim();
+            if (!_exiting) SaveConfig();
+            FenceChromeForm form;
+            if (_forms != null && _forms.TryGetValue(fenceId, out form) && form != null && !form.IsDisposed && form.IsHandleCreated)
+                form.RedrawLayeredSurface();
+            RefreshTrayVisuals();
+            RefreshSettingsWindowIfOpen();
+            return true;
+        }
+
+        internal bool DeleteSavedDisplayProfile(string profileKey)
+        {
+            if (string.IsNullOrEmpty(profileKey) || Config == null || Config.DisplayProfiles == null)
+                return false;
+            if (string.Equals(Config.ActiveProfileKey, profileKey, StringComparison.OrdinalIgnoreCase))
+                return false;
+            if (!Config.DisplayProfiles.Remove(profileKey))
+                return false;
+            if (!_exiting) SaveConfig();
+            RefreshSettingsWindowIfOpen();
+            return true;
+        }
+
+        internal bool ExportConfigToFile(string destPath, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(destPath) || Config == null)
+            {
+                error = "导出路径无效。";
+                return false;
+            }
+            try
+            {
+                Config.Save(destPath);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        internal bool ImportConfigFromFile(string srcPath, out string error)
+        {
+            error = null;
+            if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath))
+            {
+                error = "未找到指定的配置文件。";
+                return false;
+            }
+            try
+            {
+                AppConfig imported = AppConfig.Load(srcPath);
+                if (imported == null)
+                {
+                    error = "配置文件内容为空。";
+                    return false;
+                }
+                Config = imported;
+                if (!_exiting) SaveConfig();
+                if (DesktopReady && _controller != null && _controller.ListView != IntPtr.Zero)
+                {
+                    var icons = _controller.GetAllIcons(false);
+                    var m = _controller.GetGridMetrics(icons);
+                    ApplyDisplayProfileOnHostRefresh(icons, m, true, true);
+                    RebuildAllForms(m);
+                    SyncWidgetTimerState();
+                }
+                RefreshTrayVisuals();
+                RefreshSettingsWindowIfOpen();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        internal void ResetAppearanceToDefault()
+        {
+            if (Config == null) return;
+            Config.AutoSyncStyleTransparency = true;
+            Config.GlobalAccentColorHex = "";
+            if (Config.Fences != null)
+            {
+                foreach (var fc in Config.Fences)
+                    fc.AccentColorHex = "";
+            }
+            ApplyThemeToAll("liquid_clear");
+        }
+
+        internal string GetCurrentDisplaySummary()
+        {
+            try
+            {
+                Screen[] screens = Screen.AllScreens;
+                if (screens == null || screens.Length == 0) return "单屏模式";
+                var parts = new List<string>(screens.Length);
+                for (int i = 0; i < screens.Length; i++)
+                {
+                    Screen s = screens[i];
+                    Rectangle b = s.Bounds;
+                    int dpiPct = (int)Math.Round(NativeMethods.GetDpiScaleForPoint(new Point(b.Left + b.Width / 2, b.Top + b.Height / 2)) * 100f);
+                    string tag = s.Primary ? "主屏" : ("副屏" + (i + 1));
+                    parts.Add(string.Format("{0} {1}×{2} ({3}%)", tag, b.Width, b.Height, dpiPct));
+                }
+                string prefix = screens.Length == 1 ? "单屏模式" : (screens.Length == 2 ? "双屏模式" : (screens.Length + " 屏模式"));
+                return prefix + " · " + string.Join(" + ", parts);
+            }
+            catch { return "单屏模式"; }
+        }
+
+        internal string GetWinDDiagLogPath()
+        {
+            try
+            {
+                string path = Path.Combine(Path.GetTempPath(), "DeskFences_wind_diag.log");
+                return File.Exists(path) ? path : null;
+            }
+            catch { return null; }
+        }
+
+        internal void ShowSettingsWindow(int initialTab = 0)
+        {
+            if (_exiting) return;
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                _settingsForm.SelectTab(initialTab);
+                _settingsForm.RefreshFromManager();
+                if (_settingsForm.WindowState == FormWindowState.Minimized)
+                    _settingsForm.WindowState = FormWindowState.Normal;
+                if (!_settingsForm.Visible)
+                    _settingsForm.Show();
+                _settingsForm.BringToFront();
+                _settingsForm.Activate();
+                return;
+            }
+            _settingsForm = new SettingsForm(this, initialTab);
+            _settingsForm.FormClosed += (s, e) =>
+            {
+                if (ReferenceEquals(_settingsForm, s))
+                    _settingsForm = null;
+            };
+            _settingsForm.Show();
+            _settingsForm.Activate();
+        }
+
+        internal void RefreshSettingsWindowIfOpen()
+        {
+            if (_exiting || _settingsForm == null || _settingsForm.IsDisposed) return;
+            try
+            {
+                if (_settingsForm.InvokeRequired)
+                    _settingsForm.BeginInvoke((Action)(() => { if (_settingsForm != null && !_settingsForm.IsDisposed) _settingsForm.RefreshFromManager(); }));
+                else
+                    _settingsForm.RefreshFromManager();
+            }
+            catch { }
         }
 
         private NotifyIcon CreateTrayIcon()
@@ -3823,7 +3984,7 @@ namespace DeskFences
                 ContextMenuStrip = _trayMenu,
                 Visible = true
             };
-            icon.DoubleClick += (s, e) => StartRegionDrawNewFence();
+            icon.DoubleClick += (s, e) => ShowSettingsWindow(0);
             return icon;
         }
 
@@ -3846,6 +4007,7 @@ namespace DeskFences
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Icon = _trayAppIcon;
             UpdateTrayStates();
+            RefreshSettingsWindowIfOpen();
             if (oldMenu != null)
             {
                 if (_uiInvoker != null && _uiInvoker.IsHandleCreated && !_exiting)
@@ -3900,25 +4062,9 @@ namespace DeskFences
 
         private void UpdateTrayStates()
         {
-            if (_miProfileInfo != null)
-            {
-                string label = "默认";
-                DisplayProfile active;
-                if (Config != null && Config.DisplayProfiles != null &&
-                    !string.IsNullOrEmpty(Config.ActiveProfileKey) &&
-                    Config.DisplayProfiles.TryGetValue(Config.ActiveProfileKey, out active) &&
-                    active != null && !string.IsNullOrEmpty(active.Label))
-                {
-                    label = active.Label;
-                }
-                int parkedCount = Config != null ? DisplayProfileManager.GetParkedFences(Config.Fences).Count : 0;
-                _miProfileInfo.Text = parkedCount > 0
-                    ? string.Format("当前：{0}（暂存 {1}）", label, parkedCount)
-                    : string.Format("当前：{0}", label);
-            }
-            if (_miLock != null) _miLock.Checked = Config.Locked;
+            if (_miLock != null && Config != null) _miLock.Checked = Config.Locked;
             if (_miHideAll != null) _miHideAll.Checked = _fencesHiddenByUser;
-            if (_miStartup != null) _miStartup.Checked = IsStartupEnabled();
+            RefreshSettingsWindowIfOpen();
         }
 
         private void CreateDefaultInitialFence(DesktopGridMetrics m, List<DesktopIconInfo> icons = null)
@@ -7176,7 +7322,8 @@ namespace DeskFences
             Size preferredSize,
             DesktopGridMetrics metrics,
             float dpi,
-            Size? minSize = null)
+            Size? minSize = null,
+            bool allowSqueezeFallback = true)
         {
             if (areas == null || areas.Length == 0) return Rectangle.Empty;
             var others = existingFences != null ? existingFences.ToList() : new List<FenceConfig>();
@@ -7219,8 +7366,9 @@ namespace DeskFences
                 Rectangle fb = MonitorGrid.FenceOuterBounds(area, areas);
 
                 // Pass 0: strictly unsqueezed placements (squeezedSides == 0, neither new nor existing cards squeezed).
-                // Pass 1: squeezed fallback ONLY when no unsqueezed placement of any valid size fits on this monitor.
-                for (int pass = 0; pass < 2; pass++)
+                // Pass 1: squeezed fallback ONLY when allowed and no unsqueezed placement of any valid size fits on this monitor.
+                int passCount = allowSqueezeFallback ? 2 : 1;
+                for (int pass = 0; pass < passCount; pass++)
                 {
                     bool allowSqueeze = (pass == 1);
                     foreach (var sz in candidateSizes)
@@ -7419,7 +7567,7 @@ namespace DeskFences
             var occupiedIconCells = BuildOccupiedIconCells(icons, m);
 
             Rectangle fitted = FindIconFreeFencePlacement(
-                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi);
+                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi, null, AllowSqueezeOnCreate);
 
             if (fitted.IsEmpty)
             {
@@ -7518,7 +7666,7 @@ namespace DeskFences
             var occupiedIconCells = BuildOccupiedIconCells(icons, m);
 
             Rectangle fitted = FindIconFreeFencePlacement(
-                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi, minSize);
+                Config.Fences, occupiedIconCells, areas, preferred, desired, size, m, dpi, minSize, AllowSqueezeOnCreate);
 
             if (fitted.IsEmpty)
             {
@@ -7887,6 +8035,7 @@ namespace DeskFences
             if (_lastGridMetrics.CellWidth > 0)
                 DisplayProfileManager.CaptureCurrentProfile(Config, MonitorGrid.GetAreas(_lastGridMetrics), null, _lastGridMetrics, true);
             SaveConfig();
+            RefreshSettingsWindowIfOpen();
         }
 
         private bool _savePending;
@@ -7932,26 +8081,6 @@ namespace DeskFences
                 }
             }
             catch { return false; }
-        }
-
-        private void ToggleStartup()
-        {
-            try
-            {
-                using (var key = Registry.CurrentUser.OpenSubKey(StartupRegKey, true))
-                {
-                    if (key == null) return;
-                    if (IsStartupEnabled())
-                        key.DeleteValue(AppName, false);
-                    else
-                        key.SetValue(AppName, "\"" + Application.ExecutablePath + "\"");
-                }
-            }
-            catch (Exception ex)
-            {
-                MessageBox.Show("设置开机自启动失败：\n" + ex.Message, AppName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }
-            UpdateTrayStates();
         }
 
         public void ExitApplication()
@@ -8020,6 +8149,11 @@ namespace DeskFences
                 _commonDesktopWatcher = null;
             }
             CloseFenceForms();
+            if (_settingsForm != null && !_settingsForm.IsDisposed)
+            {
+                try { _settingsForm.Close(); _settingsForm.Dispose(); } catch { }
+                _settingsForm = null;
+            }
             _burstWatchTimer.Dispose();
             _iconAnimTimer.Dispose();
             if (_displayChangeTimer != null) _displayChangeTimer.Dispose();

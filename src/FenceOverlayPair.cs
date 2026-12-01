@@ -2392,6 +2392,16 @@ namespace DeskFences
             cur += vel * dt;
         }
 
+        private double _locatePulseRemainingMs;
+
+        internal void TriggerLocatePulse()
+        {
+            if (IsDisposed || !IsHandleCreated || !_desktopVisible) return;
+            _locatePulseRemainingMs = 950.0;
+            EnsureHoverFxRunning();
+            RedrawLayeredSurface();
+        }
+
         private void StopHoverFx(bool resetInstant = false)
         {
             if (_hoverFxTimer != null && _hoverFxTimer.Enabled)
@@ -2403,6 +2413,7 @@ namespace DeskFences
                 _menuPillScale = 1.0;
                 _menuPillVel = 0.0;
                 _menuPillTargetScale = 1.0;
+                _locatePulseRemainingMs = 0.0;
             }
         }
 
@@ -2424,7 +2435,8 @@ namespace DeskFences
                 StopHoverFx(true);
                 return;
             }
-            if (FenceTheme.Resolve(Config).StyleKind != CardStyleKind.LiquidGlass)
+            bool isLiquid = FenceTheme.Resolve(Config).StyleKind == CardStyleKind.LiquidGlass;
+            if (!isLiquid && _locatePulseRemainingMs <= 0.0)
             {
                 StopHoverFx(true);
                 return;
@@ -2433,7 +2445,10 @@ namespace DeskFences
             double dt = Math.Min(0.035, Math.Max(0.004, (nowMs - _hoverFxLastMs) / 1000.0));
             _hoverFxLastMs = nowMs;
 
-            double targetAlpha = _hoverHeaderActive ? 1.0 : 0.0;
+            if (_locatePulseRemainingMs > 0.0)
+                _locatePulseRemainingMs = Math.Max(0.0, _locatePulseRemainingMs - dt * 1000.0);
+
+            double targetAlpha = (isLiquid && _hoverHeaderActive) ? 1.0 : 0.0;
             double blendA = 1.0 - Math.Exp(-16.0 * dt);
             _hoverSheenAlpha += (targetAlpha - _hoverSheenAlpha) * blendA;
             double blendX = 1.0 - Math.Exp(-20.0 * dt);
@@ -2443,6 +2458,7 @@ namespace DeskFences
             StepUnderdampedSpring(ref _menuPillScale, ref _menuPillVel, _menuPillTargetScale, 28.0, 0.58, dt);
 
             bool settled =
+                _locatePulseRemainingMs <= 0.0 &&
                 Math.Abs(targetAlpha - _hoverSheenAlpha) < 0.01 &&
                 (!_hoverHeaderActive || Math.Abs(_hoverSheenTargetX - _hoverSheenX) < 0.8) &&
                 Math.Abs(_menuPillTargetScale - _menuPillScale) < 0.004 &&
@@ -4818,6 +4834,20 @@ namespace DeskFences
                 }
             }
             g.Restore(menuClipSt);
+            if (_locatePulseRemainingMs > 1.0 && w > 8 && h > 8)
+            {
+                double frac = Math.Max(0.0, Math.Min(1.0, _locatePulseRemainingMs / 950.0));
+                double wave = Math.Abs(Math.Sin(frac * Math.PI * 2.0));
+                int alpha = Math.Min(245, Math.Max(0, (int)Math.Round(240.0 * wave * Math.Min(1.0, frac * 2.0))));
+                if (alpha > 8)
+                {
+                    float pw = Math.Max(2.2f, 2.6f * DpiScale);
+                    Rectangle pulseR = new Rectangle(1, 1, Math.Max(4, w - 3), Math.Max(4, h - 3));
+                    using (GraphicsPath pulsePath = CreateRoundRectPath(pulseR, Math.Max(2, cr - 1)))
+                    using (Pen pulsePen = new Pen(Color.FromArgb(alpha, theme.AccentColor), pw))
+                        g.DrawPath(pulsePen, pulsePath);
+                }
+            }
             } // end using (fullSurfPath)
         }
 
@@ -6240,6 +6270,7 @@ namespace DeskFences
                     {
                         Config.Title = val;
                         _manager.SaveConfig();
+                        _manager.RefreshSettingsWindowIfOpen();
                     }
                 }
                 _isHeaderRenaming = false;

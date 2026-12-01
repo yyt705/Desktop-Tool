@@ -1153,6 +1153,8 @@ namespace DeskFences
         public string GlobalThemeId { get; set; }
         public string GlobalAccentColorHex { get; set; }
         public int? GlobalOpacityPercent { get; set; }
+        public bool AutoSyncStyleTransparency { get; set; }
+        public bool AllowSqueezeOnCreate { get; set; }
 
         public AppConfig()
         {
@@ -1162,6 +1164,8 @@ namespace DeskFences
             GlobalThemeId = null;
             GlobalAccentColorHex = null;
             GlobalOpacityPercent = null;
+            AutoSyncStyleTransparency = true;
+            AllowSqueezeOnCreate = true;
         }
 
         public static string GetConfigPath()

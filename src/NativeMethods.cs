@@ -115,9 +115,12 @@ namespace DeskFences
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_BORDER_COLOR = 34;
+        public const int DWMWA_CAPTION_COLOR = 35;
+        public const int DWMWA_TEXT_COLOR = 36;
         public const int DWMWA_SYSTEMBACKDROP_TYPE = 38;
         public const int DWMWCP_ROUND = 2;
         public const int DWMWCP_ROUNDSMALL = 3;
+        public const int DWMSBT_MAINWINDOW = 2;
         public const int DWMSBT_TRANSIENTWINDOW = 3;
         public const int DWMWA_COLOR_NONE = unchecked((int)0xFFFFFFFE);
         public const int WM_GETMINMAXINFO = 0x0024;
@@ -1753,6 +1756,40 @@ namespace DeskFences
                 DwmExtendFrameIntoClientArea(hwnd, ref zero);
                 if (capStyle != origStyle)
                     SetWindowLongPtr(hwnd, GWL_STYLE, new IntPtr(origStyle));
+                return false;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Applies authentic Windows 11 Mica (DWMSBT_MAINWINDOW) + rounded corners + Light/Dark immersive
+        /// caption to standard application windows (e.g. SettingsForm). Returns false gracefully when DWM
+        /// composition or Windows 11 22H2+ Mica backdrop is unavailable.
+        /// </summary>
+        public static bool ApplyWin11MicaBackdrop(IntPtr hwnd, bool isLight)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero || !IsWindow(hwnd)) return false;
+                bool compEnabled;
+                if (DwmIsCompositionEnabled(out compEnabled) != 0 || !compEnabled)
+                    return false;
+
+                int dark = isLight ? 0 : 1;
+                DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+                int corner = DWMWCP_ROUND;
+                DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+
+                var margins = new MARGINS { cxLeftWidth = -1, cxRightWidth = -1, cyTopHeight = -1, cyBottomHeight = -1 };
+                if (DwmExtendFrameIntoClientArea(hwnd, ref margins) != 0)
+                    return false;
+
+                int backdrop = DWMSBT_MAINWINDOW;
+                if (DwmSetWindowAttribute(hwnd, DWMWA_SYSTEMBACKDROP_TYPE, ref backdrop, sizeof(int)) == 0)
+                    return true;
+
+                var zero = new MARGINS();
+                DwmExtendFrameIntoClientArea(hwnd, ref zero);
                 return false;
             }
             catch { return false; }
