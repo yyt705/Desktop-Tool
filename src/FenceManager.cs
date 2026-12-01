@@ -319,6 +319,9 @@ namespace DeskFences
         private NativeMethods.WinEventDelegate _minWinEventProc;
         private IntPtr _minWinEventHook = IntPtr.Zero;
         private Timer _zOrderRepairTimer;
+        private Timer _winDBurstTimer;
+        private double _winDBurstUntilMs = -1;
+        private bool _winDBurstHighResHeld;
         private FileSystemWatcher _desktopWatcher;
         private FileSystemWatcher _commonDesktopWatcher;
         private long _burstUntilMs = -1;
@@ -550,29 +553,6 @@ namespace DeskFences
                 hwnd.ToInt64(), cls, vis ? 1 : 0, ic ? 1 : 0, clk ? 1 : 0, ex);
         }
 
-        private string DescribeVisibleNeighborsAroundOwner(IntPtr owner)
-        {
-            var above = new List<string>(3);
-            IntPtr cur = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDPREV);
-            int guard = 0;
-            while (cur != IntPtr.Zero && above.Count < 3 && guard++ < 128)
-            {
-                if (NativeMethods.IsWindowVisible(cur) && !NativeMethods.IsWindowCloaked(cur))
-                    above.Add(DescribeWindowBrief(cur));
-                cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
-            }
-            var below = new List<string>(3);
-            cur = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDNEXT);
-            guard = 0;
-            while (cur != IntPtr.Zero && below.Count < 3 && guard++ < 128)
-            {
-                if (NativeMethods.IsWindowVisible(cur) && !NativeMethods.IsWindowCloaked(cur))
-                    below.Add(DescribeWindowBrief(cur));
-                cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDNEXT);
-            }
-            return string.Format("above=[{0}] | below=[{1}]", string.Join(", ", above), string.Join(", ", below));
-        }
-
         private class IconSlideTrack
         {
             public DesktopIconInfo IconInfo;
@@ -712,7 +692,10 @@ namespace DeskFences
                             {
                                 RecordWinDDiag("KEY_UI fg=" + DescribeWindowBrief(NativeMethods.GetForegroundWindow()));
                                 if (DesktopReady && !_isMutatingFence && !_isDrawingRegion)
+                                {
                                     EnsureChromeAboveDesktop(false, "key");
+                                    StartWinDBurstWatch(110.0);
+                                }
                                 ScheduleZOrderRepairFollowUp(true);
                             }));
                         }
@@ -1895,10 +1878,80 @@ namespace DeskFences
                 try { NativeMethods.UnhookWinEvent(_minWinEventHook); } catch { }
                 _minWinEventHook = IntPtr.Zero;
             }
+            StopWinDBurstWatch();
+            if (_winDBurstTimer != null)
+            {
+                try { _winDBurstTimer.Dispose(); } catch { }
+                _winDBurstTimer = null;
+            }
             if (_zOrderRepairTimer != null)
             {
                 try { _zOrderRepairTimer.Stop(); _zOrderRepairTimer.Dispose(); } catch { }
                 _zOrderRepairTimer = null;
+            }
+        }
+
+        private void StartWinDBurstWatch(double durationMs)
+        {
+            if (_exiting || _forms == null || _forms.Count == 0) return;
+            double now = _sessionClock.Elapsed.TotalMilliseconds;
+            _winDBurstUntilMs = Math.Max(_winDBurstUntilMs, now + durationMs);
+            if (!_winDBurstHighResHeld)
+            {
+                NativeMethods.AcquireHighResTimer();
+                _winDBurstHighResHeld = true;
+            }
+            if (_winDBurstTimer == null)
+            {
+                _winDBurstTimer = new Timer { Interval = 1 };
+                _winDBurstTimer.Tick += OnWinDBurstTimerTick;
+            }
+            if (!_winDBurstTimer.Enabled)
+                _winDBurstTimer.Start();
+        }
+
+        private void StopWinDBurstWatch()
+        {
+            _winDBurstUntilMs = -1;
+            if (_winDBurstTimer != null && _winDBurstTimer.Enabled)
+            {
+                try { _winDBurstTimer.Stop(); } catch { }
+            }
+            if (_winDBurstHighResHeld)
+            {
+                _winDBurstHighResHeld = false;
+                NativeMethods.ReleaseHighResTimer();
+            }
+        }
+
+        private void OnWinDBurstTimerTick(object sender, EventArgs e)
+        {
+            if (_exiting || !DesktopReady || _isMutatingFence || _isDrawingRegion || _forms.Count == 0 ||
+                _sessionClock.Elapsed.TotalMilliseconds > _winDBurstUntilMs)
+            {
+                StopWinDBurstWatch();
+                return;
+            }
+            IntPtr owner = GetDesktopOwner();
+            if (owner == IntPtr.Zero || !NativeMethods.IsWindow(owner))
+            {
+                StopWinDBurstWatch();
+                return;
+            }
+            bool anyBehind = false;
+            foreach (var form in _forms.Values)
+            {
+                if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting) continue;
+                if (IsWindowBehindDesktop(form.Handle, owner))
+                {
+                    anyBehind = true;
+                    break;
+                }
+            }
+            if (anyBehind)
+            {
+                EnsureChromeAboveDesktop(false, "burst1ms");
+                StopWinDBurstWatch();
             }
         }
 
@@ -1972,6 +2025,8 @@ namespace DeskFences
             // Repair ONLY windows that actually slipped out of Z-order (never force-churn already-aligned
             // fences, avoiding any 1-frame flicker during Win+D's atomic owned-window raise).
             EnsureChromeAboveDesktop(false, isDesktopFg ? "fgDesk" : "fgApp");
+            if (isDesktopFg)
+                StartWinDBurstWatch(95.0);
             ScheduleZOrderRepairFollowUp(isDesktopFg);
         }
 
@@ -2259,9 +2314,12 @@ namespace DeskFences
             if (desktopOwner == IntPtr.Zero || !NativeMethods.IsWindow(desktopOwner))
                 return NativeMethods.HWND_BOTTOM;
 
+            // Real Windows 11 desktops with Chrome/Electron/IDE/Office often hold 800-2500 hidden/tool/iconic
+            // top-level HWNDs between Progman and visible apps: use a generous 16384 cycle guard so we NEVER
+            // truncate early and falsely return HWND_TOP above an open Explorer/app window!
             IntPtr cur = NativeMethods.GetWindow(desktopOwner, NativeMethods.GW_HWNDPREV);
             int steps = 0;
-            while (cur != IntPtr.Zero && steps++ < 512)
+            while (cur != IntPtr.Zero && steps++ < 16384)
             {
                 if (cur != selfHwnd && IsExternalNormalAppWindow(cur, isOwnOverlay))
                     return cur;
@@ -2282,7 +2340,7 @@ namespace DeskFences
 
             IntPtr up = NativeMethods.GetWindow(chromeHwnd, NativeMethods.GW_HWNDPREV);
             int steps = 0;
-            while (up != IntPtr.Zero && steps++ < 512)
+            while (up != IntPtr.Zero && steps++ < 16384)
             {
                 if (up == desktopOwner) return true;
                 up = NativeMethods.GetWindow(up, NativeMethods.GW_HWNDPREV);
@@ -2325,7 +2383,7 @@ namespace DeskFences
             // normal app window sits BETWEEN chromeHwnd and desktopOwner, chromeHwnd drifted above an app!
             IntPtr down = NativeMethods.GetWindow(chromeHwnd, NativeMethods.GW_HWNDNEXT);
             int steps = 0;
-            while (down != IntPtr.Zero && down != desktopOwner && steps++ < 512)
+            while (down != IntPtr.Zero && down != desktopOwner && steps++ < 16384)
             {
                 if (IsExternalNormalAppWindow(down, isOwnOverlay))
                 {
@@ -2379,13 +2437,15 @@ namespace DeskFences
                 return;
 
             double t0 = IsWinDDiagActive ? _sessionClock.Elapsed.TotalMilliseconds : 0;
-            int behindCnt = 0, aboveAppCnt = 0, minCnt = 0, hidCnt = 0;
+            int behindCnt = 0, aboveAppCnt = 0, minCnt = 0, hidCnt = 0, ownOkCnt = 0;
             IntPtr firstBlocker = IntPtr.Zero;
             List<FenceChromeForm> batchLift = null;
             foreach (var form in _forms.Values)
             {
                 if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting)
                     continue;
+                if (form.EnsureDesktopOwnership())
+                    ownOkCnt++;
                 bool minimized = NativeMethods.IsIconic(form.Handle);
                 bool hidden = !NativeMethods.IsWindowVisible(form.Handle);
                 if (minimized || hidden)
@@ -2393,6 +2453,7 @@ namespace DeskFences
                     if (minimized) minCnt++;
                     if (hidden) hidCnt++;
                     NativeMethods.ShowWindow(form.Handle, NativeMethods.SW_SHOWNOACTIVATE);
+                    form.EnsureDesktopOwnership();
                     form.RedrawLayeredSurface();
                     form.SyncBackdrop();
                     if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
@@ -2421,16 +2482,18 @@ namespace DeskFences
             if (batchLift == null || batchLift.Count == 0)
             {
                 if (IsWinDDiagActive)
-                    RecordWinDDiag("ENSURE src=" + source + " lift=0/" + _forms.Count);
+                    RecordWinDDiag(string.Format("ENSURE src={0} lift=0/{1} ownOk={2}", source, _forms.Count, ownOkCnt));
                 return;
             }
-
-            OpenWinDDiagWindow("ENSURE_" + source, false);
-            string preNeighbors = DescribeVisibleNeighborsAroundOwner(owner);
 
             // Lift ALL misplaced fence headers atomically in ONE DWM transaction via BeginDeferWindowPos
             // so Win+D transitions never flash individual headers sequentially across frames!
             IntPtr after = ComputeChromeInsertAfterForOwner(owner, IntPtr.Zero, IsOwnOverlayWindow);
+            // Mathematical anti-float guard: if cards drifted ABOVE a visible normal app window (behindCnt==0),
+            // NEVER lift them back to HWND_TOP — anchor strictly below that app window!
+            if (behindCnt == 0 && aboveAppCnt > 0 && after == NativeMethods.HWND_TOP && firstBlocker != IntPtr.Zero)
+                after = firstBlocker;
+
             const uint swpFlags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
                                   NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
 
@@ -2481,14 +2544,15 @@ namespace DeskFences
                 }
             }
 
-            double dur = t0 > 0 ? (_sessionClock.Elapsed.TotalMilliseconds - t0) : 0;
-            RecordWinDDiag(string.Format(
-                "ENSURE src={0} lift={1}/{2} (behind={3} aboveApp={4}{5} min={6} hid={7}) after={8} stillBehind={9} bdTouch={10} dur={11:F2}ms",
-                source, batchLift.Count, _forms.Count, behindCnt, aboveAppCnt,
-                firstBlocker != IntPtr.Zero ? "[" + DescribeWindowBrief(firstBlocker) + "]" : "",
-                minCnt, hidCnt, DescribeWindowBrief(after), stillBehindCnt, bdTouch, dur));
-            RecordWinDDiag("  PRE : " + preNeighbors);
-            RecordWinDDiag("  POST: " + DescribeVisibleNeighborsAroundOwner(owner));
+            if (IsWinDDiagActive)
+            {
+                double dur = t0 > 0 ? (_sessionClock.Elapsed.TotalMilliseconds - t0) : 0;
+                RecordWinDDiag(string.Format(
+                    "ENSURE src={0} lift={1}/{2} ownOk={3} (behind={4} aboveApp={5}{6} min={7} hid={8}) after={9} stillBehind={10} bdTouch={11} dur={12:F2}ms",
+                    source, batchLift.Count, _forms.Count, ownOkCnt, behindCnt, aboveAppCnt,
+                    firstBlocker != IntPtr.Zero ? "[" + DescribeWindowBrief(firstBlocker) + "]" : "",
+                    minCnt, hidCnt, DescribeWindowBrief(after), stillBehindCnt, bdTouch, dur));
+            }
         }
 
         internal void EnsureSiblingChromesAboveDesktop(IntPtr interactingHwnd)

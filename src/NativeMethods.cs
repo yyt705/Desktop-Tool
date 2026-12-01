@@ -20,6 +20,8 @@ namespace DeskFences
         public const int WM_NCCALCSIZE = 0x0083;
         public const int WM_DPICHANGED = 0x02E0;
         public const uint GW_HWNDNEXT = 2;
+        public const uint GW_HWNDPREV = 3;
+        public const uint GW_OWNER = 4;
         public const uint GW_CHILD = 5;
         public const uint MONITOR_DEFAULTTONEAREST = 2;
 
@@ -42,7 +44,6 @@ namespace DeskFences
         public static readonly IntPtr HWND_TOP = IntPtr.Zero;
         public static readonly IntPtr HWND_BOTTOM = new IntPtr(1);
         public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
-        public const uint GW_HWNDPREV = 3;
         public const int SW_SHOWNOACTIVATE = 4;
         public const int WM_SYSCOMMAND = 0x0112;
         public const int SC_MINIMIZE = 0xF020;

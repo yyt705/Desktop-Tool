@@ -840,6 +840,10 @@ namespace DeskFences
                 Application.DoEvents();
                 Check(!acrylicMenu.Visible && !acrylicMenu.HasOutsideClickHook,
                     "WM_ACTIVATEAPP(0) must close Win11AcrylicMenu and immediately unhook the temporary outside-click hook!");
+                var mmfType = typeof(ToolStripManager).GetNestedType("ModalMenuFilter", BindingFlags.NonPublic);
+                bool stillInMenuMode = mmfType != null && (bool)mmfType.GetProperty("InMenuMode", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public).GetValue(null, null);
+                Check(!stillInMenuMode,
+                    "Closing the last Win11AcrylicMenu via WM_ACTIVATEAPP(0) must immediately exit WinForms ModalMenuFilter (no dangling WH_GETMESSAGE hook!).");
                 Check(ctrl.CurrentPercent == 35 && lastSliderPct == 35,
                     "Dismissing open menu with pending numeric input '35' must automatically commit 35%!");
             }
@@ -870,88 +874,99 @@ namespace DeskFences
             //   Section 1: 液态玻璃 (6), 磨砂亚克力 (3)
             //   Section 2: 实体材质 (3), 平面设计 (4)
             string pickedStyleId = null;
-            var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("acrylic_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
-            Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动亚克力" && styleMenuItem.HasDropDownItems,
-                "Style menu must be formally titled '外观风格' with right-aligned active style hint.");
-            Check(FenceTheme.StyleCatalog.Length == 4 && FenceTheme.PresetList.Length == 16,
-                "Curated diverse style catalog must have exactly 4 categories and 16 distinct presets.");
-            var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
-            Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 6,
-                "Liquid Glass must expand into 6 distinct crystal colorways (ice duplicate removed).");
-            Check(liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text == "深空黑曜") &&
-                  !liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text.Contains("深曜黑曜")),
-                "Obsidian variant must use polished '深空黑曜' naming without duplicated '曜'.");
-            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "磨砂亚克力");
-            Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3 && acrylicGroupItem.Checked,
-                "Frosted Acrylic must expand into 3 variants (auto/light/dark) and show checked when active.");
-            var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体材质");
-            Check(tactileGroupItem != null && tactileGroupItem.HasDropDownItems && tactileGroupItem.DropDownItems.Count == 3,
-                "Tactile Craft group must expand into 3 distinct material variants (metal-linen, walnut-leather, warm paper).");
-            var graphicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "平面设计");
-            Check(graphicGroupItem != null && graphicGroupItem.HasDropDownItems && graphicGroupItem.DropDownItems.Count == 4,
-                "Graphic Design group must expand into 4 distinct high-contrast variants (Pop Cream, Cyber Dark, Swiss, Blueprint).");
-            Check(graphicGroupItem.DropDownItems.OfType<Win11MenuItem>().All(x => !x.Text.Contains("（直角）")),
-                "Graphic Design variant names must be clean commercial titles without clunky '(直角)' suffixes.");
-            Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
-                "Style menu must cleanly separate Section 1 (Glass) and Section 2 (Surface) with 1 separator.");
-
-            // Clicking ANY level-2 style group item directly (via physical MouseUp OR PerformClick) must apply the
-            // FIRST variant of its level-3 submenu cleanly!
-            var styleDd = styleMenuItem.DropDown as Win11AcrylicDropDown;
-            Check(styleDd != null, "Style submenu must use Win11AcrylicDropDown.");
-            styleDd.CreateControl();
-            styleDd.ApplyUnifiedLayout();
-            var mDropMouseUp = typeof(Win11AcrylicDropDown).GetMethod("OnMouseUp", Instance);
-            var mItemMouseUp = typeof(Win11MenuItem).GetMethod("OnMouseUp", Instance);
-            foreach (var grp in FenceTheme.StyleCatalog)
+            using (var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("acrylic_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid))
             {
-                var grpItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == grp.Name);
-                Check(grpItem != null, "Expected level-2 style group item: " + grp.Name);
-                pickedStyleId = null;
-                Point centerPt = new Point(grpItem.Bounds.Left + Math.Max(4, grpItem.Bounds.Width / 2),
-                                           grpItem.Bounds.Top + Math.Max(4, grpItem.Bounds.Height / 2));
-                mDropMouseUp.Invoke(styleDd, new object[] { new MouseEventArgs(MouseButtons.Left, 1, centerPt.X, centerPt.Y, 0) });
-                Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
-                    string.Format("Clicking level-2 style '{0}' directly must pick its first level-3 variant '{1}'! Got '{2}'",
-                        grp.Name, grp.Variants[0].Key, pickedStyleId));
-                pickedStyleId = null;
-                mItemMouseUp.Invoke(grpItem, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 6, 6, 0) });
-                Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
-                    string.Format("Direct Win11MenuItem.OnMouseUp on '{0}' must also pick '{1}'! Got '{2}'",
-                        grp.Name, grp.Variants[0].Key, pickedStyleId));
-            }
+                Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动亚克力" && styleMenuItem.HasDropDownItems,
+                    "Style menu must be formally titled '外观风格' with right-aligned active style hint.");
+                Check(FenceTheme.StyleCatalog.Length == 4 && FenceTheme.PresetList.Length == 16,
+                    "Curated diverse style catalog must have exactly 4 categories and 16 distinct presets.");
+                var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
+                Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 6,
+                    "Liquid Glass must expand into 6 distinct crystal colorways (ice duplicate removed).");
+                Check(liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text == "深空黑曜") &&
+                      !liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text.Contains("深曜黑曜")),
+                    "Obsidian variant must use polished '深空黑曜' naming without duplicated '曜'.");
+                var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "磨砂亚克力");
+                Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3 && acrylicGroupItem.Checked,
+                    "Frosted Acrylic must expand into 3 variants (auto/light/dark) and show checked when active.");
+                var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体材质");
+                Check(tactileGroupItem != null && tactileGroupItem.HasDropDownItems && tactileGroupItem.DropDownItems.Count == 3,
+                    "Tactile Craft group must expand into 3 distinct material variants (metal-linen, walnut-leather, warm paper).");
+                var graphicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "平面设计");
+                Check(graphicGroupItem != null && graphicGroupItem.HasDropDownItems && graphicGroupItem.DropDownItems.Count == 4,
+                    "Graphic Design group must expand into 4 distinct high-contrast variants (Pop Cream, Cyber Dark, Swiss, Blueprint).");
+                Check(graphicGroupItem.DropDownItems.OfType<Win11MenuItem>().All(x => !x.Text.Contains("（直角）")),
+                    "Graphic Design variant names must be clean commercial titles without clunky '(直角)' suffixes.");
+                Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
+                    "Style menu must cleanly separate Section 1 (Glass) and Section 2 (Surface) with 1 separator.");
 
-            // WM_NCACTIVATE (0x0086) on Acrylic menus must return 1 without calling DefWindowProc (prevents classic Win32 blue title bar over top menu item!)
-            using (var ncMenu = (Win11AcrylicMenu)Win11MenuRenderer.CreateWin11Menu(true, sysAccent, 1.25f))
-            {
-                ncMenu.Items.Add(Win11MenuRenderer.CreateMenuItem("重命名分区", "\uE8AC", 1.25f));
-                ncMenu.CreateControl();
-                typeof(Win11AcrylicMenu).GetField("_acrylicActive", Instance).SetValue(ncMenu, true);
-                var mWndProc = typeof(Win11AcrylicMenu).GetMethod("WndProc", Instance);
-                Message ncMsg = Message.Create(ncMenu.Handle, 0x0086, IntPtr.Zero, IntPtr.Zero);
-                object[] mArgs = new object[] { ncMsg };
-                mWndProc.Invoke(ncMenu, mArgs);
-                ncMsg = (Message)mArgs[0];
-                Check(ncMsg.Result == new IntPtr(1),
-                    "Win11AcrylicMenu must intercept WM_NCACTIVATE (0x0086) and return 1 so DefWindowProc never paints a classic Win32 caption bar!");
+                // Clicking ANY level-2 style group item directly (via physical MouseUp OR PerformClick) must apply the
+                // FIRST variant of its level-3 submenu cleanly!
+                var styleDd = styleMenuItem.DropDown as Win11AcrylicDropDown;
+                Check(styleDd != null, "Style submenu must use Win11AcrylicDropDown.");
+                styleDd.CreateControl();
+                styleDd.ApplyUnifiedLayout();
+                var mDropMouseUp = typeof(Win11AcrylicDropDown).GetMethod("OnMouseUp", Instance);
+                var mItemMouseUp = typeof(Win11MenuItem).GetMethod("OnMouseUp", Instance);
+                foreach (var grp in FenceTheme.StyleCatalog)
+                {
+                    var grpItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == grp.Name);
+                    Check(grpItem != null, "Expected level-2 style group item: " + grp.Name);
+                    pickedStyleId = null;
+                    Point centerPt = new Point(grpItem.Bounds.Left + Math.Max(4, grpItem.Bounds.Width / 2),
+                                               grpItem.Bounds.Top + Math.Max(4, grpItem.Bounds.Height / 2));
+                    mDropMouseUp.Invoke(styleDd, new object[] { new MouseEventArgs(MouseButtons.Left, 1, centerPt.X, centerPt.Y, 0) });
+                    Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
+                        string.Format("Clicking level-2 style '{0}' directly must pick its first level-3 variant '{1}'! Got '{2}'",
+                            grp.Name, grp.Variants[0].Key, pickedStyleId));
+                    pickedStyleId = null;
+                    mItemMouseUp.Invoke(grpItem, new object[] { new MouseEventArgs(MouseButtons.Left, 1, 6, 6, 0) });
+                    Check(string.Equals(pickedStyleId, grp.Variants[0].Key, StringComparison.OrdinalIgnoreCase),
+                        string.Format("Direct Win11MenuItem.OnMouseUp on '{0}' must also pick '{1}'! Got '{2}'",
+                            grp.Name, grp.Variants[0].Key, pickedStyleId));
+                }
+
+                // WM_NCACTIVATE (0x0086) on Acrylic menus must return 1 without calling DefWindowProc (prevents classic Win32 blue title bar over top menu item!)
+                using (var ncMenu = (Win11AcrylicMenu)Win11MenuRenderer.CreateWin11Menu(true, sysAccent, 1.25f))
+                {
+                    ncMenu.Items.Add(Win11MenuRenderer.CreateMenuItem("重命名分区", "\uE8AC", 1.25f));
+                    ncMenu.CreateControl();
+                    typeof(Win11AcrylicMenu).GetField("_acrylicActive", Instance).SetValue(ncMenu, true);
+                    var mWndProc = typeof(Win11AcrylicMenu).GetMethod("WndProc", Instance);
+                    Message ncMsg = Message.Create(ncMenu.Handle, 0x0086, IntPtr.Zero, IntPtr.Zero);
+                    object[] mArgs = new object[] { ncMsg };
+                    mWndProc.Invoke(ncMenu, mArgs);
+                    ncMsg = (Message)mArgs[0];
+                    Check(ncMsg.Result == new IntPtr(1),
+                        "Win11AcrylicMenu must intercept WM_NCACTIVATE (0x0086) and return 1 so DefWindowProc never paints a classic Win32 caption bar!");
+                }
+                // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Acrylic -> 10 DIP Liquid Glass/walnut -> 12 DIP linen)
+                Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
+                      FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
+                      FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
+                      FenceTheme.Resolve("acrylic_light").CornerRadiusDip == 8 &&
+                      FenceTheme.Resolve("skeuo_walnut").CornerRadiusDip == 10 &&
+                      FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 10 &&
+                      FenceTheme.Resolve("liquid_obsidian").CornerRadiusDip == 10 &&
+                      FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12,
+                    "Distinct card styles must provide consistent, non-oversized corner-radius geometry (Liquid Glass = 10 DIP with Apple G^2 continuity)!");
+                Check(FenceTheme.Resolve("skeuo_walnut").EffectiveBodyTextColor.R < 80 &&
+                      FenceTheme.Resolve("skeuo_walnut").TextColor.R > 220,
+                    "Walnut Leather dual-polarity theme must use cream ink on dark header and dark espresso ink on cream body.");
+                var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
+                Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
+                roseVariantItem.PerformClick();
+                Check(pickedStyleId == "liquid_rose", "Clicking a nested style variant must invoke callback with exact theme ID.");
             }
-            // Verify distinct per-style corner radius geometry (2 DIP sharp -> 4 DIP paper -> 6 DIP pop -> 8 DIP Acrylic -> 10 DIP Liquid Glass/walnut -> 12 DIP linen)
-            Check(FenceTheme.Resolve("sharp_blueprint").CornerRadiusDip == 2 &&
-                  FenceTheme.Resolve("paper_warm").CornerRadiusDip == 4 &&
-                  FenceTheme.Resolve("brutal_cream").CornerRadiusDip == 6 &&
-                  FenceTheme.Resolve("acrylic_light").CornerRadiusDip == 8 &&
-                  FenceTheme.Resolve("skeuo_walnut").CornerRadiusDip == 10 &&
-                  FenceTheme.Resolve("liquid_clear").CornerRadiusDip == 10 &&
-                  FenceTheme.Resolve("liquid_obsidian").CornerRadiusDip == 10 &&
-                  FenceTheme.Resolve("skeuo_linen").CornerRadiusDip == 12,
-                "Distinct card styles must provide consistent, non-oversized corner-radius geometry (Liquid Glass = 10 DIP with Apple G^2 continuity)!");
-            Check(FenceTheme.Resolve("skeuo_walnut").EffectiveBodyTextColor.R < 80 &&
-                  FenceTheme.Resolve("skeuo_walnut").TextColor.R > 220,
-                "Walnut Leather dual-polarity theme must use cream ink on dark header and dark espresso ink on cream body.");
-            var roseVariantItem = liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.GlassPreviewThemeId == "liquid_rose");
-            Check(roseVariantItem != null, "Liquid Rose variant must exist inside Liquid Glass submenu.");
-            roseVariantItem.PerformClick();
-            Check(pickedStyleId == "liquid_rose", "Clicking a nested style variant must invoke callback with exact theme ID.");
+            // Verify Win11MenuItem.Dispose recursively disposes custom Win11AcrylicDropDown submenus (zero HWND/font leak!)
+            Win11AcrylicDropDown leakedProbeDd;
+            using (var leakCheckItem = Win11MenuRenderer.CreateStyleSubMenu("acrylic_auto", true, sysAccent, 1.0f, null))
+            {
+                leakedProbeDd = leakCheckItem.DropDown as Win11AcrylicDropDown;
+                leakedProbeDd.CreateControl();
+            }
+            Check(leakedProbeDd != null && leakedProbeDd.IsDisposed && !leakedProbeDd.IsHandleCreated,
+                "Disposing Win11MenuItem must recursively dispose its custom Win11AcrylicDropDown submenu (zero HWND leak!).");
             // Retired look-alike presets must no longer appear in catalog/presets, while legacy configs migrate cleanly!
             var retiredExpectations = new[] {
                 Tuple.Create("liquid_ice", "liquid_clear"),
@@ -1310,6 +1325,76 @@ namespace DeskFences
                     Check(dwmOk, "ApplyDesktopOverlayDwmAttributes must succeed on DWM-composited Windows desktops.");
                 }
             }
+            // Win+D anti-flash regression #4 (v1.17.3): Real FenceChromeForm.Show() & Hide()+Show() MUST preserve
+            // true Win32 GW_OWNER == DesktopOwner (NOT WinForms' hidden ParkingWindow!), so Win32 kernel raises
+            // cards atomically WITH Progman on Win+D (0.0ms behind-desktop gap!) AND cards stay strictly BELOW
+            // open folders/apps!
+            using (var mockOwnerHost = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 260, 200) })
+            using (var mockDefHost = new Panel { Bounds = new Rectangle(0, 0, 260, 200) })
+            using (var mockLvHost = new ListView { Bounds = new Rectangle(0, 0, 260, 200), View = View.LargeIcon })
+            using (var mockFolderApp = new Form { FormBorderStyle = FormBorderStyle.Sizable, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(40, 40, 200, 160) })
+            {
+                mockDefHost.Controls.Add(mockLvHost);
+                mockOwnerHost.Controls.Add(mockDefHost);
+                mockOwnerHost.Show();
+                mockFolderApp.Show();
+                Application.DoEvents();
+
+                var ownerMgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                var ownerCtrl = new DesktopIconController();
+                typeof(DesktopIconController).GetProperty("DesktopOwner").SetValue(ownerCtrl, mockOwnerHost.Handle, null);
+                typeof(DesktopIconController).GetProperty("DefView").SetValue(ownerCtrl, mockDefHost.Handle, null);
+                typeof(DesktopIconController).GetProperty("ListView").SetValue(ownerCtrl, mockLvHost.Handle, null);
+                uint curPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                typeof(DesktopIconController).GetField("_hostPid", Instance).SetValue(ownerCtrl, curPid);
+                typeof(FenceManager).GetField("_controller", Instance).SetValue(ownerMgr, ownerCtrl);
+                typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(ownerMgr, System.Diagnostics.Stopwatch.StartNew());
+                typeof(FenceManager).GetField("_winDDiagLines", Instance).SetValue(ownerMgr, new List<string>());
+                typeof(FenceManager).GetField("_winDDiagLock", Instance).SetValue(ownerMgr, new object());
+                typeof(FenceManager).GetField("_winDDiagUntilMs", Instance).SetValue(ownerMgr, -1.0);
+                typeof(FenceManager).GetField("_attachedGeneration", Instance).SetValue(ownerMgr, ownerCtrl.HostGeneration);
+                typeof(FenceManager).GetField("_lastDesktopVisible", Instance).SetValue(ownerMgr, true);
+                typeof(FenceManager).GetField("_interlayerParent", Instance).SetValue(ownerMgr, mockOwnerHost.Handle);
+                typeof(FenceManager).GetField("_interlayerInsertAfter", Instance).SetValue(ownerMgr, mockDefHost.Handle);
+                var formDict = new Dictionary<string, FenceChromeForm>();
+                typeof(FenceManager).GetField("_forms", Instance).SetValue(ownerMgr, formDict);
+                var ownerCfg = new AppConfig();
+                var cardCfg = new FenceConfig { Id = "c_owner", Title = "测试", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 3, ThemeId = "liquid_clear" };
+                ownerCfg.Fences.Add(cardCfg);
+                typeof(FenceManager).GetProperty("Config").SetValue(ownerMgr, ownerCfg, null);
+
+                using (var realChrome = new FenceChromeForm(ownerMgr, cardCfg))
+                {
+                    formDict[cardCfg.Id] = realChrome;
+                    realChrome.Show();
+                    Application.DoEvents();
+                    Check(NativeMethods.GetWindow(realChrome.Handle, NativeMethods.GW_OWNER) == mockOwnerHost.Handle,
+                        "FenceChromeForm.Show() MUST preserve true Win32 GW_OWNER == DesktopOwner (never WinForms ParkingWindow!).");
+
+                    // Hide + Show cycle (SetDesktopVisibility) must ALSO preserve GW_OWNER == DesktopOwner!
+                    realChrome.SetDesktopVisibility(false);
+                    realChrome.SetDesktopVisibility(true);
+                    Application.DoEvents();
+                    Check(NativeMethods.GetWindow(realChrome.Handle, NativeMethods.GW_OWNER) == mockOwnerHost.Handle,
+                        "SetDesktopVisibility(false -> true) MUST preserve true Win32 GW_OWNER == DesktopOwner!");
+
+                    // Folder/app layer check: put mockOwnerHost at bottom, mockFolderApp at top, anchor chrome -> strictly BELOW folder!
+                    NativeMethods.SetWindowPos(mockOwnerHost.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    NativeMethods.SetWindowPos(mockFolderApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    // Artificially lift chrome above folder, then verify EnsureChromeAboveDesktop drops it cleanly BELOW folder!
+                    NativeMethods.SetWindowPos(realChrome.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    ownerMgr.EnsureChromeAboveDesktop(false, "testFolder");
+                    Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(realChrome.Handle, mockOwnerHost.Handle, ownerMgr.IsOwnOverlayWindow),
+                        "FenceChromeForm MUST stay strictly BELOW an open folder window and ABOVE desktop (never float over folders!).");
+
+                    // Atomic Win+D raise test: raise mockOwnerHost to HWND_TOP WITHOUT calling EnsureChromeAboveDesktop!
+                    // Because GW_OWNER == mockOwnerHost, Win32 kernel MUST keep realChrome above mockOwnerHost at 0.0ms!
+                    NativeMethods.SetWindowPos(mockOwnerHost.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    Check(!FenceManager.IsWindowBehindDesktop(realChrome.Handle, mockOwnerHost.Handle),
+                        "With true GW_OWNER == DesktopOwner, raising DesktopOwner on Win+D MUST atomically carry FenceChromeForm above DesktopOwner with ZERO behind-desktop gap!");
+                }
+            }
+
             var diagMgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
             typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(diagMgr, System.Diagnostics.Stopwatch.StartNew());
             typeof(FenceManager).GetField("_winDDiagLines", Instance).SetValue(diagMgr, new List<string>());
