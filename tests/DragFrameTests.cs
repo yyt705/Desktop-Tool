@@ -1206,11 +1206,18 @@ namespace DeskFences
                 };
 
                 // 1. Fence drag: dock moving +4 cols -> OuterCol=5 (inner cols 6..7), 0 empty cols left of stationary (8..10):
-                //    touching edges adapt to COMPACT at exact seamX while empty outer sides stay SPACIOUS!
+                //    touching edges adapt to COMPACT at exact seamX while empty outer sides stay SPACIOUS,
+                //    with ZERO cross-process SetWindowPos calls on stationary's FenceBackdropForm mid-drag!
+                int swpBeforeSqueeze = stationary.Backdrop.SyncSetWindowPosCount;
                 pressMoving();
                 moving.MovePointer(4 * Cell, 0);
                 Check(moving.Config.OuterCol == 5,
                     "Dragging 4 cells right must reach flush OuterCol=5. Got " + moving.Config.OuterCol);
+                Check(stationary.HasBackdropWingMode && stationary.Backdrop.SyncSetWindowPosCount == swpBeforeSqueeze,
+                    string.Format("Squeezing stationary neighbor mid-drag must use in-place Wing-on-Chrome with ZERO Backdrop SetWindowPos calls! Got swp {0}->{1}, wing={2}",
+                        swpBeforeSqueeze, stationary.Backdrop.SyncSetWindowPosCount, stationary.HasBackdropWingMode));
+                Check(stationary.Bounds.Right == statSpaciousBounds.Right,
+                    "Fixed opposite right edge must stay pixel-locked with zero ±1px jitter during left-edge squeeze!");
                 Check(!(bool)typeof(FenceChromeForm).GetField("_isDragOverlapping", Instance).GetValue(moving),
                     "Docking flush side-by-side (0 empty cols) must NOT show overlap warning!");
                 moving.MovePointer(5 * Cell, 0);
@@ -1219,9 +1226,13 @@ namespace DeskFences
                 moving.MovePointer(4 * Cell, 0);
                 Check(!(bool)typeof(FenceChromeForm).GetField("_isDragOverlapping", Instance).GetValue(moving),
                     "Returning to flush col 5 must clear overlap warning.");
+                Check(stationary.Backdrop.SyncSetWindowPosCount == swpBeforeSqueeze,
+                    "Entire flush-dock squeeze gesture must incur ZERO Backdrop SetWindowPos calls before release!");
                 moving.Release();
                 moving.SettleInteraction(true, true);
                 stationary.SettleInteraction(true, false);
+                Check(!stationary.HasBackdropWingMode,
+                    "After drop settles, stationary must cleanly exit Wing-on-Chrome back to full rest backdrop.");
 
                 Check(moving.Config.OuterCol == 5 && stationary.Config.OuterCol == 7,
                     "Dropping flush must keep moving at OuterCol=5 and stationary at OuterCol=7.");
@@ -1257,12 +1268,15 @@ namespace DeskFences
 
                 try
                 {
+                    int swpBeforeExpand = stationary.Backdrop.SyncSetWindowPosCount;
                     pressMoving();
                     moving.MovePointer(-1 * Cell, 0);
                     Check(moving.HasActiveOldSlotMask,
                         "Dragging icon fence away from flush seam must keep OldSlotMaskForm active over its old slots.");
-                    Check(stationary.IsAnimating && stationary.Bounds.Left < seamX,
-                        "Stationary neighbor MUST launch real-time expansion immediately on the first drag step away (BEFORE mouse release)! Got " + stationary.Bounds);
+                    Check(stationary.IsAnimating && stationary.Bounds.Left < seamX && stationary.Bounds.Right == statSpaciousBounds.Right,
+                        "Stationary neighbor MUST launch real-time expansion immediately on the first drag step away with fixed right edge locked! Got " + stationary.Bounds);
+                    Check(stationary.HasBackdropWingMode && stationary.Backdrop.SyncSetWindowPosCount == swpBeforeExpand,
+                        "Real-time expansion must use Wing-on-Chrome with ZERO Backdrop SetWindowPos calls!");
                     Check(isAboveInZOrder(moving.Handle, stationary.Handle) &&
                           isAboveInZOrder(stationary.Handle, moving.OldSlotMask.Handle),
                         "Z-order during real-time expansion must stay strictly: Dragging.Chrome > Stationary.Chrome > OldSlotMaskForm!");
@@ -1271,38 +1285,38 @@ namespace DeskFences
                     Check(stationary.Bounds == statSpaciousBounds,
                         "Stationary neighbor MUST expand all the way to full spacious bounds mid-drag BEFORE mouse release! Got " +
                         stationary.Bounds + " expected " + statSpaciousBounds);
+                    Check(stationary.HasBackdropWingMode && stationary.Backdrop.SyncSetWindowPosCount == swpBeforeExpand,
+                        "Holding expanded state mid-drag must still incur ZERO Backdrop SetWindowPos calls!");
 
-                    // Verify pixel-level 1x glass bridge on stationary: masked overlap strip gets exact 1x glass alpha,
-                    // while non-masked interior body stays strictly Alpha==0 (zero double-glass!).
-                    Rectangle statBodyLocal = new Rectangle(
-                        2, stationary.HeaderHeight,
-                        Math.Max(4, stationary.Width - 4),
-                        Math.Max(4, stationary.Height - stationary.HeaderHeight - 2));
-                    var bridgeRects = f.Manager.CollectOverlappingOldSlotMaskRects(stationary.Config.Id, stationary.Bounds, statBodyLocal);
+                    // Verify continuous FULL-HEIGHT vertical Wing-on-Chrome (from Header straight down to bottom corner,
+                    // zero stepped/crooked border split!) while interior over Backdrop stays strictly Alpha==0 (zero double-glass!).
                     using (var surfaceBmp = new Bitmap(stationary.Width, stationary.Height, PixelFormat.Format32bppPArgb))
                     {
                         using (var g = Graphics.FromImage(surfaceBmp))
                             stationary.DrawLayeredSurface(g, stationary.Bounds, false);
-                        if (bridgeRects != null && bridgeRects.Count > 0)
-                        {
-                            Rectangle br = bridgeRects[0];
-                            Color bridgedPx = surfaceBmp.GetPixel(br.Left + br.Width / 2, br.Top + br.Height / 2);
-                            Check(stationary.HasOldSlotGlassBridge && bridgedPx.A > 0,
-                                "Expanding sibling must render 1x glass bridge over overlapping OldSlotMaskForm icon rect! Got A=" + bridgedPx.A);
-                        }
-                        // Inner col 9 center is strictly outside OldSlotMaskForm -> must stay Alpha==0 (no double-glass!)
+                        int wingX = 6; // strictly inside the ~20px expanded left margin wing
+                        int topWingY = stationary.HeaderHeight + 2;
+                        int midWingY = stationary.HeaderHeight + (stationary.Height - stationary.HeaderHeight) / 2;
+                        int botWingY = stationary.Height - 14;
+                        Color topPx = surfaceBmp.GetPixel(wingX, topWingY);
+                        Color midPx = surfaceBmp.GetPixel(wingX, midWingY);
+                        Color botPx = surfaceBmp.GetPixel(wingX, botWingY);
+                        Check(topPx.A > 0 && midPx.A > 0 && botPx.A > 0,
+                            string.Format("Expanded Wing-on-Chrome must be continuous from header to bottom (straight border, zero zigzag)! Got A=({0},{1},{2})",
+                                topPx.A, midPx.A, botPx.A));
+                        // Inner col 9 center is over stationary Backdrop core -> must stay strictly Alpha==0 (no double-glass!)
                         int innerFreeX = Math.Max(stationary.RegionBorderThickness + 10, (grid.OriginX + 9 * Cell + Cell / 2) - stationary.Left);
                         int innerFreeY = stationary.HeaderHeight + Math.Max(10, (stationary.Height - stationary.HeaderHeight) / 2);
                         Color clearPx = surfaceBmp.GetPixel(innerFreeX, innerFreeY);
                         Check(clearPx.A == 0,
-                            "Non-masked interior body pixels must stay strictly Alpha==0 while bridging OldSlotMaskForm! Got A=" + clearPx.A);
+                            "Interior body pixels over stationary Backdrop core must stay strictly Alpha==0 (zero double-glass)! Got A=" + clearPx.A);
                     }
 
                     // Mid-drag re-dock right back to flush (OuterCol=5) and into overlap (OuterCol=6) WITHOUT releasing:
-                    // stationary must compact right back to seamX and NEVER twitch outward while overlapped!
+                    // stationary must compact right back to seamX and NEVER twitch outward while overlapped — STILL ZERO SetWindowPos!
                     moving.MovePointer(0, 0);
                     stationary.SettleInteraction(true, false);
-                    Check(stationary.Bounds.Left == seamX,
+                    Check(stationary.Bounds.Left == seamX && stationary.Bounds.Right == statSpaciousBounds.Right,
                         "Dragging back to flush mid-drag must immediately re-compact stationary to seamX! Got " + stationary.Bounds);
 
                     moving.MovePointer(1 * Cell, 0);
@@ -1315,6 +1329,8 @@ namespace DeskFences
                     stationary.SettleInteraction(true, false);
                     Check(stationary.Bounds == statSpaciousBounds,
                         "Dragging left away again mid-drag must immediately re-expand stationary to spacious! Got " + stationary.Bounds);
+                    Check(stationary.Backdrop.SyncSetWindowPosCount == swpBeforeExpand,
+                        "Entire expand -> re-dock -> overlap -> re-expand sequence MUST incur ZERO Backdrop SetWindowPos calls before release!");
 
                     moving.Release();
                     moving.SettleInteraction(true, true);
@@ -1328,9 +1344,9 @@ namespace DeskFences
                 }
                 Check(moving.Config.OuterCol == 4 && stationary.Bounds == statSpaciousBounds &&
                       moving.Bounds.Width == movingSpaciousBounds.Width && !moving.HasActiveOldSlotMask &&
-                      !stationary.HasOldSlotGlassBridge,
-                    "After drop, BOTH fences must remain spacious with OldSlotMaskForm hidden and glass bridge cleared! Got M=" +
-                    moving.Bounds + " S=" + stationary.Bounds + " bridge=" + stationary.HasOldSlotGlassBridge);
+                      !stationary.HasOldSlotGlassBridge && !stationary.HasBackdropWingMode,
+                    "After drop, BOTH fences must remain spacious with OldSlotMaskForm hidden and Wing-on-Chrome cleanly restored! Got M=" +
+                    moving.Bounds + " S=" + stationary.Bounds + " wing=" + stationary.HasBackdropWingMode);
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Neighbor departure must never move stationary's member icons.");
 

@@ -1815,6 +1815,37 @@ namespace DeskFences
             }
         }
 
+        internal bool HasAnyOldSlotMaskOverlapping(string selfFenceId, Rectangle cardScreenBounds)
+        {
+            if (_forms == null || _forms.Count <= 1 || cardScreenBounds.IsEmpty) return false;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(selfFenceId) && string.Equals(kv.Key, selfFenceId, StringComparison.Ordinal))
+                    continue;
+                var other = kv.Value;
+                if (other == null || other.IsDisposed || !other.HasActiveOldSlotMask)
+                    continue;
+                var mask = other.OldSlotMask;
+                if (mask != null && mask.MaskBounds.IntersectsWith(cardScreenBounds))
+                    return true;
+            }
+            return false;
+        }
+
+        internal bool HasAnyActivelyDraggingOrResizingSibling(string selfFenceId)
+        {
+            if (_forms == null || _forms.Count <= 1) return false;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(selfFenceId) && string.Equals(kv.Key, selfFenceId, StringComparison.Ordinal))
+                    continue;
+                var other = kv.Value;
+                if (other != null && !other.IsDisposed && (other.IsActivelyDragging || other.IsActivelyResizing))
+                    return true;
+            }
+            return false;
+        }
+
         internal void ClearSiblingOldSlotGlassBridges(string draggingFenceId)
         {
             if (_forms == null || _forms.Count <= 1) return;
@@ -1825,7 +1856,9 @@ namespace DeskFences
                 var sibling = kv.Value;
                 if (sibling == null || sibling.IsDisposed || !sibling.IsHandleCreated)
                     continue;
-                if (sibling.HasOldSlotGlassBridge)
+                if (sibling.HasBackdropWingMode)
+                    sibling.ExitBackdropWingModeAndSync();
+                else if (sibling.HasOldSlotGlassBridge)
                     sibling.RedrawLayeredSurface();
             }
         }

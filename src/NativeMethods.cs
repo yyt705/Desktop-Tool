@@ -789,6 +789,56 @@ namespace DeskFences
                 }
             }
 
+            /// <summary>
+            /// Crops the visible region of an already-rendered LWA_COLORKEY backdrop DIB horizontally
+            /// to [keepLeft, keepRight) in-place by writing RGB(0,0,0) colorkey transparent pixels outside
+            /// that band and stamping crisp bottom rounded corners at the new bounds — ZERO SetWindowPos!
+            /// </summary>
+            public void ApplyHorizontalCropColorKey(int totalW, int height, int keepLeft, int keepRight, int cornerRadius)
+            {
+                if (!IsReady || totalW <= 0 || height <= 0) return;
+                int kL = Math.Max(0, Math.Min(totalW, keepLeft));
+                int kR = Math.Max(kL, Math.Min(totalW, keepRight));
+                int keepW = kR - kL;
+                for (int y = 0; y < height; y++)
+                {
+                    int rowByteOff = y * _capW * 4;
+                    for (int x = 0; x < kL; x++)
+                        Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                    for (int x = kR; x < totalW; x++)
+                        Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                }
+                int r = Math.Min(cornerRadius, Math.Min(keepW / 2, height));
+                if (r > 1 && keepW > 0)
+                {
+                    float rf = r - 0.35f;
+                    float r2 = rf * rf;
+                    float cxL = kL + r - 0.5f;
+                    float cxR = kR - r - 0.5f;
+                    float cyB = height - r - 0.5f;
+                    int yStart = Math.Max(0, height - r);
+                    for (int y = yStart; y < height; y++)
+                    {
+                        float dy = y - cyB;
+                        if (dy <= 0f) continue;
+                        float dy2 = dy * dy;
+                        int rowByteOff = y * _capW * 4;
+                        for (int x = kL; x < kL + r; x++)
+                        {
+                            float dx = cxL - x;
+                            if (dx > 0f && (dx * dx + dy2) > r2)
+                                Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                        }
+                        for (int x = kR - r; x < kR; x++)
+                        {
+                            float dx = x - cxR;
+                            if (dx > 0f && (dx * dx + dy2) > r2)
+                                Marshal.WriteInt32(_bits, rowByteOff + x * 4, 0);
+                        }
+                    }
+                }
+            }
+
             public bool BlitTo(IntPtr dstHdc, int dstW, int dstH, int srcW, int srcH, bool highQuality)
             {
                 if (!IsReady || dstHdc == IntPtr.Zero || dstW <= 0 || dstH <= 0 || srcW <= 0 || srcH <= 0)

@@ -1346,6 +1346,14 @@ namespace DeskFences
         private NativeMethods.ReusableLayeredDib _paintDib;
         private int _paintSrcW;
         private int _paintSrcH;
+        private Rectangle _hwndScreenBodyRect;
+        private Rectangle _visibleScreenBodyRect;
+        private bool _hasInPlaceCrop;
+
+        internal bool HasVisibleScreenBodyRect { get { return _lastVisible && !_visibleScreenBodyRect.IsEmpty; } }
+        internal Rectangle VisibleScreenBodyRect { get { return _visibleScreenBodyRect; } }
+        internal int LastCornerRadius { get { return _lastCornerR > 0 ? _lastCornerR : 4; } }
+        internal int SyncSetWindowPosCount { get; private set; }
 
         public FenceBackdropForm()
         {
@@ -1498,6 +1506,9 @@ namespace DeskFences
         {
             _lastDstX = int.MinValue;
             _lastVisible = false;
+            _hwndScreenBodyRect = Rectangle.Empty;
+            _visibleScreenBodyRect = Rectangle.Empty;
+            _hasInPlaceCrop = false;
             if (!IsHandleCreated)
             {
                 var ensure = Handle;
@@ -1549,8 +1560,43 @@ namespace DeskFences
         public void HideBackdrop()
         {
             _lastVisible = false;
+            _hwndScreenBodyRect = Rectangle.Empty;
+            _visibleScreenBodyRect = Rectangle.Empty;
+            _hasInPlaceCrop = false;
             if (!IsHandleCreated) return;
             NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
+        }
+
+        /// <summary>
+        /// Crops the visible body of this interlayer backdrop horizontally to <paramref name="keepScreenRect"/>
+        /// purely in-place via LWA_COLORKEY(RGB(0,0,0)) + local BitBlt (ZERO SetWindowPos into Progman!).
+        /// Eliminates cross-process Explorer stalls and DWM header/body tearing during adaptive animations.
+        /// </summary>
+        internal bool CropVisibleHorizontalBandInPlace(Rectangle keepScreenRect, int cornerRadius)
+        {
+            if (!_lastVisible || !IsHandleCreated || _paintDib == null || !_paintDib.IsReady ||
+                _paintSrcW <= 0 || _paintSrcH <= 0 || _hwndScreenBodyRect.IsEmpty)
+                return false;
+            if (keepScreenRect.Top != _hwndScreenBodyRect.Top || keepScreenRect.Height != _hwndScreenBodyRect.Height)
+                return false;
+            int keepL = keepScreenRect.Left - _hwndScreenBodyRect.Left;
+            int keepR = keepScreenRect.Right - _hwndScreenBodyRect.Left;
+            if (keepL < 0 || keepR > _paintSrcW || keepR <= keepL)
+                return false;
+            if (keepScreenRect == _visibleScreenBodyRect)
+                return true;
+
+            int cr = Math.Max(4, cornerRadius);
+            _paintDib.ApplyHorizontalCropColorKey(_paintSrcW, _paintSrcH, keepL, keepR, cr);
+            _visibleScreenBodyRect = keepScreenRect;
+            _lastCornerR = cr;
+            _hasInPlaceCrop = true;
+            NativeMethods.RedrawWindow(
+                Handle,
+                IntPtr.Zero,
+                IntPtr.Zero,
+                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_NOERASE);
+            return true;
         }
 
         public void SendToDesktopBottom()
@@ -1640,7 +1686,7 @@ namespace DeskFences
                         opticalUpdated = true;
                     }
                 }
-                else if (cornerChanged || _paintSrcW != w || _paintSrcH != h || _paintDib == null || !_paintDib.IsReady)
+                else if (cornerChanged || _hasInPlaceCrop || _paintSrcW != w || _paintSrcH != h || _paintDib == null || !_paintDib.IsReady)
                 {
                     UploadOpticalToPaintDib(_opticalBmp, w, h, cr);
                     _lastCornerR = cr;
@@ -1656,13 +1702,14 @@ namespace DeskFences
                     _optDownscale = 0;
                     opticalUpdated = true;
                 }
-                if (colorChanged || cornerChanged || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
+                if (colorChanged || cornerChanged || _hasInPlaceCrop || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
                 {
                     RenderGradientToPaintDib(w, h, cr);
                     _lastCornerR = cr;
                     opticalUpdated = true;
                 }
             }
+            _hasInPlaceCrop = false;
 
             if (alphaByte != _lastAlpha)
             {
@@ -1700,12 +1747,15 @@ namespace DeskFences
 
                 IntPtr after = _isEmbeddedInInterlayer ? _interlayerInsertAfter : NativeMethods.HWND_BOTTOM;
                 NativeMethods.SetWindowPos(Handle, after, dstX, dstY, w, h, swpFlags);
+                SyncSetWindowPosCount++;
                 _lastDstX = dstX;
                 _lastDstY = dstY;
                 _lastW = w;
                 _lastH = h;
                 _lastVisible = true;
             }
+            _hwndScreenBodyRect = new Rectangle(bodyScreenRect.X, bodyScreenRect.Y, w, h);
+            _visibleScreenBodyRect = _hwndScreenBodyRect;
 
             if (needShow || posChanged || sizeChanged || cornerChanged || colorChanged || opticalUpdated)
             {
@@ -2065,8 +2115,8 @@ namespace DeskFences
         private readonly Stopwatch _animWatch = new Stopwatch();
         private bool _holdingHighResTimer;
         private double _animLastMs;
-        private double _curX, _curY, _curW, _curH;
-        private double _velX, _velY, _velW, _velH;
+        private double _curL, _curT, _curR, _curB;
+        private double _velL, _velT, _velR, _velB;
         private Rectangle _animTargetBounds;
         private bool _releasePending;
         private bool _completingInteraction;
@@ -2081,11 +2131,14 @@ namespace DeskFences
         private ContextMenuStrip _activeContextMenu;
         private int _lastMenuClosedTickMs = int.MinValue;
         private bool _hasOldSlotGlassBridge;
+        private Rectangle _backdropCoreScreenRect;
+        private int _backdropCoreCornerR;
         internal bool IsAnimating { get { return _animTimer != null && _animTimer.Enabled; } }
         internal bool CompletingInteraction { get { return _startingInteraction || _completingInteraction; } }
         internal bool IsActivelyDragging { get { return _isDragging || _dragReleasePending; } }
         internal bool IsActivelyResizing { get { return _resizeEdge != ResizeEdge.None || _releasePending; } }
         internal bool HasOldSlotGlassBridge { get { return _hasOldSlotGlassBridge; } }
+        internal bool HasBackdropWingMode { get { return !_backdropCoreScreenRect.IsEmpty; } }
         internal bool IsInteracting
         {
             get
@@ -2437,6 +2490,33 @@ namespace DeskFences
             return r;
         }
 
+        private Rectangle ComputeBodyScreenRect(Rectangle cardBounds, out int bodyCr)
+        {
+            const int inset = 2;
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            int shadowExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
+            int hh = HeaderHeight;
+            int cr = theme.GetCornerRadius(DpiScale);
+            bodyCr = Math.Max(1, cr - inset);
+            return new Rectangle(
+                cardBounds.X + inset,
+                cardBounds.Y + hh,
+                Math.Max(4, cardBounds.Width - inset * 2 - shadowExtra),
+                Math.Max(4, cardBounds.Height - hh - inset - shadowExtra));
+        }
+
+        internal void ExitBackdropWingModeAndSync()
+        {
+            if (_backdropCoreScreenRect.IsEmpty) return;
+            if (IsAnimating) return;
+            _backdropCoreScreenRect = Rectangle.Empty;
+            if (_desktopVisible && !IsDisposed && IsHandleCreated && !_isDragSurfaceActive)
+            {
+                if (!_oldSlotMaskActive) SyncBackdrop(false);
+                RedrawLayeredSurface(false);
+            }
+        }
+
         internal void SyncAdaptiveBoundsAnimated(DesktopGridMetrics m)
         {
             if (IsDisposed || !IsHandleCreated || IsInteracting || m.CellWidth <= 0 || m.CellHeight <= 0)
@@ -2450,6 +2530,52 @@ namespace DeskFences
             if (Bounds == target && !_animTimer.Enabled)
                 return;
             ClearDragPreWarm();
+
+            // Pure horizontal adaptive expand/squeeze on an icon fence ("Wing-on-Chrome"):
+            // Keep FenceBackdropForm stationary over the unchanging inner core (ZERO SetWindowPos into
+            // explorer.exe's Progman -> eliminates the ~31ms cross-process stall AND DWM header/body border
+            // split!), while FenceChromeForm renders the full-height moving margin wing + header + border
+            // atomically inside ONE UpdateLayeredWindow commit at 120+ FPS!
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            bool canUseBackdropWing = !Config.IsWidgetCard && !_isDragSurfaceActive && _desktopVisible &&
+                Config.EffectiveOpacityPercent > 0 && theme.StyleKind != CardStyleKind.Frameless &&
+                Backdrop != null && !Backdrop.IsDisposed && Backdrop.HasVisibleScreenBodyRect &&
+                target.Y == Bounds.Y && target.Height == Bounds.Height;
+            if (canUseBackdropWing)
+            {
+                int bodyCr;
+                Rectangle targetBody = ComputeBodyScreenRect(target, out bodyCr);
+                Rectangle curBackdropVis = !_backdropCoreScreenRect.IsEmpty
+                    ? _backdropCoreScreenRect
+                    : Backdrop.VisibleScreenBodyRect;
+                Rectangle desiredCore = Rectangle.Intersect(curBackdropVis, targetBody);
+                if (desiredCore.Width >= 8 && desiredCore.Height >= 8 &&
+                    desiredCore.Top == curBackdropVis.Top && desiredCore.Height == curBackdropVis.Height)
+                {
+                    if (desiredCore == curBackdropVis)
+                    {
+                        _backdropCoreScreenRect = desiredCore;
+                        _backdropCoreCornerR = Backdrop.LastCornerRadius;
+                        AnimateToBounds(target);
+                        return;
+                    }
+                    else
+                    {
+                        _backdropCoreScreenRect = desiredCore;
+                        _backdropCoreCornerR = bodyCr;
+                        AnimateToBounds(target);
+                        if (!_backdropCoreScreenRect.IsEmpty && !Backdrop.CropVisibleHorizontalBandInPlace(desiredCore, bodyCr))
+                        {
+                            _backdropCoreScreenRect = Rectangle.Empty;
+                            SyncBackdrop(true);
+                            RedrawLayeredSurface(true);
+                        }
+                        return;
+                    }
+                }
+            }
+
+            _backdropCoreScreenRect = Rectangle.Empty;
             AnimateToBounds(target);
         }
 
@@ -2459,6 +2585,7 @@ namespace DeskFences
                 return;
             Rectangle target = ComputeGridBounds(m);
             if (_animTimer.Enabled) StopAnimTimer();
+            _backdropCoreScreenRect = Rectangle.Empty;
             if (Bounds == target) return;
             ClearDragPreWarm();
             if (_desktopVisible)
@@ -2478,6 +2605,7 @@ namespace DeskFences
             ClearDragPreWarm();
             SettleInteraction(_manager.CanCommitToCurrentDesktop(), false);
             StopAnimTimer();
+            _backdropCoreScreenRect = Rectangle.Empty;
             Bounds = ComputeGridBounds(m);
             if (_desktopVisible)
             {
@@ -2495,12 +2623,14 @@ namespace DeskFences
             {
                 CloseRenamePopup();
                 ClearDragPreWarm();
+                _backdropCoreScreenRect = Rectangle.Empty;
                 _hidingIntentionally = true;
                 try { Hide(); } finally { _hidingIntentionally = false; }
                 if (Backdrop != null && !Backdrop.IsDisposed) Backdrop.HideBackdrop();
             }
             else
             {
+                _backdropCoreScreenRect = Rectangle.Empty;
                 Show();
                 RedrawLayeredSurface();
                 SyncBackdrop();
@@ -2525,6 +2655,7 @@ namespace DeskFences
         public void RefreshVisuals()
         {
             if (!_desktopVisible) return;
+            _backdropCoreScreenRect = Rectangle.Empty;
             RedrawLayeredSurface();
             SyncBackdrop();
         }
@@ -2575,13 +2706,14 @@ namespace DeskFences
 
         private void StepAnimation(double dt)
         {
-            // Natural Apple-style critically damped spring:
-            // omega=25.0 for crisp responsive neighbor adaptive shrink, omega=22.0 for active resize, omega=20.0 for drag.
+            // Natural Apple-style critically damped spring on independent edge coordinates (L, T, R, B)
+            // so stationary opposite edges stay pixel-locked with mathematically zero ±1px rounding jitter!
+            // omega=25.0 for crisp responsive neighbor adaptive glide, omega=22.0 for active resize, omega=20.0 for drag.
             double omega = _resizeEdge != ResizeEdge.None ? 22.0 : (_isDragging ? 20.0 : 25.0);
-            StepCriticallyDampedSpring(ref _curX, ref _velX, _animTargetBounds.X, omega, dt);
-            StepCriticallyDampedSpring(ref _curY, ref _velY, _animTargetBounds.Y, omega, dt);
-            StepCriticallyDampedSpring(ref _curW, ref _velW, _animTargetBounds.Width, omega, dt);
-            StepCriticallyDampedSpring(ref _curH, ref _velH, _animTargetBounds.Height, omega, dt);
+            StepCriticallyDampedSpring(ref _curL, ref _velL, _animTargetBounds.Left, omega, dt);
+            StepCriticallyDampedSpring(ref _curT, ref _velT, _animTargetBounds.Top, omega, dt);
+            StepCriticallyDampedSpring(ref _curR, ref _velR, _animTargetBounds.Right, omega, dt);
+            StepCriticallyDampedSpring(ref _curB, ref _velB, _animTargetBounds.Bottom, omega, dt);
             int prevIconOffX = (int)Math.Round(_curDragIconOffsetX);
             StepCriticallyDampedSpring(ref _curDragIconOffsetX, ref _velDragIconOffsetX, _targetDragIconOffsetX, omega, dt);
             int nextIconOffX = (int)Math.Round(_curDragIconOffsetX);
@@ -2589,17 +2721,19 @@ namespace DeskFences
             bool resizeIconsSettled = StepResizeIconSprings(dt);
 
             bool settled =
-                Math.Abs(_animTargetBounds.X - _curX) < 0.5 && Math.Abs(_velX) < 12.0 &&
-                Math.Abs(_animTargetBounds.Y - _curY) < 0.5 && Math.Abs(_velY) < 12.0 &&
-                Math.Abs(_animTargetBounds.Width - _curW) < 0.5 && Math.Abs(_velW) < 12.0 &&
-                Math.Abs(_animTargetBounds.Height - _curH) < 0.5 && Math.Abs(_velH) < 12.0 &&
+                Math.Abs(_animTargetBounds.Left - _curL) < 0.5 && Math.Abs(_velL) < 12.0 &&
+                Math.Abs(_animTargetBounds.Top - _curT) < 0.5 && Math.Abs(_velT) < 12.0 &&
+                Math.Abs(_animTargetBounds.Right - _curR) < 0.5 && Math.Abs(_velR) < 12.0 &&
+                Math.Abs(_animTargetBounds.Bottom - _curB) < 0.5 && Math.Abs(_velB) < 12.0 &&
                 Math.Abs(_targetDragIconOffsetX - _curDragIconOffsetX) < 0.5 && Math.Abs(_velDragIconOffsetX) < 12.0 &&
                 resizeIconsSettled;
 
-            int x = settled ? _animTargetBounds.X : (int)Math.Round(_curX);
-            int y = settled ? _animTargetBounds.Y : (int)Math.Round(_curY);
-            int w = settled ? _animTargetBounds.Width : (int)Math.Round(_curW);
-            int h = settled ? _animTargetBounds.Height : (int)Math.Round(_curH);
+            int x = settled ? _animTargetBounds.Left : (int)Math.Round(_curL);
+            int y = settled ? _animTargetBounds.Top : (int)Math.Round(_curT);
+            int r = settled ? _animTargetBounds.Right : (int)Math.Round(_curR);
+            int b = settled ? _animTargetBounds.Bottom : (int)Math.Round(_curB);
+            int w = Math.Max(4, r - x);
+            int h = Math.Max(4, b - y);
             if (settled) _curDragIconOffsetX = _targetDragIconOffsetX;
 
             bool sizeChanged = (Bounds.Width != w || Bounds.Height != h);
@@ -2621,7 +2755,9 @@ namespace DeskFences
                     Bounds = nextBounds;
                 }
 
-                if (!_oldSlotMaskActive && Config.EffectiveOpacityPercent > 0)
+                // In Wing-on-Chrome mode, FenceBackdropForm stays untouched over the stationary core
+                // (ZERO SetWindowPos into Progman!) while FenceChromeForm draws the moving margin wing!
+                if (!_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0)
                     SyncBackdrop(fastAnim);
             }
 
@@ -2747,7 +2883,7 @@ namespace DeskFences
 
         private void FinishAnimation()
         {
-            _velX = _velY = _velW = _velH = 0;
+            _velL = _velT = _velR = _velB = 0;
             _velDragIconOffsetX = 0;
             StopAnimTimer();
             if (_dragReleasePending)
@@ -2757,11 +2893,26 @@ namespace DeskFences
             else
             {
                 StepResizeIconSprings(1.0);
-                // Final crisp pixel-perfect optical Liquid Glass pass once neighbor glide settles
-                if (_desktopVisible && !IsDisposed && IsHandleCreated && !_isDragSurfaceActive)
+                // If a dragged neighbor's OldSlotMaskForm still overlaps our expanded margin,
+                // keep Wing-on-Chrome active (ZERO SetWindowPos mid-drag!) and do a crisp 1:1 redraw;
+                // otherwise hand off cleanly back to FenceBackdropForm at rest (SyncBackdrop FIRST, then clear wing!).
+                bool keepWingForMask = !_backdropCoreScreenRect.IsEmpty &&
+                    _manager != null &&
+                    (_manager.HasAnyOldSlotMaskOverlapping(Config.Id, Bounds) ||
+                     _manager.HasAnyActivelyDraggingOrResizingSibling(Config.Id));
+                if (keepWingForMask)
                 {
-                    RedrawLayeredSurface(false);
-                    if (!_oldSlotMaskActive) SyncBackdrop(false);
+                    if (_desktopVisible && !IsDisposed && IsHandleCreated && !_isDragSurfaceActive)
+                        RedrawLayeredSurface(false);
+                }
+                else
+                {
+                    _backdropCoreScreenRect = Rectangle.Empty;
+                    if (_desktopVisible && !IsDisposed && IsHandleCreated && !_isDragSurfaceActive)
+                    {
+                        if (!_oldSlotMaskActive) SyncBackdrop(false);
+                        RedrawLayeredSurface(false);
+                    }
                 }
             }
         }
@@ -2799,11 +2950,11 @@ namespace DeskFences
 
             if (!_animTimer.Enabled)
             {
-                _curX = Bounds.X;
-                _curY = Bounds.Y;
-                _curW = Bounds.Width;
-                _curH = Bounds.Height;
-                _velX = _velY = _velW = _velH = 0;
+                _curL = Bounds.Left;
+                _curT = Bounds.Top;
+                _curR = Bounds.Right;
+                _curB = Bounds.Bottom;
+                _velL = _velT = _velR = _velB = 0;
                 _velDragIconOffsetX = 0;
                 _animWatch.Restart();
                 _animLastMs = 0;
@@ -3721,43 +3872,70 @@ namespace DeskFences
                     g.FillRectangle(clearInterior, bt, hh, Math.Max(0, faceW - bt * 2), Math.Max(0, faceH - hh - bt));
                 g.CompositingMode = CompositingMode.SourceOver;
 
-                // Real-time neighbor expansion glass bridge: when a formerly flush neighbor is mid-drag
-                // and its OldSlotMaskForm covers stationary old icons in the vacated side margin, our
-                // expanding margin overlaps those opaque wallpaper mask rects above SysListView32.
-                // Paint our exact 1x frosted glass strictly inside (MaskedScreenRects ∩ bodyClip) on
-                // FenceChromeForm (above OldSlotMaskForm) while leaving non-masked pixels strictly Alpha==0
-                // so FenceBackdropForm shows through cleanly: zero wallpaper bite, zero double-glass seam!
-                if (_manager != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                // Unified Wing-on-Chrome & OldSlotMaskForm glass bridge:
+                // 1) During horizontal adaptive expand/squeeze (Wing-on-Chrome), FenceBackdropForm stays
+                //    stationary over _backdropCoreScreenRect (ZERO cross-process SetWindowPos into Progman!),
+                //    while FenceChromeForm paints the exact set difference (liveBodyPath \ coreVisiblePath) —
+                //    the full-height moving side margin + old corner fill — atomically alongside the header &
+                //    border rim in ONE UpdateLayeredWindow commit (guaranteed razor-straight border at 120 FPS!).
+                // 2) Any overlapping OldSlotMaskForm icon rects are unioned into the same region so expanded
+                //    margins never show wallpaper cutouts, while interior pixels over FenceBackdropForm stay
+                //    strictly Alpha==0 (zero double-glass!).
+                if (opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
                 {
                     int inset = 2;
                     Rectangle bodyLocalRect = new Rectangle(
                         inset, hh,
                         Math.Max(4, faceW - inset * 2),
                         Math.Max(4, faceH - hh - inset));
-                    List<Rectangle> bridgeRects = _manager.CollectOverlappingOldSlotMaskRects(Config.Id, cardBounds, bodyLocalRect);
-                    if (bridgeRects != null && bridgeRects.Count > 0)
+                    List<Rectangle> bridgeRects = _manager != null
+                        ? _manager.CollectOverlappingOldSlotMaskRects(Config.Id, cardBounds, bodyLocalRect)
+                        : null;
+                    bool hasWing = !_backdropCoreScreenRect.IsEmpty;
+                    bool hasBridge = bridgeRects != null && bridgeRects.Count > 0;
+                    if (hasWing || hasBridge)
                     {
                         int bodyCr = Math.Max(1, cr - inset);
                         using (GraphicsPath bodyClip = CreateBottomRoundedPath(bodyLocalRect, bodyCr))
-                        using (Region maskReg = new Region())
+                        using (Region overlayReg = new Region())
                         {
-                            maskReg.MakeEmpty();
-                            Rectangle unionLocal = bridgeRects[0];
-                            for (int i = 0; i < bridgeRects.Count; i++)
+                            overlayReg.MakeEmpty();
+                            if (hasWing)
                             {
-                                maskReg.Union(bridgeRects[i]);
-                                unionLocal = Rectangle.Union(unionLocal, bridgeRects[i]);
+                                Rectangle coreLocal = new Rectangle(
+                                    _backdropCoreScreenRect.X - cardBounds.X,
+                                    _backdropCoreScreenRect.Y - cardBounds.Y,
+                                    _backdropCoreScreenRect.Width,
+                                    _backdropCoreScreenRect.Height);
+                                using (GraphicsPath coreClip = CreateBottomRoundedPath(coreLocal, Math.Max(1, _backdropCoreCornerR)))
+                                {
+                                    overlayReg.Union(bodyClip);
+                                    overlayReg.Exclude(coreClip);
+                                }
                             }
-                            maskReg.Intersect(bodyClip);
-                            unionLocal = Rectangle.Intersect(unionLocal, bodyLocalRect);
+                            if (hasBridge)
+                            {
+                                using (Region bridgeReg = new Region())
+                                {
+                                    bridgeReg.MakeEmpty();
+                                    for (int i = 0; i < bridgeRects.Count; i++)
+                                        bridgeReg.Union(bridgeRects[i]);
+                                    bridgeReg.Intersect(bodyClip);
+                                    overlayReg.Union(bridgeReg);
+                                }
+                                _hasOldSlotGlassBridge = true;
+                            }
+
+                            RectangleF regBoundsF = overlayReg.GetBounds(g);
+                            Rectangle unionLocal = Rectangle.Intersect(Rectangle.Ceiling(regBoundsF), bodyLocalRect);
                             if (unionLocal.Width > 0 && unionLocal.Height > 0)
                             {
                                 GraphicsState bState = g.Save();
-                                g.SetClip(maskReg, CombineMode.Replace);
+                                g.SetClip(overlayReg, CombineMode.Replace);
                                 bool drewOpticalBridge = false;
                                 if (opticalSurface != null)
                                 {
-                                    int bridgeStep = (fastAnim && unionLocal.Width * unionLocal.Height > 12000) ? 4 : 1;
+                                    int bridgeStep = (fastAnim && unionLocal.Width * unionLocal.Height > 48000) ? 4 : 1;
                                     using (Bitmap bridgeBmp = LiquidGlassOpticalEngine.RenderCardSlice(
                                         opticalSurface, cardBounds, unionLocal, bodyCr + 2, theme, opacityPct, DpiScale, false, false, bridgeStep))
                                     {
@@ -3805,7 +3983,6 @@ namespace DeskFences
                                     }
                                 }
                                 g.Restore(bState);
-                                _hasOldSlotGlassBridge = true;
                             }
                         }
                     }
@@ -4437,6 +4614,7 @@ namespace DeskFences
         private bool StartActualResize(ResizeEdge edge)
         {
             _pendingResizeEdge = ResizeEdge.None;
+            _backdropCoreScreenRect = Rectangle.Empty;
             if (!_manager.PrepareFenceInteraction())
             {
                 if (IsHandleCreated && Capture) Capture = false;
@@ -4484,6 +4662,7 @@ namespace DeskFences
         private bool StartActualDrag()
         {
             _dragPending = false;
+            _backdropCoreScreenRect = Rectangle.Empty;
             _perfSinceDownToStartMs = _dragPerfWatch.Elapsed.TotalMilliseconds;
             if (!_manager.PrepareFenceInteraction())
             {
@@ -5064,15 +5243,38 @@ namespace DeskFences
                     if (_animTimer != null && _animTimer.Enabled && !_animTargetBounds.IsEmpty)
                     {
                         StopAnimTimer();
-                        if (!Disposing && !IsDisposed && Bounds != _animTargetBounds)
+                        if (!Disposing && !IsDisposed)
                         {
-                            Bounds = _animTargetBounds;
-                            if (_desktopVisible)
+                            bool keepWingForMask = !_backdropCoreScreenRect.IsEmpty &&
+                                _manager != null &&
+                                (_manager.HasAnyOldSlotMaskOverlapping(Config.Id, _animTargetBounds) ||
+                                 _manager.HasAnyActivelyDraggingOrResizingSibling(Config.Id));
+                            if (keepWingForMask)
                             {
-                                RedrawLayeredSurface();
-                                SyncBackdrop();
+                                if (_desktopVisible)
+                                    RedrawLayeredSurfaceAt(_animTargetBounds, false);
+                                else
+                                    Bounds = _animTargetBounds;
+                            }
+                            else
+                            {
+                                _backdropCoreScreenRect = Rectangle.Empty;
+                                if (Bounds != _animTargetBounds)
+                                    Bounds = _animTargetBounds;
+                                if (_desktopVisible)
+                                {
+                                    SyncBackdrop();
+                                    RedrawLayeredSurface();
+                                }
                             }
                         }
+                    }
+                    else if (!_backdropCoreScreenRect.IsEmpty &&
+                             (_manager == null ||
+                              (!_manager.HasAnyOldSlotMaskOverlapping(Config.Id, Bounds) &&
+                               !_manager.HasAnyActivelyDraggingOrResizingSibling(Config.Id))))
+                    {
+                        ExitBackdropWingModeAndSync();
                     }
                     return;
                 }
@@ -5238,6 +5440,8 @@ namespace DeskFences
                     Config.OuterRows = _resizeStartRows;
                     CommitResizeTracksFinal(false);
                 }
+                if (_manager != null)
+                    _manager.ClearSiblingOldSlotGlassBridges(Config.Id);
                 _manager.SyncAllFenceAdaptiveBounds(_resizeMetrics, animateNeighbors && applyIconPositions, Config.Id);
             }
             finally
