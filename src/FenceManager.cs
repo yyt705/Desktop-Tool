@@ -444,6 +444,16 @@ namespace DeskFences
         private bool _exiting;
         private bool _exitAfterInteraction;
         private long _nextLayerCheckMs;
+        private FileSystemWatcher _themesWatcher;
+        private Timer _wallpaperDebounceTimer;
+        private bool _wallpaperDebounceForceRebuild;
+        private long _lastWallpaperProbeMs = -10000;
+        private long _wallpaperRecalibrateAtMs = -1;
+        private int _wallpaperRecalibrateAttempts;
+        private bool _wallpaperCalibrationPending;
+        private int _wallpaperCheckInFlight;
+        private readonly DesktopWallpaperCache.WallpaperChangeTracker _wallpaperTracker =
+            new DesktopWallpaperCache.WallpaperChangeTracker();
 
         private class IconSlideTrack
         {
@@ -488,6 +498,9 @@ namespace DeskFences
             _displayChangeTimer = new Timer { Interval = 700 };
             _displayChangeTimer.Tick += OnDisplayChangeTimerTick;
 
+            _wallpaperDebounceTimer = new Timer { Interval = 320 };
+            _wallpaperDebounceTimer.Tick += OnWallpaperDebounceTimerTick;
+
             _widgetTimer = new Timer { Interval = 1000 };
             _widgetTimer.Tick += OnWidgetTimerTick;
 
@@ -495,7 +508,7 @@ namespace DeskFences
             _watchTimer.Tick += OnWatchTimerTick;
             RefreshDesktopHostHandles(false);
             if (DesktopReady && _controller.IsOutOfProcessHost())
-                DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), () => PostDesktopUpdate(RefreshAllOpticalVisuals));
+                DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), _wallpaperTracker, () => PostDesktopUpdate(RefreshAllOpticalVisuals));
             _watchTimer.Start();
             SyncWidgetTimerState();
 
@@ -504,6 +517,7 @@ namespace DeskFences
             SystemEvents.SessionEnding += OnSessionEnding;
             InstallPassiveMouseHook();
             InstallDesktopFileWatcher();
+            InstallWallpaperFileWatcher();
 
             if (firstRun)
             {
@@ -2340,6 +2354,191 @@ namespace DeskFences
                 _commonDesktopWatcher = CreateDesktopDirWatcher(commonDesktop);
         }
 
+        private void InstallWallpaperFileWatcher()
+        {
+            if (!_controller.IsOutOfProcessHost()) return;
+            try
+            {
+                string themesDir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                    @"Microsoft\Windows\Themes");
+                if (!Directory.Exists(themesDir)) return;
+                var w = new FileSystemWatcher(themesDir)
+                {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size
+                };
+                w.Changed += OnThemesFileChanged;
+                w.Created += OnThemesFileChanged;
+                w.Renamed += OnThemesFileChanged;
+                w.EnableRaisingEvents = true;
+                _themesWatcher = w;
+            }
+            catch { }
+        }
+
+        internal static bool IsWallpaperThemeFileName(string fileName)
+        {
+            if (string.IsNullOrEmpty(fileName)) return true;
+            string name = Path.GetFileName(fileName);
+            if (string.IsNullOrEmpty(name)) return true;
+            if (name.StartsWith("Transcoded", StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.Equals(name, "slideshow.ini", StringComparison.OrdinalIgnoreCase)) return true;
+            string ext = Path.GetExtension(name);
+            return string.Equals(ext, ".jpg", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(ext, ".jpeg", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(ext, ".png", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(ext, ".bmp", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(ext, ".webp", StringComparison.OrdinalIgnoreCase);
+        }
+
+        private void OnThemesFileChanged(object sender, FileSystemEventArgs e)
+        {
+            if (_exiting || !IsWallpaperThemeFileName(e != null ? e.Name : null)) return;
+            PostDesktopUpdate(() => ScheduleWallpaperCheck(false, 320));
+        }
+
+        private void ScheduleWallpaperCheck(bool forceRebuild, int delayMs = 320)
+        {
+            if (_exiting || !DesktopReady || !_controller.IsOutOfProcessHost() || _wallpaperDebounceTimer == null)
+                return;
+            if (forceRebuild) _wallpaperDebounceForceRebuild = true;
+            _wallpaperDebounceTimer.Stop();
+            _wallpaperDebounceTimer.Interval = Math.Max(80, delayMs);
+            _wallpaperDebounceTimer.Start();
+        }
+
+        private void OnWallpaperDebounceTimerTick(object sender, EventArgs e)
+        {
+            if (_wallpaperDebounceTimer != null) _wallpaperDebounceTimer.Stop();
+            bool force = _wallpaperDebounceForceRebuild;
+            _wallpaperDebounceForceRebuild = false;
+            if (_exiting || !DesktopReady || !_controller.IsOutOfProcessHost()) return;
+            RunWallpaperCheckAsync(force);
+        }
+
+        private void RunWallpaperCheckAsync(bool forceRebuild)
+        {
+            if (_exiting || !DesktopReady || !_controller.IsOutOfProcessHost()) return;
+            if (System.Threading.Interlocked.CompareExchange(ref _wallpaperCheckInFlight, 1, 0) != 0)
+                return;
+
+            WallpaperCalibrationContext preCapturedCalib = forceRebuild ? CaptureWallpaperCalibrationContext(Rectangle.Empty) : null;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool handedOff = false;
+                try
+                {
+                    if (_exiting) return;
+                    IntPtr wpWorker = NativeMethods.FindDesktopWallpaperWorker();
+                    string fp = DesktopWallpaperCache.ComputeWallpaperStateFingerprint(wpWorker);
+                    bool changed = forceRebuild || _wallpaperTracker.HasChanged(fp);
+                    if (!changed) return;
+
+                    if (preCapturedCalib != null)
+                    {
+                        ExecuteWallpaperRebuildOnPool(wpWorker, fp, preCapturedCalib);
+                        return;
+                    }
+
+                    // Wallpaper genuinely changed! Grab a fresh excluded-rect calibration snapshot on UI thread,
+                    // then run the atomic off-thread optical surface rebuild without blocking UI.
+                    if (_uiInvoker != null && !_uiInvoker.IsDisposed && _uiInvoker.IsHandleCreated)
+                    {
+                        handedOff = true;
+                        try
+                        {
+                            _uiInvoker.BeginInvoke((Action)(() =>
+                            {
+                                if (_exiting || !DesktopReady || !_controller.IsOutOfProcessHost())
+                                {
+                                    System.Threading.Interlocked.Exchange(ref _wallpaperCheckInFlight, 0);
+                                    return;
+                                }
+                                WallpaperCalibrationContext calib = CaptureWallpaperCalibrationContext(Rectangle.Empty);
+                                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                                {
+                                    try
+                                    {
+                                        if (_exiting) return;
+                                        ExecuteWallpaperRebuildOnPool(NativeMethods.FindDesktopWallpaperWorker(), fp, calib);
+                                    }
+                                    catch { }
+                                    finally
+                                    {
+                                        System.Threading.Interlocked.Exchange(ref _wallpaperCheckInFlight, 0);
+                                    }
+                                });
+                            }));
+                        }
+                        catch
+                        {
+                            handedOff = false;
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    if (!handedOff)
+                        System.Threading.Interlocked.Exchange(ref _wallpaperCheckInFlight, 0);
+                }
+            });
+        }
+
+        private void ExecuteWallpaperRebuildOnPool(IntPtr wpWorker, string fp, WallpaperCalibrationContext calib)
+        {
+            bool anyUncalibrated;
+            bool rebuilt = DesktopWallpaperCache.RebuildOpticalSurfacesAtomically(wpWorker, calib, out anyUncalibrated);
+            if (!rebuilt) return;
+
+            if (!string.IsNullOrEmpty(fp))
+                _wallpaperTracker.Commit(fp);
+
+            PostDesktopUpdate(() =>
+            {
+                if (_exiting) return;
+                _wallpaperCalibrationPending = anyUncalibrated;
+                _wallpaperRecalibrateAttempts = 0;
+                _wallpaperRecalibrateAtMs = anyUncalibrated ? (_sessionClock.ElapsedMilliseconds + 1600) : -1;
+                RefreshAllOpticalVisuals();
+            });
+        }
+
+        private void RunWallpaperRecalibrationAsync()
+        {
+            if (_exiting || !DesktopReady || !_controller.IsOutOfProcessHost()) return;
+            if (System.Threading.Interlocked.CompareExchange(ref _wallpaperCheckInFlight, 1, 0) != 0)
+                return;
+
+            _wallpaperRecalibrateAtMs = -1;
+            _wallpaperRecalibrateAttempts++;
+            WallpaperCalibrationContext calib = CaptureWallpaperCalibrationContext(Rectangle.Empty);
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    if (_exiting) return;
+                    IntPtr wpWorker = NativeMethods.FindDesktopWallpaperWorker();
+                    bool calibratedAll;
+                    bool swapped = DesktopWallpaperCache.TryRecalibrateOpticalSurfacesAtomically(wpWorker, calib, out calibratedAll);
+                    PostDesktopUpdate(() =>
+                    {
+                        if (_exiting) return;
+                        if (calibratedAll || _wallpaperRecalibrateAttempts >= 2)
+                            _wallpaperCalibrationPending = false;
+                        if (swapped)
+                            RefreshAllOpticalVisuals();
+                    });
+                }
+                catch { }
+                finally
+                {
+                    System.Threading.Interlocked.Exchange(ref _wallpaperCheckInFlight, 0);
+                }
+            });
+        }
+
         private void OnDesktopFileChanged(object sender, FileSystemEventArgs e)
         {
             try
@@ -2921,18 +3120,24 @@ namespace DeskFences
 
         private void OnDisplaySettingsChanged(object sender, EventArgs e)
         {
+            _wallpaperTracker.Reset();
             DesktopWallpaperCache.Invalidate();
-            PostDesktopUpdate(ScheduleDebouncedDisplaySwitch);
+            PostDesktopUpdate(() =>
+            {
+                ScheduleDebouncedDisplaySwitch();
+                ScheduleWallpaperCheck(true, 850);
+            });
         }
 
         private void OnUserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
         {
             if (e.Category == UserPreferenceCategory.Desktop)
             {
-                DesktopWallpaperCache.Invalidate();
-                if (DesktopReady && _controller.IsOutOfProcessHost())
-                    DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), () => PostDesktopUpdate(RefreshAllOpticalVisuals));
-                PostDesktopUpdate(ScheduleDebouncedDisplaySwitch);
+                PostDesktopUpdate(() =>
+                {
+                    ScheduleWallpaperCheck(true, 260);
+                    ScheduleDebouncedDisplaySwitch();
+                });
             }
             else if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Color)
             {
@@ -2940,6 +3145,7 @@ namespace DeskFences
                 {
                     RefreshTrayVisuals();
                     foreach (var form in _forms.Values) form.RefreshVisuals();
+                    ScheduleWallpaperCheck(false, 320);
                 });
             }
         }
@@ -2949,7 +3155,9 @@ namespace DeskFences
             if (_exiting || _forms == null) return;
             foreach (var form in _forms.Values)
             {
-                if (form != null && !form.IsDisposed && form.IsHandleCreated && !form.IsInteracting)
+                if (form == null || form.IsDisposed || !form.IsHandleCreated) continue;
+                form.ClearDragPreWarm();
+                if (!form.IsInteracting)
                     form.RefreshVisuals();
             }
         }
@@ -3349,10 +3557,13 @@ namespace DeskFences
 
         private void SyncDesktopVisibility()
         {
+            bool wasVisible = _lastDesktopVisible;
             bool visible = !_fencesHiddenByUser && _controller.IsDesktopVisible();
             _lastDesktopVisible = visible;
             foreach (var form in _forms.Values)
                 form.SetDesktopVisibility(visible);
+            if (!wasVisible && visible && _wallpaperCalibrationPending && _wallpaperRecalibrateAttempts < 2)
+                _wallpaperRecalibrateAtMs = _sessionClock.ElapsedMilliseconds + 350;
         }
 
         private static Icon CreateAppIcon(Color accentColor)
@@ -5071,6 +5282,22 @@ namespace DeskFences
                         ScheduleDebouncedDisplaySwitch();
                         return;
                     }
+                }
+            }
+
+            // Off-thread wallpaper change detection (catches Windows 11 Slideshow / Spotlight / third-party
+            // wallpaper rotations and live WorkerW start/stop that never broadcast SPI_SETDESKWALLPAPER!)
+            if (_controller.IsOutOfProcessHost())
+            {
+                if ((nowMs - _lastWallpaperProbeMs) >= 2500)
+                {
+                    _lastWallpaperProbeMs = nowMs;
+                    RunWallpaperCheckAsync(false);
+                }
+                else if (_wallpaperCalibrationPending && _lastDesktopVisible &&
+                         _wallpaperRecalibrateAtMs >= 0 && nowMs >= _wallpaperRecalibrateAtMs)
+                {
+                    RunWallpaperRecalibrationAsync();
                 }
             }
 
@@ -7402,6 +7629,7 @@ namespace DeskFences
             StopLiveOutsiderTimer();
             if (_liveOutsiderTimer != null) { try { _liveOutsiderTimer.Dispose(); } catch { } _liveOutsiderTimer = null; }
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
+            if (_wallpaperDebounceTimer != null) _wallpaperDebounceTimer.Stop();
             if (_widgetTimer != null) _widgetTimer.Stop();
             StopDragInsertionPreview();
             _insertionPreviewSnapSuspended = false;
@@ -7409,6 +7637,11 @@ namespace DeskFences
             if (_dragPreviewTimer != null) { try { _dragPreviewTimer.Dispose(); } catch { } _dragPreviewTimer = null; }
             UninstallPassiveMouseHook();
             UninstallDesktopWinEventHook();
+            if (_themesWatcher != null)
+            {
+                try { _themesWatcher.EnableRaisingEvents = false; _themesWatcher.Dispose(); } catch { }
+                _themesWatcher = null;
+            }
             if (_desktopWatcher != null)
             {
                 try { _desktopWatcher.EnableRaisingEvents = false; _desktopWatcher.Dispose(); } catch { }
@@ -7423,6 +7656,7 @@ namespace DeskFences
             _burstWatchTimer.Dispose();
             _iconAnimTimer.Dispose();
             if (_displayChangeTimer != null) _displayChangeTimer.Dispose();
+            if (_wallpaperDebounceTimer != null) _wallpaperDebounceTimer.Dispose();
             if (_widgetTimer != null) _widgetTimer.Dispose();
             _watchTimer.Dispose();
             _controller.Dispose();

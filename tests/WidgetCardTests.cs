@@ -2077,6 +2077,173 @@ namespace DeskFences
             }
         }
 
+        private static void CheckWallpaperAutoSyncAndAtomicRefresh(string dir)
+        {
+            // 1. WallpaperChangeTracker detects Slideshow / Spotlight / scaling / solid-color / live-WorkerW changes,
+            //    while staying strictly silent on repeated identical polls (zero spurious refreshes!).
+            var tracker = new DesktopWallpaperCache.WallpaperChangeTracker();
+            string fpSlide1 = "com|4|0|0,0,1920,1200=C:\\Windows\\Web\\Wallpaper\\ThemeC\\img28.jpg#100#500000";
+            string fpSlide2 = "com|4|0|0,0,1920,1200=C:\\Windows\\Web\\Wallpaper\\ThemeC\\img29.jpg#200#512000";
+            string fpSamePathOverwritten = "com|4|0|0,0,1920,1200=C:\\Windows\\Web\\Wallpaper\\ThemeC\\img29.jpg#200#598765";
+            string fpLiveEngine = "live|123456";
+            Check(tracker.HasChanged(fpSlide1) && tracker.TryCommitIfChanged(fpSlide1),
+                "First wallpaper fingerprint must register as changed and commit cleanly.");
+            Check(!tracker.HasChanged(fpSlide1) && !tracker.TryCommitIfChanged(fpSlide1),
+                "Repeated identical wallpaper fingerprint must NOT trigger false refreshes.");
+            Check(tracker.HasChanged(fpSlide2) && tracker.TryCommitIfChanged(fpSlide2),
+                "Windows 11 Slideshow slide advance (img28 -> img29) must be detected immediately.");
+            Check(tracker.HasChanged(fpSamePathOverwritten) && tracker.TryCommitIfChanged(fpSamePathOverwritten),
+                "In-place wallpaper file overwrite with changed size must be detected immediately.");
+            Check(tracker.HasChanged(fpLiveEngine) && tracker.TryCommitIfChanged(fpLiveEngine),
+                "Starting live WorkerW wallpaper host must be detected immediately.");
+            Check(!tracker.HasChanged("") && !tracker.TryCommitIfChanged(null),
+                "Empty/null transient fingerprint must not corrupt tracked state.");
+
+            // 2. Theme filename filter accepts Windows Transcoded* / slideshow.ini / image files and rejects unrelated noise
+            Check(FenceManager.IsWallpaperThemeFileName("TranscodedWallpaper"), "TranscodedWallpaper must trigger watcher.");
+            Check(FenceManager.IsWallpaperThemeFileName("Transcoded_000"), "Transcoded_000 must trigger watcher.");
+            Check(FenceManager.IsWallpaperThemeFileName("slideshow.ini"), "slideshow.ini must trigger watcher.");
+            Check(!FenceManager.IsWallpaperThemeFileName("custom.theme"), "Unrelated .theme metadata file should not spam watcher.");
+
+            // 3. LoadCachedImage + BuildFileMetadataToken reload freshly overwritten image pixels (even on same path!)
+            string tempWp = Path.Combine(dir, "live_overwrite_wp.png");
+            try
+            {
+                using (var b1 = new Bitmap(64, 64, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(b1)) g.Clear(Color.FromArgb(40, 140, 235));
+                    b1.Save(tempWp, ImageFormat.Png);
+                }
+                string tok1 = DesktopWallpaperCache.BuildFileMetadataToken(tempWp);
+                long t1, l1;
+                Bitmap loaded1 = DesktopWallpaperCache.LoadCachedImage(tempWp, out t1, out l1);
+                Check(loaded1 != null && loaded1.GetPixel(32, 32).B > loaded1.GetPixel(32, 32).R + 80,
+                    "Initial cached wallpaper image must decode blue test pixels.");
+
+                // Overwrite the SAME path in-place with a warm orange wallpaper of different byte length & timestamp
+                using (var b2 = new Bitmap(72, 72, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(b2))
+                    {
+                        g.Clear(Color.FromArgb(240, 130, 40));
+                        using (var p = new Pen(Color.FromArgb(255, 210, 90), 3f))
+                            g.DrawLine(p, 0, 0, 71, 71);
+                    }
+                    b2.Save(tempWp, ImageFormat.Png);
+                }
+                File.SetLastWriteTimeUtc(tempWp, new DateTime(t1, DateTimeKind.Utc).AddSeconds(2));
+                string tok2 = DesktopWallpaperCache.BuildFileMetadataToken(tempWp);
+                Check(!string.Equals(tok1, tok2, StringComparison.Ordinal),
+                    "BuildFileMetadataToken must change when the same wallpaper file is overwritten in-place.");
+                long t2, l2;
+                Bitmap loaded2 = DesktopWallpaperCache.LoadCachedImage(tempWp, out t2, out l2);
+                Check(loaded2 != null && loaded2.GetPixel(36, 12).R > loaded2.GetPixel(36, 12).B + 80,
+                    "LoadCachedImage must reload fresh orange pixels instead of returning stale cached blue bitmap!");
+
+                // 4. Atomic optical surface replacement updates Generation AND visibly updates BOTH Icon Fence
+                //    (Chrome header + Backdrop body) AND Widget Card (Chrome body) with ZERO stale wallpaper residue!
+                Rectangle monBounds = Screen.PrimaryScreen != null ? Screen.PrimaryScreen.Bounds : new Rectangle(0, 0, 1920, 1080);
+                Rectangle cardRect = new Rectangle(monBounds.X + 40, monBounds.Y + 40, 260, 180);
+                string monKey = LiquidGlassOpticalEngine.FormatMonitorKey(monBounds);
+
+                using (var blueWp = new Bitmap(360, 260, PixelFormat.Format32bppArgb))
+                using (var orangeWp = new Bitmap(360, 260, PixelFormat.Format32bppArgb))
+                {
+                    using (var g = Graphics.FromImage(blueWp)) g.Clear(Color.FromArgb(45, 145, 240));
+                    using (var g = Graphics.FromImage(orangeWp)) g.Clear(Color.FromArgb(242, 132, 42));
+
+                    var surfBlue = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(blueWp, new Rectangle(monBounds.X, monBounds.Y, 360, 260));
+                    var surfOrange = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(orangeWp, new Rectangle(monBounds.X, monBounds.Y, 360, 260));
+
+                    int genBlue = LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(
+                        new Dictionary<string, LiquidGlassOpticalEngine.OpticalSurface>(StringComparer.Ordinal) { { monKey, surfBlue } });
+                    bool isCached;
+                    var gotBlue = LiquidGlassOpticalEngine.TryGetCachedSurfaceForRect(cardRect, out isCached);
+                    Check(isCached && gotBlue != null && gotBlue.Generation == genBlue,
+                        "ReplaceSurfacesAtomically must atomically populate monitor surface with matching Generation.");
+
+                    // Paint both an Icon Fence (header + backdrop) and a Widget Card (clock) on the blue wallpaper
+                    var iconCfg = new FenceConfig { Id = "t_wp_icon", Title = "网络", CardKind = CardKinds.Icons, ThemeId = "liquid_clear" };
+                    iconCfg.SetTransparencyPercent(40);
+                    var widgetCfg = new FenceConfig
+                    {
+                        Id = "t_wp_clock",
+                        Title = "时钟",
+                        CardKind = CardKinds.Clock,
+                        ThemeId = "liquid_clear",
+                        WidgetData = WidgetCardData.CreateStarterData(CardKinds.Clock)
+                    };
+                    widgetCfg.SetTransparencyPercent(40);
+
+                    using (var iconForm = new FenceChromeForm(null, iconCfg))
+                    using (var widgetForm = new FenceChromeForm(null, widgetCfg))
+                    using (var backdrop = new FenceBackdropForm())
+                    {
+                        iconForm.TestOpticalSurfaceOverride = gotBlue;
+                        widgetForm.TestOpticalSurfaceOverride = gotBlue;
+                        Color hdrBlue, widBlue, bdBlue;
+                        using (var b = new Bitmap(cardRect.Width, cardRect.Height, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            iconForm.DrawLayeredSurface(g, cardRect, false);
+                            hdrBlue = b.GetPixel(150, 12);
+                        }
+                        using (var b = new Bitmap(cardRect.Width, cardRect.Height, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            widgetForm.DrawLayeredSurface(g, cardRect, false);
+                            widBlue = b.GetPixel(150, cardRect.Height - 24);
+                        }
+                        var theme = FenceTheme.Resolve(iconCfg);
+                        Rectangle bodyRect = new Rectangle(cardRect.X + 1, cardRect.Y + iconForm.HeaderHeight, cardRect.Width - 2, cardRect.Height - iconForm.HeaderHeight - 1);
+                        backdrop.SyncVisuals(cardRect, bodyRect, theme, iconCfg.EffectiveOpacityPercent, theme.GetCornerRadius(1f) - 1, 1f, false, gotBlue);
+                        var bdBmpField = typeof(FenceBackdropForm).GetField("_opticalBmp", Instance);
+                        Bitmap bdBmpBlue = (Bitmap)bdBmpField.GetValue(backdrop);
+                        Check(bdBmpBlue != null, "FenceBackdropForm must render optical glass bitmap over blue wallpaper.");
+                        bdBlue = bdBmpBlue.GetPixel(bdBmpBlue.Width / 2, bdBmpBlue.Height / 2);
+                        Check(hdrBlue.B > hdrBlue.R + 20 && widBlue.B > widBlue.R + 20 && bdBlue.B > bdBlue.R + 20,
+                            string.Format("Before wallpaper switch, header/widget/backdrop must reflect blue wallpaper! hdr={0} wid={1} bd={2}", hdrBlue, widBlue, bdBlue));
+
+                        // Now atomically switch wallpaper to warm orange (simulating Slideshow / Spotlight change!)
+                        int genOrange = LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(
+                            new Dictionary<string, LiquidGlassOpticalEngine.OpticalSurface>(StringComparer.Ordinal) { { monKey, surfOrange } });
+                        Check(genOrange == genBlue + 1, "ReplaceSurfacesAtomically must increment OpticalSurface Generation.");
+                        var gotOrange = LiquidGlassOpticalEngine.TryGetCachedSurfaceForRect(cardRect, out isCached);
+                        Check(isCached && gotOrange != null && gotOrange.Generation == genOrange,
+                            "After atomic swap, TryGetCachedSurfaceForRect must immediately return new orange surface.");
+
+                        iconForm.TestOpticalSurfaceOverride = gotOrange;
+                        widgetForm.TestOpticalSurfaceOverride = gotOrange;
+                        Color hdrOrange, widOrange, bdOrange;
+                        using (var b = new Bitmap(cardRect.Width, cardRect.Height, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            iconForm.DrawLayeredSurface(g, cardRect, false);
+                            hdrOrange = b.GetPixel(150, 12);
+                        }
+                        using (var b = new Bitmap(cardRect.Width, cardRect.Height, PixelFormat.Format32bppPArgb))
+                        using (var g = Graphics.FromImage(b))
+                        {
+                            widgetForm.DrawLayeredSurface(g, cardRect, false);
+                            widOrange = b.GetPixel(150, cardRect.Height - 24);
+                        }
+                        backdrop.SyncVisuals(cardRect, bodyRect, theme, iconCfg.EffectiveOpacityPercent, theme.GetCornerRadius(1f) - 1, 1f, false, gotOrange);
+                        Bitmap bdBmpOrange = (Bitmap)bdBmpField.GetValue(backdrop);
+                        Check(bdBmpOrange != null, "FenceBackdropForm must re-render optical glass bitmap after Generation bump.");
+                        bdOrange = bdBmpOrange.GetPixel(bdBmpOrange.Width / 2, bdBmpOrange.Height / 2);
+                        Check(hdrOrange.R > hdrOrange.B + 20 && widOrange.R > widOrange.B + 20 && bdOrange.R > bdOrange.B + 20,
+                            string.Format("After wallpaper switch, header/widget/backdrop MUST reflect new orange wallpaper (ZERO stale blue cache)! hdr={0} wid={1} bd={2}",
+                                hdrOrange, widOrange, bdOrange));
+                    }
+                }
+            }
+            finally
+            {
+                DesktopWallpaperCache.Invalidate();
+                try { if (File.Exists(tempWp)) File.Delete(tempWp); } catch { }
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -2086,6 +2253,7 @@ namespace DeskFences
             CheckMinSizeProtectionAndCompactLayouts(dir);
             CheckAccentOpacityWinDAndInsertion(dir);
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
+            CheckWallpaperAutoSyncAndAtomicRefresh(dir);
         }
     }
 }

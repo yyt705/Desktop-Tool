@@ -68,7 +68,57 @@ namespace DeskFences
         {
             public string Path;
             public long LastWriteUtcTicks;
+            public long FileLength;
             public Bitmap Image;
+        }
+
+        internal sealed class WallpaperChangeTracker
+        {
+            private readonly object _lock = new object();
+            private string _lastFingerprint;
+
+            public string LastFingerprint
+            {
+                get { lock (_lock) return _lastFingerprint; }
+            }
+
+            public bool HasChanged(string fingerprint)
+            {
+                if (string.IsNullOrEmpty(fingerprint)) return false;
+                lock (_lock)
+                {
+                    return !string.Equals(_lastFingerprint, fingerprint, StringComparison.Ordinal);
+                }
+            }
+
+            public bool TryCommitIfChanged(string fingerprint)
+            {
+                if (string.IsNullOrEmpty(fingerprint)) return false;
+                lock (_lock)
+                {
+                    if (string.Equals(_lastFingerprint, fingerprint, StringComparison.Ordinal))
+                        return false;
+                    _lastFingerprint = fingerprint;
+                    return true;
+                }
+            }
+
+            public void Commit(string fingerprint)
+            {
+                if (string.IsNullOrEmpty(fingerprint)) return;
+                lock (_lock)
+                {
+                    _lastFingerprint = fingerprint;
+                }
+            }
+
+            public void Reset()
+            {
+                lock (_lock)
+                {
+                    _lastFingerprint = null;
+                }
+            }
         }
 
         private sealed class CachedCalibration
@@ -99,7 +149,7 @@ namespace DeskFences
         private static readonly Dictionary<string, CachedCalibration> CalibrationCache =
             new Dictionary<string, CachedCalibration>(StringComparer.OrdinalIgnoreCase);
 
-        public static void Invalidate()
+        internal static void ClearDecodedCachesOnly()
         {
             lock (CacheLock)
             {
@@ -113,7 +163,278 @@ namespace DeskFences
                 ImageCache.Clear();
                 CalibrationCache.Clear();
             }
+        }
+
+        public static void Invalidate()
+        {
+            ClearDecodedCachesOnly();
             LiquidGlassOpticalEngine.Invalidate();
+        }
+
+        internal static string BuildFileMetadataToken(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return "";
+            try
+            {
+                if (!File.Exists(path)) return "missing";
+                var fi = new FileInfo(path);
+                return fi.LastWriteTimeUtc.Ticks.ToString() + "#" + fi.Length.ToString();
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static IntPtr FindAnyLiveWorkerChild(IntPtr workerHwnd)
+        {
+            if (workerHwnd == IntPtr.Zero) return IntPtr.Zero;
+            try
+            {
+                uint workerPid = 0;
+                NativeMethods.GetWindowThreadProcessId(workerHwnd, out workerPid);
+                IntPtr child = NativeMethods.GetWindow(workerHwnd, NativeMethods.GW_CHILD);
+                while (child != IntPtr.Zero)
+                {
+                    if (NativeMethods.IsWindowVisible(child))
+                    {
+                        uint childPid = 0;
+                        NativeMethods.GetWindowThreadProcessId(child, out childPid);
+                        if (childPid != 0 && (workerPid == 0 || childPid != workerPid))
+                        {
+                            NativeMethods.RECT rc;
+                            if (NativeMethods.GetWindowRect(child, out rc) &&
+                                (rc.Right - rc.Left) >= 64 && (rc.Bottom - rc.Top) >= 64)
+                            {
+                                return child;
+                            }
+                        }
+                    }
+                    child = NativeMethods.GetWindow(child, NativeMethods.GW_HWNDNEXT);
+                }
+            }
+            catch { }
+            return IntPtr.Zero;
+        }
+
+        /// <summary>
+        /// Computes a lightweight deterministic fingerprint of the active desktop wallpaper state
+        /// (live WorkerW host, Windows IDesktopWallpaper per-monitor paths + file timestamps/sizes +
+        /// scaling position + solid color, or Registry fallback). Runs off the UI thread (~3-5ms)
+        /// so Slideshow / Spotlight / third-party wallpaper rotations that skip SPI_SETDESKWALLPAPER
+        /// are detected reliably without any UI-thread blocking or false invalidations.
+        /// </summary>
+        internal static string ComputeWallpaperStateFingerprint(IntPtr wallpaperWorkerHwnd)
+        {
+            IntPtr liveChild = FindAnyLiveWorkerChild(wallpaperWorkerHwnd);
+            if (liveChild != IntPtr.Zero)
+                return "live|" + liveChild.ToInt64().ToString();
+
+            object comObj = null;
+            try
+            {
+                Type t = Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4fc1-B9D0-8A1C0C9CC4BD"));
+                if (t != null)
+                {
+                    comObj = Activator.CreateInstance(t);
+                    var wp = (IDesktopWallpaper)comObj;
+                    uint count;
+                    if (wp.GetMonitorDevicePathCount(out count) == 0 && count > 0)
+                    {
+                        int pos;
+                        if (wp.GetPosition(out pos) != 0) pos = 4;
+                        uint bgRef;
+                        if (wp.GetBackgroundColor(out bgRef) != 0) bgRef = 0;
+
+                        var entries = new List<string>((int)Math.Min(count, 16u));
+                        for (uint i = 0; i < count; i++)
+                        {
+                            string monId;
+                            if (wp.GetMonitorDevicePathAt(i, out monId) != 0 || string.IsNullOrEmpty(monId)) continue;
+                            WALLPAPER_RECT wr;
+                            if (wp.GetMonitorRECT(monId, out wr) != 0) continue;
+                            if (wr.Right <= wr.Left || wr.Bottom <= wr.Top) continue;
+                            string path;
+                            if (wp.GetWallpaper(monId, out path) != 0) path = "";
+                            string meta = BuildFileMetadataToken(path);
+                            entries.Add(string.Format("{0},{1},{2},{3}={4}#{5}",
+                                wr.Left, wr.Top, wr.Right, wr.Bottom, path ?? "", meta));
+                        }
+                        if (entries.Count > 0)
+                        {
+                            entries.Sort(StringComparer.OrdinalIgnoreCase);
+                            var sb = new StringBuilder(256);
+                            sb.Append("com|").Append(pos).Append('|').Append(bgRef);
+                            for (int i = 0; i < entries.Count; i++)
+                                sb.Append('|').Append(entries[i]);
+                            return sb.ToString();
+                        }
+                    }
+                }
+            }
+            catch { }
+            finally
+            {
+                if (comObj != null && Marshal.IsComObject(comObj))
+                {
+                    try { Marshal.ReleaseComObject(comObj); } catch { }
+                }
+            }
+
+            try
+            {
+                string path = "";
+                string style = "10";
+                string tile = "0";
+                string bgRaw = "";
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Control Panel\Desktop", false))
+                {
+                    if (key != null)
+                    {
+                        path = key.GetValue("WallPaper") as string ?? "";
+                        style = Convert.ToString(key.GetValue("WallpaperStyle") ?? "10");
+                        tile = Convert.ToString(key.GetValue("TileWallpaper") ?? "0");
+                    }
+                }
+                using (var ckey = Registry.CurrentUser.OpenSubKey(@"Control Panel\Colors", false))
+                {
+                    if (ckey != null)
+                        bgRaw = ckey.GetValue("Background") as string ?? "";
+                }
+                return string.Format("reg|{0}|{1}|{2}|{3}#{4}",
+                    style, tile, bgRaw, path, BuildFileMetadataToken(path));
+            }
+            catch
+            {
+                return "";
+            }
+        }
+
+        private static List<Rectangle> GetActiveMonitorBounds()
+        {
+            var list = new List<Rectangle>();
+            try
+            {
+                var screens = System.Windows.Forms.Screen.AllScreens;
+                if (screens != null && screens.Length > 0)
+                {
+                    foreach (var scr in screens)
+                    {
+                        if (scr != null && scr.Bounds.Width > 0 && scr.Bounds.Height > 0)
+                            list.Add(scr.Bounds);
+                    }
+                }
+            }
+            catch { }
+            if (list.Count == 0)
+            {
+                try
+                {
+                    var prim = System.Windows.Forms.Screen.PrimaryScreen;
+                    if (prim != null && prim.Bounds.Width > 0 && prim.Bounds.Height > 0)
+                        list.Add(prim.Bounds);
+                }
+                catch { }
+            }
+            return list;
+        }
+
+        /// <summary>
+        /// Decodes the current wallpaper(s) and builds fresh per-monitor optical pyramids on a background thread
+        /// BEFORE atomically swapping them into <see cref="LiquidGlassOpticalEngine"/> — guaranteeing zero flicker
+        /// and zero fallback-color flash during Slideshow / Spotlight / manual wallpaper transitions.
+        /// </summary>
+        internal static bool RebuildOpticalSurfacesAtomically(
+            IntPtr wallpaperWorkerHwnd,
+            WallpaperCalibrationContext calibration,
+            out bool anyUncalibrated)
+        {
+            anyUncalibrated = false;
+            var monitors = GetActiveMonitorBounds();
+            if (monitors.Count == 0) return false;
+
+            ClearDecodedCachesOnly();
+
+            var nextSurfaces = new Dictionary<string, LiquidGlassOpticalEngine.OpticalSurface>(StringComparer.Ordinal);
+            foreach (var monBounds in monitors)
+            {
+                string key = LiquidGlassOpticalEngine.FormatMonitorKey(monBounds);
+                WallpaperCaptureDiag diag;
+                using (Bitmap wp = CaptureCleanWallpaperCrop(monBounds, wallpaperWorkerHwnd, calibration, out diag))
+                {
+                    if (wp == null) continue;
+                    if (string.Equals(diag.Source, "live", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextSurfaces[key] = new LiquidGlassOpticalEngine.OpticalSurface
+                        {
+                            ScreenBounds = monBounds,
+                            IsLiveWallpaper = true
+                        };
+                    }
+                    else
+                    {
+                        if (!string.Equals(diag.Source, "solid", StringComparison.OrdinalIgnoreCase) && !diag.Calibrated)
+                            anyUncalibrated = true;
+                        var built = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wp, monBounds);
+                        if (built != null)
+                            nextSurfaces[key] = built;
+                    }
+                }
+            }
+
+            if (nextSurfaces.Count == 0) return false;
+            LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(nextSurfaces);
+            return true;
+        }
+
+        /// <summary>
+        /// Runs a quiet post-crossfade / post-fullscreen alignment calibration check. Only rebuilds & swaps
+        /// optical surfaces when calibration actually discovers a non-zero Windows Fill shift (e.g. +27px).
+        /// </summary>
+        internal static bool TryRecalibrateOpticalSurfacesAtomically(
+            IntPtr wallpaperWorkerHwnd,
+            WallpaperCalibrationContext calibration,
+            out bool calibratedAll)
+        {
+            calibratedAll = true;
+            var monitors = GetActiveMonitorBounds();
+            if (monitors.Count == 0 || calibration == null) return false;
+
+            bool needSwap = false;
+            var nextSurfaces = new Dictionary<string, LiquidGlassOpticalEngine.OpticalSurface>(StringComparer.Ordinal);
+            foreach (var monBounds in monitors)
+            {
+                string key = LiquidGlassOpticalEngine.FormatMonitorKey(monBounds);
+                WallpaperCaptureDiag diag;
+                using (Bitmap wp = CaptureCleanWallpaperCrop(monBounds, wallpaperWorkerHwnd, calibration, out diag))
+                {
+                    if (wp == null) continue;
+                    if (string.Equals(diag.Source, "live", StringComparison.OrdinalIgnoreCase))
+                    {
+                        nextSurfaces[key] = new LiquidGlassOpticalEngine.OpticalSurface
+                        {
+                            ScreenBounds = monBounds,
+                            IsLiveWallpaper = true
+                        };
+                        continue;
+                    }
+                    if (!diag.Calibrated)
+                        calibratedAll = false;
+                    else if (!diag.CalibrationShift.IsEmpty)
+                        needSwap = true;
+
+                    var built = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wp, monBounds);
+                    if (built != null)
+                        nextSurfaces[key] = built;
+                }
+            }
+
+            if (needSwap && nextSurfaces.Count > 0)
+            {
+                LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(nextSurfaces);
+                return true;
+            }
+            return false;
         }
 
         /// <summary>
@@ -122,32 +443,23 @@ namespace DeskFences
         /// </summary>
         public static void WarmAsync(WallpaperCalibrationContext calibration, Action onReady = null)
         {
+            WarmAsync(calibration, null, onReady);
+        }
+
+        internal static void WarmAsync(WallpaperCalibrationContext calibration, WallpaperChangeTracker tracker, Action onReady = null)
+        {
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    var prim = System.Windows.Forms.Screen.PrimaryScreen;
-                    if (prim == null) return;
-                    Rectangle probe = new Rectangle(
-                        prim.Bounds.Left + prim.Bounds.Width / 4,
-                        prim.Bounds.Top + prim.Bounds.Height / 4,
-                        64, 64);
-                    WallpaperCaptureDiag diag;
-                    using (var bmp = CaptureCleanWallpaperCrop(probe, IntPtr.Zero, calibration, out diag)) { }
                     IntPtr wpWorker = NativeMethods.FindDesktopWallpaperWorker();
-                    var screens = System.Windows.Forms.Screen.AllScreens;
-                    if (screens != null && screens.Length > 0)
+                    if (tracker != null)
                     {
-                        foreach (var scr in screens)
-                        {
-                            if (scr != null && scr.Bounds.Width > 0 && scr.Bounds.Height > 0)
-                                LiquidGlassOpticalEngine.GetOrBuildSurfaceForRect(scr.Bounds, wpWorker, calibration);
-                        }
+                        string fp = ComputeWallpaperStateFingerprint(wpWorker);
+                        if (!string.IsNullOrEmpty(fp)) tracker.Commit(fp);
                     }
-                    else
-                    {
-                        LiquidGlassOpticalEngine.GetOrBuildSurfaceForRect(prim.Bounds, wpWorker, calibration);
-                    }
+                    bool unusedUncal;
+                    RebuildOpticalSurfacesAtomically(wpWorker, calibration, out unusedUncal);
                     if (onReady != null) onReady();
                 }
                 catch { }
@@ -606,11 +918,12 @@ namespace DeskFences
             if (calibration == null || string.IsNullOrEmpty(path)) return Point.Empty;
 
             long writeTicks;
-            Bitmap img = LoadCachedImage(path, out writeTicks);
+            long fileLength;
+            Bitmap img = LoadCachedImage(path, out writeTicks, out fileLength);
             if (img == null) return Point.Empty;
 
-            string key = string.Format("{0}|{1}|{2},{3},{4},{5}|{6}",
-                path, writeTicks, monitorRect.X, monitorRect.Y, monitorRect.Width, monitorRect.Height, pos);
+            string key = string.Format("{0}|{1}|{2}|{3},{4},{5},{6}|{7}",
+                path, writeTicks, fileLength, monitorRect.X, monitorRect.Y, monitorRect.Width, monitorRect.Height, pos);
 
             lock (CacheLock)
             {
@@ -1196,7 +1509,8 @@ namespace DeskFences
             Graphics g, string path, Rectangle monitorRect, Rectangle cropScreenRect, int pos, Point calibrationShift)
         {
             long unusedTicks;
-            Bitmap img = LoadCachedImage(path, out unusedTicks);
+            long unusedLen;
+            Bitmap img = LoadCachedImage(path, out unusedTicks, out unusedLen);
             if (img == null) return;
 
             lock (CacheLock)
@@ -1324,28 +1638,55 @@ namespace DeskFences
             }
         }
 
-        private static Bitmap LoadCachedImage(string path, out long writeTicks)
+        private static byte[] ReadFileBytesSharedWithRetry(string path)
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                try
+                {
+                    using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var ms = new MemoryStream((int)Math.Min(Math.Max(4096L, fs.Length), 64L * 1024L * 1024L)))
+                    {
+                        fs.CopyTo(ms);
+                        return ms.ToArray();
+                    }
+                }
+                catch (IOException)
+                {
+                    if (attempt >= 2) throw;
+                    System.Threading.Thread.Sleep(40);
+                }
+            }
+            return null;
+        }
+
+        internal static Bitmap LoadCachedImage(string path, out long writeTicks, out long fileLength)
         {
             writeTicks = 0;
+            fileLength = 0;
             if (string.IsNullOrEmpty(path)) return null;
             try
             {
                 if (!File.Exists(path)) return null;
-                writeTicks = File.GetLastWriteTimeUtc(path).Ticks;
+                var fi = new FileInfo(path);
+                writeTicks = fi.LastWriteTimeUtc.Ticks;
+                fileLength = fi.Length;
 
                 lock (CacheLock)
                 {
                     CachedImage existing;
                     if (ImageCache.TryGetValue(path, out existing) &&
                         existing.Image != null &&
-                        existing.LastWriteUtcTicks == writeTicks)
+                        existing.LastWriteUtcTicks == writeTicks &&
+                        existing.FileLength == fileLength)
                     {
                         return existing.Image;
                     }
                 }
 
-                // Read via byte buffer so we never hold a filesystem lock on Windows' TranscodedWallpaper!
-                byte[] bytes = File.ReadAllBytes(path);
+                // Read via sharing-safe byte buffer with retry so we never lock or fail mid-write on Windows' TranscodedWallpaper!
+                byte[] bytes = ReadFileBytesSharedWithRetry(path);
+                if (bytes == null || bytes.Length == 0) return null;
                 Bitmap decoded;
                 using (var ms = new MemoryStream(bytes))
                 using (var src = Image.FromStream(ms, false, true))
@@ -1377,6 +1718,7 @@ namespace DeskFences
                     {
                         Path = path,
                         LastWriteUtcTicks = writeTicks,
+                        FileLength = fileLength,
                         Image = decoded
                     };
                     return decoded;
@@ -1508,6 +1850,35 @@ namespace DeskFences
             }
         }
 
+        internal static string FormatMonitorKey(Rectangle monBounds)
+        {
+            return string.Format("{0},{1},{2},{3}", monBounds.X, monBounds.Y, monBounds.Width, monBounds.Height);
+        }
+
+        /// <summary>
+        /// Atomically swaps in newly built per-monitor optical surfaces and increments <see cref="Generation"/>
+        /// in one lock acquisition so open cards never observe an empty cache or flash fallback colors mid-transition.
+        /// </summary>
+        internal static int ReplaceSurfacesAtomically(Dictionary<string, OpticalSurface> nextSurfaces)
+        {
+            lock (SurfaceLock)
+            {
+                _generation++;
+                Surfaces.Clear();
+                InFlightBuilds.Clear();
+                if (nextSurfaces != null)
+                {
+                    foreach (var kv in nextSurfaces)
+                    {
+                        if (kv.Value == null) continue;
+                        kv.Value.Generation = _generation;
+                        Surfaces[kv.Key] = kv.Value;
+                    }
+                }
+                return _generation;
+            }
+        }
+
         private static bool TryResolveMonitorKey(Rectangle cardScreenRect, out Rectangle monBounds, out string key)
         {
             monBounds = Rectangle.Empty;
@@ -1522,7 +1893,7 @@ namespace DeskFences
                 monBounds = cardScreenRect;
             }
             if (monBounds.Width <= 0 || monBounds.Height <= 0) return false;
-            key = string.Format("{0},{1},{2},{3}", monBounds.X, monBounds.Y, monBounds.Width, monBounds.Height);
+            key = FormatMonitorKey(monBounds);
             return true;
         }
 
