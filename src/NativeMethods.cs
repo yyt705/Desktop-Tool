@@ -15,6 +15,7 @@ namespace DeskFences
         public const int WM_SETREDRAW = 0x000B;
         public const int WM_PAINT = 0x000F;
         public const int WM_ERASEBKGND = 0x0014;
+        public const int WM_SHOWWINDOW = 0x0018;
         public const int WM_WINDOWPOSCHANGING = 0x0046;
         public const int WM_NCCALCSIZE = 0x0083;
         public const int WM_DPICHANGED = 0x02E0;
@@ -107,7 +108,9 @@ namespace DeskFences
         public const int RGN_OR = 2;
         public const int RGN_DIFF = 4;
 
-        // DWM Rounded Corners, Dark Mode, Border Color & Win11 System Backdrops
+        // DWM Desktop Overlay, Rounded Corners, Dark Mode, Border Color & Win11 System Backdrops
+        public const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+        public const int DWMWA_EXCLUDED_FROM_PEEK = 12;
         public const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
         public const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
         public const int DWMWA_BORDER_COLOR = 34;
@@ -355,6 +358,9 @@ namespace DeskFences
 
         [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern IntPtr FindWindowEx(IntPtr hwndParent, IntPtr hwndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr GetDesktopWindow();
 
         [DllImport("user32.dll")]
         public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
@@ -1657,6 +1663,19 @@ namespace DeskFences
             }
             catch { }
             return Color.FromArgb(0, 103, 192); // Win11 default Fluent Blue
+        }
+
+        public static bool ApplyDesktopOverlayDwmAttributes(IntPtr hwnd)
+        {
+            if (hwnd == IntPtr.Zero) return false;
+            try
+            {
+                int enabled = 1;
+                int hrPeek = DwmSetWindowAttribute(hwnd, DWMWA_EXCLUDED_FROM_PEEK, ref enabled, sizeof(int));
+                int hrTrans = DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref enabled, sizeof(int));
+                return hrPeek == 0 || hrTrans == 0;
+            }
+            catch { return false; }
         }
 
         public static bool ApplyWin11RoundedCorners(IntPtr hwnd, bool small = false)

@@ -506,6 +506,7 @@ namespace DeskFences
 
             _watchTimer = new Timer { Interval = 350 };
             _watchTimer.Tick += OnWatchTimerTick;
+            _lastWallpaperProbeMs = _sessionClock.ElapsedMilliseconds;
             RefreshDesktopHostHandles(false);
             if (DesktopReady && _controller.IsOutOfProcessHost())
                 DesktopWallpaperCache.WarmAsync(CaptureWallpaperCalibrationContext(Rectangle.Empty), _wallpaperTracker, () => PostDesktopUpdate(RefreshAllOpticalVisuals));
@@ -1724,14 +1725,15 @@ namespace DeskFences
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
-                // Desktop shell reorder hook: fires within the same frame when Explorer reorders Progman/WorkerW on Win+D!
+                // Top-level desktop shell reorder hook: fires within the same frame when Explorer/Win32
+                // reorders Progman/WorkerW on Win+D (top-level reorders report hwnd == GetDesktopWindow()).
                 _reorderWinEventProc = OnDesktopReorderWinEvent;
                 _reorderWinEventHook = NativeMethods.SetWinEventHook(
                     NativeMethods.EVENT_OBJECT_REORDER,
                     NativeMethods.EVENT_OBJECT_REORDER,
                     IntPtr.Zero,
                     _reorderWinEventProc,
-                    pid,
+                    0,
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
@@ -1790,9 +1792,10 @@ namespace DeskFences
             if (hWinEventHook != _reorderWinEventHook || _exiting || !DesktopReady || _forms.Count == 0)
                 return;
             if (_isMutatingFence || _isDrawingRegion) return;
-            // React only to top-level desktop window reorders (ignore ListView child item reorders)
+            // React only to top-level desktop window reorders (ignore ListView/control child item reorders)
             if (idObject != 0) return;
-            if (hwnd != IntPtr.Zero && hwnd != _controller.DesktopOwner && hwnd != _controller.DefView)
+            IntPtr rootDesktop = NativeMethods.GetDesktopWindow();
+            if (hwnd != IntPtr.Zero && hwnd != rootDesktop && hwnd != _controller.DesktopOwner && hwnd != _controller.DefView)
                 return;
             EnsureChromeAboveDesktop(false);
         }
@@ -2087,6 +2090,36 @@ namespace DeskFences
             }
         }
 
+        internal static bool IsExternalNormalAppWindow(IntPtr hwnd, Func<IntPtr, bool> isOwnOverlay)
+        {
+            if (hwnd == IntPtr.Zero || (isOwnOverlay != null && isOwnOverlay(hwnd)))
+                return false;
+            if (!NativeMethods.IsWindowVisible(hwnd) ||
+                NativeMethods.IsIconic(hwnd) ||
+                NativeMethods.IsWindowCloaked(hwnd))
+                return false;
+            int ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
+            if ((ex & NativeMethods.WS_EX_TOPMOST) != 0 || (ex & NativeMethods.WS_EX_TOOLWINDOW) != 0)
+                return false;
+            if ((ex & NativeMethods.WS_EX_LAYERED) != 0 &&
+                (ex & NativeMethods.WS_EX_TRANSPARENT) != 0 &&
+                (ex & NativeMethods.WS_EX_NOACTIVATE) != 0)
+                return false;
+            var sb = new System.Text.StringBuilder(64);
+            if (NativeMethods.GetClassName(hwnd, sb, sb.Capacity) > 0)
+            {
+                string cls = sb.ToString();
+                if (cls == "Progman" || cls == "WorkerW" || cls == "SHELLDLL_DefView" ||
+                    cls == "SysListView32" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" ||
+                    cls == "Windows.UI.Core.CoreWindow" || cls == "XamlExplorerHostIslandWindow" ||
+                    cls == "ApplicationManager_ImmersiveShellWindow" || cls == "ForegroundStaging" ||
+                    cls == "EdgeUiInputTopWndClass" || cls == "DummyDWMListenerWindow")
+                    return false;
+            }
+            NativeMethods.RECT rc;
+            return NativeMethods.GetWindowRect(hwnd, out rc) && rc.Right > rc.Left && rc.Bottom > rc.Top;
+        }
+
         internal static IntPtr ComputeChromeInsertAfterForOwner(
             IntPtr desktopOwner,
             IntPtr selfHwnd,
@@ -2099,23 +2132,11 @@ namespace DeskFences
             int steps = 0;
             while (cur != IntPtr.Zero && steps++ < 512)
             {
-                if (cur != selfHwnd &&
-                    (isOwnOverlay == null || !isOwnOverlay(cur)) &&
-                    NativeMethods.IsWindowVisible(cur) &&
-                    !NativeMethods.IsIconic(cur) &&
-                    !NativeMethods.IsWindowCloaked(cur))
-                {
-                    int ex = NativeMethods.GetWindowLong(cur, NativeMethods.GWL_EXSTYLE);
-                    if ((ex & NativeMethods.WS_EX_TOPMOST) == 0)
-                    {
-                        NativeMethods.RECT rc;
-                        if (NativeMethods.GetWindowRect(cur, out rc) && rc.Right > rc.Left && rc.Bottom > rc.Top)
-                            return cur;
-                    }
-                }
+                if (cur != selfHwnd && IsExternalNormalAppWindow(cur, isOwnOverlay))
+                    return cur;
                 cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDPREV);
             }
-            // No visible non-topmost external window sits above DesktopOwner (e.g. Win+D raised desktop
+            // No visible non-topmost external app window sits above DesktopOwner (e.g. Win+D raised desktop
             // or all normal apps are minimized): HWND_TOP lifts a non-topmost window to the top of the
             // non-topmost band (strictly above raised desktop, strictly below topmost Taskbar/Start).
             // NOTE: HWND_NOTOPMOST is a Win32 no-op when the window is already non-topmost!
@@ -2158,22 +2179,43 @@ namespace DeskFences
             int steps = 0;
             while (down != IntPtr.Zero && down != desktopOwner && steps++ < 512)
             {
-                if ((isOwnOverlay == null || !isOwnOverlay(down)) &&
-                    NativeMethods.IsWindowVisible(down) &&
-                    !NativeMethods.IsIconic(down) &&
-                    !NativeMethods.IsWindowCloaked(down))
-                {
-                    int ex = NativeMethods.GetWindowLong(down, NativeMethods.GWL_EXSTYLE);
-                    if ((ex & NativeMethods.WS_EX_TOPMOST) == 0 && (ex & NativeMethods.WS_EX_TOOLWINDOW) == 0)
-                    {
-                        NativeMethods.RECT rc;
-                        if (NativeMethods.GetWindowRect(down, out rc) && rc.Right > rc.Left && rc.Bottom > rc.Top)
-                            return true;
-                    }
-                }
+                if (IsExternalNormalAppWindow(down, isOwnOverlay))
+                    return true;
                 down = NativeMethods.GetWindow(down, NativeMethods.GW_HWNDNEXT);
             }
             return false;
+        }
+
+        private static void BatchOrderWindowsAtomically(List<FenceChromeForm> forms, IntPtr firstInsertAfter, uint swpFlags)
+        {
+            if (forms == null || forms.Count == 0) return;
+            IntPtr hdwp = NativeMethods.BeginDeferWindowPos(forms.Count);
+            if (hdwp != IntPtr.Zero)
+            {
+                IntPtr prevAnchor = firstInsertAfter;
+                for (int i = 0; i < forms.Count; i++)
+                {
+                    var f = forms[i];
+                    if (f == null || f.IsDisposed || !f.IsHandleCreated) continue;
+                    hdwp = NativeMethods.DeferWindowPos(hdwp, f.Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
+                    if (hdwp == IntPtr.Zero) break;
+                    prevAnchor = f.Handle;
+                }
+                if (hdwp != IntPtr.Zero)
+                {
+                    NativeMethods.EndDeferWindowPos(hdwp);
+                    return;
+                }
+            }
+
+            IntPtr fallbackAnchor = firstInsertAfter;
+            for (int i = 0; i < forms.Count; i++)
+            {
+                var f = forms[i];
+                if (f == null || f.IsDisposed || !f.IsHandleCreated) continue;
+                NativeMethods.SetWindowPos(f.Handle, fallbackAnchor, 0, 0, 0, 0, swpFlags);
+                fallbackAnchor = f.Handle;
+            }
         }
 
         internal void EnsureChromeAboveDesktop(bool force)
@@ -2221,31 +2263,23 @@ namespace DeskFences
                 batchLift[i].SetApplyingZOrderAnchor(true);
             try
             {
-                IntPtr hdwp = NativeMethods.BeginDeferWindowPos(batchLift.Count);
-                if (hdwp != IntPtr.Zero)
-                {
-                    IntPtr prevAnchor = after;
-                    for (int i = 0; i < batchLift.Count; i++)
-                    {
-                        var f = batchLift[i];
-                        if (f.IsDisposed || !f.IsHandleCreated) continue;
-                        hdwp = NativeMethods.DeferWindowPos(hdwp, f.Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
-                        if (hdwp == IntPtr.Zero) break;
-                        prevAnchor = f.Handle;
-                    }
-                    if (hdwp != IntPtr.Zero)
-                        NativeMethods.EndDeferWindowPos(hdwp);
-                }
+                BatchOrderWindowsAtomically(batchLift, after, swpFlags);
 
-                // Fallback verification: if any window is still behind DesktopOwner (e.g. transient anchor vanished),
-                // lift it directly to HWND_TOP without altering owner Z-order.
+                // Fallback verification: if any window is still behind DesktopOwner (e.g. transient anchor vanished
+                // or sat in a restricted Win11 Z-band), lift ALL remaining ones atomically to HWND_TOP in ONE batch!
+                List<FenceChromeForm> stillBehind = null;
                 for (int i = 0; i < batchLift.Count; i++)
                 {
                     var f = batchLift[i];
                     if (f.IsDisposed || !f.IsHandleCreated) continue;
                     if (IsWindowBehindDesktop(f.Handle, owner))
-                        NativeMethods.SetWindowPos(f.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, swpFlags);
+                    {
+                        if (stillBehind == null) stillBehind = new List<FenceChromeForm>(batchLift.Count);
+                        stillBehind.Add(f);
+                    }
                 }
+                if (stillBehind != null && stillBehind.Count > 0)
+                    BatchOrderWindowsAtomically(stillBehind, NativeMethods.HWND_TOP, swpFlags);
             }
             finally
             {
@@ -2253,11 +2287,17 @@ namespace DeskFences
                     batchLift[i].SetApplyingZOrderAnchor(false);
             }
 
+            // Only touch interlayer backdrops if one genuinely slipped out of its Progman slot;
+            // NEVER blindly churn already-ordered WS_CHILD LWA_COLORKEY backdrops on Win+D!
             for (int i = 0; i < batchLift.Count; i++)
             {
                 var f = batchLift[i];
-                if (!f.IsDisposed && f.Backdrop != null && !f.Backdrop.IsDisposed)
+                if (!f.IsDisposed && f.Backdrop != null && !f.Backdrop.IsDisposed &&
+                    f.Backdrop.IsHandleCreated && NativeMethods.IsWindowVisible(f.Backdrop.Handle) &&
+                    !f.Backdrop.IsOrderedInInterlayer())
+                {
                     f.Backdrop.SendToDesktopBottom();
+                }
             }
         }
 

@@ -186,13 +186,14 @@ namespace DeskFences
             }
         }
 
-        private static IntPtr FindAnyLiveWorkerChild(IntPtr workerHwnd)
+        internal static IntPtr FindAnyLiveWorkerChild(IntPtr workerHwnd)
         {
             if (workerHwnd == IntPtr.Zero) return IntPtr.Zero;
             try
             {
                 uint workerPid = 0;
                 NativeMethods.GetWindowThreadProcessId(workerHwnd, out workerPid);
+                uint currentPid = (uint)Process.GetCurrentProcess().Id;
                 IntPtr child = NativeMethods.GetWindow(workerHwnd, NativeMethods.GW_CHILD);
                 while (child != IntPtr.Zero)
                 {
@@ -200,7 +201,7 @@ namespace DeskFences
                     {
                         uint childPid = 0;
                         NativeMethods.GetWindowThreadProcessId(child, out childPid);
-                        if (childPid != 0 && (workerPid == 0 || childPid != workerPid))
+                        if (childPid != 0 && childPid != currentPid && (workerPid == 0 || childPid != workerPid))
                         {
                             NativeMethods.RECT rc;
                             if (NativeMethods.GetWindowRect(child, out rc) &&
@@ -610,6 +611,7 @@ namespace DeskFences
             {
                 uint workerPid = 0;
                 NativeMethods.GetWindowThreadProcessId(workerHwnd, out workerPid);
+                uint currentPid = (uint)Process.GetCurrentProcess().Id;
 
                 IntPtr child = NativeMethods.GetWindow(workerHwnd, NativeMethods.GW_CHILD);
                 while (child != IntPtr.Zero)
@@ -617,10 +619,10 @@ namespace DeskFences
                     if (NativeMethods.IsWindowVisible(child))
                     {
                         // ONLY capture genuine third-party live wallpaper hosts (Wallpaper Engine / Lively / etc.),
-                        // NEVER internal explorer.exe child windows inside WorkerW!
+                        // NEVER internal explorer.exe child windows or DeskFences' own interlayer FenceBackdropForm!
                         uint childPid = 0;
                         NativeMethods.GetWindowThreadProcessId(child, out childPid);
-                        if (childPid != 0 && (workerPid == 0 || childPid != workerPid))
+                        if (childPid != 0 && childPid != currentPid && (workerPid == 0 || childPid != workerPid))
                         {
                             NativeMethods.RECT rc;
                             if (NativeMethods.GetWindowRect(child, out rc))

@@ -62,7 +62,7 @@ namespace DeskFences
         public static readonly KeyValuePair<string, string>[] LiquidGlassColors = new[]
         {
             new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
-            new KeyValuePair<string, string>("liquid_obsidian",  "深曜黑曜"),
+            new KeyValuePair<string, string>("liquid_obsidian",  "深空黑曜"),
             new KeyValuePair<string, string>("liquid_aqua",      "晴海蔚蓝"),
             new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
             new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
@@ -87,19 +87,19 @@ namespace DeskFences
         {
             new KeyValuePair<string, string>("brutal_cream",    "波普奶油"),
             new KeyValuePair<string, string>("brutal_dark",     "暗夜赛博"),
-            new KeyValuePair<string, string>("sharp_bauhaus",   "瑞士极简（直角）"),
-            new KeyValuePair<string, string>("sharp_blueprint", "建筑蓝图（直角）"),
+            new KeyValuePair<string, string>("sharp_bauhaus",   "瑞士极简"),
+            new KeyValuePair<string, string>("sharp_blueprint", "建筑蓝图"),
         };
 
-        // Curated 4-category zero-redundancy catalog (16 unmistakably distinct styles):
-        //   Section 1 (Translucent Glass):  Apple Liquid Glass (refractive crystal), Win11 Acrylic (frosted grain)
-        //   Section 2 (Craft & Graphic):    Tactile Craft (metal/leather/paper), Graphic & Pop (Neo-Brutalism / Swiss / Blueprint)
+        // Curated 4-category commercial-grade catalog (16 unmistakably distinct styles):
+        //   Section 1 (Glass):    液态玻璃 (optical refractive lens), 磨砂亚克力 (frosted micro-grain)
+        //   Section 2 (Surface):  实体材质 (metal/leather/paper),     平面设计 (Pop / Cyber / Swiss / Blueprint)
         public static readonly StyleGroup[] StyleCatalog = new[]
         {
-            new StyleGroup { Key = "liquid",  Name = "液态玻璃",     PreviewThemeId = "liquid_clear", Kind = CardStyleKind.LiquidGlass,  Variants = LiquidGlassColors },
-            new StyleGroup { Key = "acrylic", Name = "Win11 亚克力", PreviewThemeId = "acrylic_auto", Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
-            new StyleGroup { Key = "tactile", Name = "实体材质",     PreviewThemeId = "skeuo_linen",  Kind = CardStyleKind.Skeuomorphic, StartsNewSection = true, Variants = TactileVariants },
-            new StyleGroup { Key = "graphic", Name = "平面潮流",     PreviewThemeId = "brutal_cream", Kind = CardStyleKind.NeoBrutalism, Variants = GraphicVariants },
+            new StyleGroup { Key = "liquid",  Name = "液态玻璃",   PreviewThemeId = "liquid_clear", Kind = CardStyleKind.LiquidGlass,  Variants = LiquidGlassColors },
+            new StyleGroup { Key = "acrylic", Name = "磨砂亚克力", PreviewThemeId = "acrylic_auto", Kind = CardStyleKind.Win11Acrylic, Variants = AcrylicVariants },
+            new StyleGroup { Key = "tactile", Name = "实体材质",   PreviewThemeId = "skeuo_linen",  Kind = CardStyleKind.Skeuomorphic, StartsNewSection = true, Variants = TactileVariants },
+            new StyleGroup { Key = "graphic", Name = "平面设计",   PreviewThemeId = "brutal_cream", Kind = CardStyleKind.NeoBrutalism, Variants = GraphicVariants },
         };
 
         // Fallback accent color if system DWM accent cannot be read
@@ -129,7 +129,7 @@ namespace DeskFences
         public static readonly KeyValuePair<string, string>[] PresetList = new[]
         {
             new KeyValuePair<string, string>("liquid_clear",     "清透玻璃（默认）"),
-            new KeyValuePair<string, string>("liquid_obsidian",  "深曜黑曜"),
+            new KeyValuePair<string, string>("liquid_obsidian",  "深空黑曜"),
             new KeyValuePair<string, string>("liquid_aqua",      "晴海蔚蓝"),
             new KeyValuePair<string, string>("liquid_champagne", "晨曦香槟"),
             new KeyValuePair<string, string>("liquid_rose",      "樱绯粉晶"),
@@ -152,7 +152,7 @@ namespace DeskFences
             switch (norm)
             {
                 case "liquid_clear":     return "清透玻璃";
-                case "liquid_obsidian":  return "深曜黑曜";
+                case "liquid_obsidian":  return "深空黑曜";
                 case "liquid_aqua":      return "晴海蔚蓝";
                 case "liquid_champagne": return "晨曦香槟";
                 case "liquid_rose":      return "樱绯粉晶";
@@ -165,7 +165,7 @@ namespace DeskFences
                 case "paper_warm":       return "暖白纸感";
                 case "brutal_cream":     return "波普奶油";
                 case "brutal_dark":      return "暗夜赛博";
-                case "sharp_bauhaus":    return "瑞士直角";
+                case "sharp_bauhaus":    return "瑞士极简";
                 case "sharp_blueprint":  return "建筑蓝图";
                 default:                 return "清透玻璃";
             }
@@ -314,7 +314,7 @@ namespace DeskFences
                     return new FenceTheme
                     {
                         Id = "liquid_obsidian",
-                        Name = "深曜黑曜",
+                        Name = "深空黑曜",
                         StyleKind = CardStyleKind.LiquidGlass,
                         CornerRadiusDip = 10,
                         BodyGlaze = Color.FromArgb(38, 12, 16, 26),

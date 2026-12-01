@@ -866,9 +866,9 @@ namespace DeskFences
                     "80% transparency must look genuinely sheer! Style=" + st + " alpha=" + aSheer);
             }
 
-            // 2d. Curated 4-category zero-redundancy Style Catalog (v1.17.0):
-            //   Section 1: 液态玻璃 (6), Win11 亚克力 (3)
-            //   Section 2: 实体材质 (3), 平面潮流 (4)
+            // 2d. Curated 4-category commercial Style Catalog (v1.17.1):
+            //   Section 1: 液态玻璃 (6), 磨砂亚克力 (3)
+            //   Section 2: 实体材质 (3), 平面设计 (4)
             string pickedStyleId = null;
             var styleMenuItem = Win11MenuRenderer.CreateStyleSubMenu("acrylic_auto", true, sysAccent, 1.25f, tid => pickedStyleId = tid);
             Check(styleMenuItem.Text == "外观风格" && styleMenuItem.HintText == "自动亚克力" && styleMenuItem.HasDropDownItems,
@@ -878,17 +878,22 @@ namespace DeskFences
             var liquidGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "液态玻璃");
             Check(liquidGroupItem != null && liquidGroupItem.HasDropDownItems && liquidGroupItem.DropDownItems.Count == 6,
                 "Liquid Glass must expand into 6 distinct crystal colorways (ice duplicate removed).");
-            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "Win11 亚克力");
+            Check(liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text == "深空黑曜") &&
+                  !liquidGroupItem.DropDownItems.OfType<Win11MenuItem>().Any(x => x.Text.Contains("深曜黑曜")),
+                "Obsidian variant must use polished '深空黑曜' naming without duplicated '曜'.");
+            var acrylicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "磨砂亚克力");
             Check(acrylicGroupItem != null && acrylicGroupItem.HasDropDownItems && acrylicGroupItem.DropDownItems.Count == 3 && acrylicGroupItem.Checked,
-                "Win11 Acrylic must expand into 3 variants (auto/light/dark) and show checked when active.");
+                "Frosted Acrylic must expand into 3 variants (auto/light/dark) and show checked when active.");
             var tactileGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "实体材质");
             Check(tactileGroupItem != null && tactileGroupItem.HasDropDownItems && tactileGroupItem.DropDownItems.Count == 3,
                 "Tactile Craft group must expand into 3 distinct material variants (metal-linen, walnut-leather, warm paper).");
-            var graphicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "平面潮流");
+            var graphicGroupItem = styleMenuItem.DropDownItems.OfType<Win11MenuItem>().FirstOrDefault(x => x.Text == "平面设计");
             Check(graphicGroupItem != null && graphicGroupItem.HasDropDownItems && graphicGroupItem.DropDownItems.Count == 4,
-                "Graphic & Pop group must expand into 4 distinct high-contrast variants (Pop Cream, Cyber Dark, Swiss, Blueprint).");
+                "Graphic Design group must expand into 4 distinct high-contrast variants (Pop Cream, Cyber Dark, Swiss, Blueprint).");
+            Check(graphicGroupItem.DropDownItems.OfType<Win11MenuItem>().All(x => !x.Text.Contains("（直角）")),
+                "Graphic Design variant names must be clean commercial titles without clunky '(直角)' suffixes.");
             Check(styleMenuItem.DropDownItems.OfType<Win11MenuSeparator>().Count() == 1,
-                "Style menu must cleanly separate Section 1 (Glass) and Section 2 (Craft & Graphic) with 1 separator.");
+                "Style menu must cleanly separate Section 1 (Glass) and Section 2 (Surface) with 1 separator.");
 
             // Clicking ANY level-2 style group item directly (via physical MouseUp OR PerformClick) must apply the
             // FIRST variant of its level-3 submenu cleanly!
@@ -1257,6 +1262,53 @@ namespace DeskFences
                     NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
                 Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(mockChrome.Handle, mockDesktop.Handle, isOwn),
                     "After re-anchoring on return from Win+D, FenceChromeForm must sit strictly between normal apps and DesktopOwner!");
+
+                // Win+D anti-flash regression #1: Visible non-topmost WS_EX_TOOLWINDOW above raised desktop must NOT
+                // hijack ComputeChromeInsertAfterForOwner (would break atomic BeginDeferWindowPos on Win11 Z-bands!).
+                using (var mockToolWin = new Form { FormBorderStyle = FormBorderStyle.SizableToolWindow, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(40, 40, 80, 80) })
+                {
+                    mockToolWin.Show();
+                    Application.DoEvents();
+                    NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    NativeMethods.SetWindowPos(mockToolWin.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    Check(!FenceManager.IsExternalNormalAppWindow(mockToolWin.Handle, isOwn),
+                        "WS_EX_TOOLWINDOW helpers must be excluded by IsExternalNormalAppWindow.");
+                    IntPtr afterWithTool = FenceManager.ComputeChromeInsertAfterForOwner(mockDesktop.Handle, mockChrome.Handle, isOwn);
+                    Check(afterWithTool != mockToolWin.Handle,
+                        "ComputeChromeInsertAfterForOwner must skip WS_EX_TOOLWINDOW above raised desktop during Win+D!");
+                }
+            }
+
+            // Win+D anti-flash regression #2: FenceBackdropForm embedded in Progman interlayer MUST NOT churn
+            // SetWindowPos when already ordered directly behind SHELLDLL_DefView (zero Progman LWA_COLORKEY blink!).
+            using (var mockProgman = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20, 20, 320, 240) })
+            using (var mockDefView = new Panel { Bounds = new Rectangle(0, 0, 320, 240) })
+            using (var backdropWinD = new FenceBackdropForm())
+            {
+                mockProgman.Controls.Add(mockDefView);
+                mockProgman.Show();
+                Application.DoEvents();
+                backdropWinD.AttachToInterlayer(mockProgman.Handle, mockDefView.Handle, mockProgman.Handle);
+                Check(backdropWinD.IsEmbeddedInInterlayer && backdropWinD.IsOrderedInInterlayer(),
+                    "FenceBackdropForm must embed behind mockDefView inside mockProgman.");
+                int beforeSwp = backdropWinD.SendToBottomSetWindowPosCount;
+                for (int k = 0; k < 5; k++)
+                    backdropWinD.SendToDesktopBottom();
+                Check(backdropWinD.SendToBottomSetWindowPosCount == beforeSwp,
+                    "Already-ordered interlayer FenceBackdropForm must perform ZERO SetWindowPos calls on SendToDesktopBottom (prevents Win+D Progman flash)!");
+            }
+
+            // Win+D anti-flash regression #3: DWM peek/transition exclusion helper + WM_SHOWWINDOW guard
+            using (var dwmProbe = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 60, 60) })
+            {
+                dwmProbe.CreateControl();
+                bool dwmEnabled;
+                bool dwmOk = NativeMethods.ApplyDesktopOverlayDwmAttributes(dwmProbe.Handle);
+                if (NativeMethods.DwmIsCompositionEnabled(out dwmEnabled) == 0 && dwmEnabled)
+                {
+                    Check(dwmOk, "ApplyDesktopOverlayDwmAttributes must succeed on DWM-composited Windows desktops.");
+                }
             }
 
             // 4. Phone-style in-fence icon insertion & reflow planner (external drop, backward full-fence reorder, forward gap-closing reorder, empty cell no-op)
@@ -2107,6 +2159,18 @@ namespace DeskFences
             Check(FenceManager.IsWallpaperThemeFileName("Transcoded_000"), "Transcoded_000 must trigger watcher.");
             Check(FenceManager.IsWallpaperThemeFileName("slideshow.ini"), "slideshow.ini must trigger watcher.");
             Check(!FenceManager.IsWallpaperThemeFileName("custom.theme"), "Unrelated .theme metadata file should not spam watcher.");
+
+            // 2b. Own-process child windows inside WorkerW (e.g. FenceBackdropForm on Win10/Win11 23H2) must NEVER
+            //     be misidentified as a third-party live wallpaper host (Wallpaper Engine)!
+            using (var mockWorker = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 220, 160) })
+            using (var mockOwnChild = new Panel { Bounds = new Rectangle(10, 10, 160, 120), Visible = true })
+            {
+                mockWorker.Controls.Add(mockOwnChild);
+                mockWorker.Show();
+                Application.DoEvents();
+                Check(DesktopWallpaperCache.FindAnyLiveWorkerChild(mockWorker.Handle) == IntPtr.Zero,
+                    "FindAnyLiveWorkerChild must exclude DeskFences' own process PID so interlayer backdrops never trigger false live-wallpaper mode!");
+            }
 
             // 3. LoadCachedImage + BuildFileMetadataToken reload freshly overwritten image pixels (even on same path!)
             string tempWp = Path.Combine(dir, "live_overwrite_wp.png");

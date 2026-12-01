@@ -1693,14 +1693,30 @@ namespace DeskFences
             return true;
         }
 
+        internal bool IsEmbeddedInInterlayer { get { return _isEmbeddedInInterlayer; } }
+        internal int SendToBottomSetWindowPosCount { get; private set; }
+
+        internal bool IsOrderedInInterlayer()
+        {
+            if (!_isEmbeddedInInterlayer || !IsHandleCreated) return false;
+            return NativeMethods.IsBackdropOrderedInInterlayer(Handle, _interlayerParent, _interlayerInsertAfter);
+        }
+
         public void SendToDesktopBottom()
         {
             if (!IsHandleCreated) return;
+            // When already seated strictly behind SHELLDLL_DefView inside Progman (and ahead of WorkerW),
+            // NEVER issue redundant cross-process SetWindowPos calls into Progman: re-shuffling WS_CHILD
+            // LWA_COLORKEY siblings invalidates the desktop interlayer and causes a visible flash on Win+D!
+            if (_isEmbeddedInInterlayer &&
+                NativeMethods.IsBackdropOrderedInInterlayer(Handle, _interlayerParent, _interlayerInsertAfter))
+                return;
             IntPtr after = _isEmbeddedInInterlayer ? _interlayerInsertAfter : NativeMethods.HWND_BOTTOM;
             NativeMethods.SetWindowPos(
                 Handle, after,
                 0, 0, 0, 0,
                 NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            SendToBottomSetWindowPosCount++;
         }
 
         internal void SyncVisuals(
@@ -1985,6 +2001,12 @@ namespace DeskFences
                 Marshal.StructureToPtr(wp, m.LParam, false);
             }
             base.WndProc(ref m);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            NativeMethods.ApplyDesktopOverlayDwmAttributes(Handle);
         }
 
         public void EnsurePrepared()
@@ -2413,6 +2435,7 @@ namespace DeskFences
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
+            NativeMethods.ApplyDesktopOverlayDwmAttributes(Handle);
             UpdateDpiScale();
             AttachToDesktopLayer();
             SyncBoundsFromGrid(_manager.GetGridMetrics());
@@ -2485,6 +2508,13 @@ namespace DeskFences
                 m.Result = (IntPtr)NativeMethods.MA_NOACTIVATE;
                 return;
             }
+            if (m.Msg == NativeMethods.WM_SHOWWINDOW && m.WParam == IntPtr.Zero &&
+                _desktopVisible && !_hidingIntentionally && !Disposing && !IsDisposed)
+            {
+                // Prevent Windows Show-Desktop / parent-closing notifications from momentarily hiding visible cards.
+                m.Result = IntPtr.Zero;
+                return;
+            }
             if (m.Msg == NativeMethods.WM_SYSCOMMAND)
             {
                 // Never let Win+D / Win+M minimize a desktop fence overlay!
@@ -2497,7 +2527,7 @@ namespace DeskFences
             else if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
             {
                 var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
-                if (_desktopVisible && !_hidingIntentionally && (wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
+                if (_desktopVisible && !_hidingIntentionally && !Disposing && !IsDisposed && (wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
                 {
                     // Prevent Windows Win+D Show-Desktop transitions from momentarily hiding visible fence chrome.
                     wp.flags &= ~NativeMethods.SWP_HIDEWINDOW;
