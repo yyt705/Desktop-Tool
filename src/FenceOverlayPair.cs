@@ -1795,6 +1795,7 @@ namespace DeskFences
         private IntPtr _insertAfter = IntPtr.Zero;
         internal bool IsMaskVisible { get; private set; }
         internal Rectangle MaskBounds { get; private set; }
+        internal Rectangle[] MaskedScreenRects { get; private set; }
 
         public OldSlotMaskForm()
         {
@@ -1847,14 +1848,20 @@ namespace DeskFences
 
         public void ShowMask(Rectangle screenRect, Bitmap premulMask, IntPtr desktopOwner, IntPtr chromeHwnd)
         {
+            ShowMask(screenRect, premulMask, null, desktopOwner, chromeHwnd);
+        }
+
+        public void ShowMask(Rectangle screenRect, Bitmap premulMask, Rectangle[] maskedScreenRects, IntPtr desktopOwner, IntPtr insertAfterHwnd)
+        {
             if (premulMask == null || screenRect.Width <= 0 || screenRect.Height <= 0) return;
             if (!IsHandleCreated) { var ensure = Handle; }
             if (desktopOwner != IntPtr.Zero)
                 NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWLP_HWNDPARENT, desktopOwner);
 
-            _insertAfter = (chromeHwnd != IntPtr.Zero && NativeMethods.IsWindow(chromeHwnd))
-                ? chromeHwnd : NativeMethods.HWND_BOTTOM;
+            _insertAfter = (insertAfterHwnd != IntPtr.Zero && NativeMethods.IsWindow(insertAfterHwnd))
+                ? insertAfterHwnd : NativeMethods.HWND_BOTTOM;
             MaskBounds = screenRect;
+            MaskedScreenRects = maskedScreenRects ?? new Rectangle[0];
             NativeMethods.PresentLayeredBitmap(Handle, premulMask, screenRect.X, screenRect.Y);
             NativeMethods.SetWindowPos(
                 Handle,
@@ -1878,6 +1885,7 @@ namespace DeskFences
         {
             IsMaskVisible = false;
             MaskBounds = Rectangle.Empty;
+            MaskedScreenRects = null;
             _insertAfter = IntPtr.Zero;
             if (IsHandleCreated)
                 NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
@@ -2072,8 +2080,12 @@ namespace DeskFences
         private NativeMethods.ReusableLayeredDib _layeredDib;
         private ContextMenuStrip _activeContextMenu;
         private int _lastMenuClosedTickMs = int.MinValue;
+        private bool _hasOldSlotGlassBridge;
         internal bool IsAnimating { get { return _animTimer != null && _animTimer.Enabled; } }
         internal bool CompletingInteraction { get { return _startingInteraction || _completingInteraction; } }
+        internal bool IsActivelyDragging { get { return _isDragging || _dragReleasePending; } }
+        internal bool IsActivelyResizing { get { return _resizeEdge != ResizeEdge.None || _releasePending; } }
+        internal bool HasOldSlotGlassBridge { get { return _hasOldSlotGlassBridge; } }
         internal bool IsInteracting
         {
             get
@@ -2431,7 +2443,10 @@ namespace DeskFences
                 return;
             Rectangle target = ComputeGridBounds(m);
             if (_animTimer.Enabled && _animTargetBounds == target)
+            {
+                PumpAnimationIfDue(false);
                 return;
+            }
             if (Bounds == target && !_animTimer.Enabled)
                 return;
             ClearDragPreWarm();
@@ -3167,19 +3182,24 @@ namespace DeskFences
             bool hasMask = _dragOldSlotMaskLayer != null && !_dragStartBounds.IsEmpty;
             _isDragSurfaceActive = true;
             _oldSlotMaskActive = hasMask;
+            IntPtr maskInsertAfter = Handle;
 
-            if (hasMask)
+            if (hasMask && IsHandleCreated)
             {
-                // Anchor FenceChromeForm at desktop bottom BEFORE showing OldSlotMaskForm directly behind it
-                // so Z-order is strictly: Normal Apps > FenceChromeForm > OldSlotMaskForm > SysListView32 > Wallpaper.
-                if (IsHandleCreated)
+                // Atomically anchor dragged fence on top, all sibling FenceChromeForms directly beneath it,
+                // and OldSlotMaskForm strictly beneath ALL FenceChromeForms (and above SysListView32):
+                // Normal Apps > Dragging.Chrome > Sibling.Chromes > OldSlotMaskForm > SysListView32 > Wallpaper.
+                if (_manager != null)
                 {
-                    IntPtr after = _manager != null ? _manager.GetDesktopChromeInsertAfter(Handle) : NativeMethods.HWND_BOTTOM;
+                    _manager.AnchorDragChromeAndSiblingsAboveMask(this, out maskInsertAfter);
+                }
+                else
+                {
                     _applyingZOrderAnchor = true;
                     try
                     {
                         NativeMethods.SetWindowPos(
-                            Handle, after, 0, 0, 0, 0,
+                            Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0,
                             NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
                     }
                     finally
@@ -3198,9 +3218,13 @@ namespace DeskFences
                 double tMask = sw.Elapsed.TotalMilliseconds;
                 if (_oldSlotMask == null || _oldSlotMask.IsDisposed)
                     _oldSlotMask = new OldSlotMaskForm();
-                _oldSlotMask.ShowMask(_dragStartBounds, _dragOldSlotMaskLayer, _manager.GetDesktopOwner(), Handle);
+                Rectangle[] maskedRects = DesktopWallpaperCache.ComputeMemberMaskScreenRects(_dragStartBounds, _capturedMembers);
+                _oldSlotMask.ShowMask(_dragStartBounds, _dragOldSlotMaskLayer, maskedRects, _manager.GetDesktopOwner(), maskInsertAfter);
                 if (_manager != null)
+                {
                     _manager.EnsureSiblingChromesAboveDesktop(Handle);
+                    _manager.RefreshSiblingsOverlappingMask(Config.Id, _dragStartBounds);
+                }
                 _perfOldSlotMaskShown = _oldSlotMask.IsMaskVisible;
                 if (Backdrop != null && !Backdrop.IsDisposed)
                     Backdrop.HideBackdrop();
@@ -3346,11 +3370,16 @@ namespace DeskFences
                 RedrawLayeredSurface();
                 if (_oldSlotMask != null && !_oldSlotMask.IsDisposed)
                     _oldSlotMask.HideMask();
+                if (_manager != null)
+                    _manager.ClearSiblingOldSlotGlassBridges(Config.Id);
                 SendToDesktopBottom();
             }
-            else if (_oldSlotMask != null && !_oldSlotMask.IsDisposed)
+            else
             {
-                _oldSlotMask.HideMask();
+                if (_oldSlotMask != null && !_oldSlotMask.IsDisposed)
+                    _oldSlotMask.HideMask();
+                if (_manager != null)
+                    _manager.ClearSiblingOldSlotGlassBridges(Config.Id);
             }
         }
 
@@ -3589,6 +3618,7 @@ namespace DeskFences
                 }
             }
 
+            _hasOldSlotGlassBridge = false;
             if (Config.IsWidgetCard)
             {
                 Rectangle widgetBody = new Rectangle(1, hh, Math.Max(4, faceW - 2), Math.Max(4, faceH - hh - 1));
@@ -3690,6 +3720,96 @@ namespace DeskFences
                 using (Brush clearInterior = new SolidBrush(Color.Transparent))
                     g.FillRectangle(clearInterior, bt, hh, Math.Max(0, faceW - bt * 2), Math.Max(0, faceH - hh - bt));
                 g.CompositingMode = CompositingMode.SourceOver;
+
+                // Real-time neighbor expansion glass bridge: when a formerly flush neighbor is mid-drag
+                // and its OldSlotMaskForm covers stationary old icons in the vacated side margin, our
+                // expanding margin overlaps those opaque wallpaper mask rects above SysListView32.
+                // Paint our exact 1x frosted glass strictly inside (MaskedScreenRects ∩ bodyClip) on
+                // FenceChromeForm (above OldSlotMaskForm) while leaving non-masked pixels strictly Alpha==0
+                // so FenceBackdropForm shows through cleanly: zero wallpaper bite, zero double-glass seam!
+                if (_manager != null && opacityPct > 0 && theme.StyleKind != CardStyleKind.Frameless)
+                {
+                    int inset = 2;
+                    Rectangle bodyLocalRect = new Rectangle(
+                        inset, hh,
+                        Math.Max(4, faceW - inset * 2),
+                        Math.Max(4, faceH - hh - inset));
+                    List<Rectangle> bridgeRects = _manager.CollectOverlappingOldSlotMaskRects(Config.Id, cardBounds, bodyLocalRect);
+                    if (bridgeRects != null && bridgeRects.Count > 0)
+                    {
+                        int bodyCr = Math.Max(1, cr - inset);
+                        using (GraphicsPath bodyClip = CreateBottomRoundedPath(bodyLocalRect, bodyCr))
+                        using (Region maskReg = new Region())
+                        {
+                            maskReg.MakeEmpty();
+                            Rectangle unionLocal = bridgeRects[0];
+                            for (int i = 0; i < bridgeRects.Count; i++)
+                            {
+                                maskReg.Union(bridgeRects[i]);
+                                unionLocal = Rectangle.Union(unionLocal, bridgeRects[i]);
+                            }
+                            maskReg.Intersect(bodyClip);
+                            unionLocal = Rectangle.Intersect(unionLocal, bodyLocalRect);
+                            if (unionLocal.Width > 0 && unionLocal.Height > 0)
+                            {
+                                GraphicsState bState = g.Save();
+                                g.SetClip(maskReg, CombineMode.Replace);
+                                bool drewOpticalBridge = false;
+                                if (opticalSurface != null)
+                                {
+                                    int bridgeStep = (fastAnim && unionLocal.Width * unionLocal.Height > 12000) ? 4 : 1;
+                                    using (Bitmap bridgeBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                                        opticalSurface, cardBounds, unionLocal, bodyCr + 2, theme, opacityPct, DpiScale, false, false, bridgeStep))
+                                    {
+                                        if (bridgeBmp != null)
+                                        {
+                                            g.CompositingMode = CompositingMode.SourceCopy;
+                                            if (bridgeBmp.Width == unionLocal.Width && bridgeBmp.Height == unionLocal.Height)
+                                            {
+                                                g.DrawImageUnscaled(bridgeBmp, unionLocal.X, unionLocal.Y);
+                                            }
+                                            else
+                                            {
+                                                g.InterpolationMode = InterpolationMode.Bilinear;
+                                                g.PixelOffsetMode = PixelOffsetMode.Half;
+                                                using (var ia = new ImageAttributes())
+                                                {
+                                                    ia.SetWrapMode(WrapMode.TileFlipXY);
+                                                    g.DrawImage(bridgeBmp, unionLocal, 0, 0, bridgeBmp.Width, bridgeBmp.Height, GraphicsUnit.Pixel, ia);
+                                                }
+                                            }
+                                            drewOpticalBridge = true;
+                                        }
+                                    }
+                                }
+                                if (!drewOpticalBridge)
+                                {
+                                    byte alphaByte = LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, opacityPct, false);
+                                    Color cTop = Color.FromArgb(alphaByte, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
+                                    Color cMid = Color.FromArgb(alphaByte, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
+                                    Color cBot = Color.FromArgb(alphaByte, theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
+                                    g.CompositingMode = CompositingMode.SourceCopy;
+                                    using (LinearGradientBrush gb = new LinearGradientBrush(bodyLocalRect, cTop, cBot, 90f))
+                                    {
+                                        gb.InterpolationColors = new ColorBlend(3)
+                                        {
+                                            Colors = new[] { cTop, cMid, cBot },
+                                            Positions = new[] { 0.0f, 0.35f, 1.0f }
+                                        };
+                                        g.FillRectangle(gb, unionLocal);
+                                    }
+                                    if (theme.StyleKind == CardStyleKind.LiquidGlass || theme.StyleKind == CardStyleKind.Win11Acrylic)
+                                    {
+                                        g.CompositingMode = CompositingMode.SourceOver;
+                                        g.FillRectangle(FrostedGlassTexture.GetBrush(), unionLocal);
+                                    }
+                                }
+                                g.Restore(bState);
+                                _hasOldSlotGlassBridge = true;
+                            }
+                        }
+                    }
+                }
 
                 // Phone-style glowing vertical insertion indicator bar while dragging an icon between two icons
                 if (!_insertionBarRect.IsEmpty && _insertionBarRect.Width > 0 && _insertionBarRect.Height > 8)

@@ -1664,8 +1664,170 @@ namespace DeskFences
         /// </summary>
         internal IntPtr GetDesktopChromeInsertAfter(IntPtr selfHwnd)
         {
+            if (selfHwnd != IntPtr.Zero && _forms != null && _forms.Count > 1)
+            {
+                foreach (var form in _forms.Values)
+                {
+                    if (form != null && !form.IsDisposed && form.IsHandleCreated &&
+                        form.Handle != selfHwnd && form.HasActiveOldSlotMask && form.IsActivelyDragging)
+                    {
+                        return form.Handle;
+                    }
+                }
+            }
             IntPtr owner = GetDesktopOwner();
             return ComputeChromeInsertAfterForOwner(owner, selfHwnd, IsOwnOverlayWindow);
+        }
+
+        /// <summary>
+        /// Atomically orders the desktop overlay band so the dragged card sits on top, every visible
+        /// sibling FenceChromeForm sits directly beneath it, and OldSlotMaskForm anchors strictly beneath
+        /// ALL FenceChromeForms (and strictly above DesktopOwner / SysListView32).
+        /// This lets stationary sibling cards (both widget cards and icon fences) expand smoothly in real
+        /// time into the vacated margin with zero mask occlusion.
+        /// </summary>
+        internal void AnchorDragChromeAndSiblingsAboveMask(FenceChromeForm draggingForm, out IntPtr maskInsertAfter)
+        {
+            maskInsertAfter = (draggingForm != null && draggingForm.IsHandleCreated)
+                ? draggingForm.Handle
+                : NativeMethods.HWND_BOTTOM;
+            if (draggingForm == null || draggingForm.IsDisposed || !draggingForm.IsHandleCreated)
+                return;
+
+            var chain = new List<FenceChromeForm>(_forms != null ? _forms.Count : 1);
+            chain.Add(draggingForm);
+            if (_forms != null && _forms.Count > 1)
+            {
+                foreach (var f in _forms.Values)
+                {
+                    if (f == null || f == draggingForm || f.IsDisposed || !f.IsHandleCreated)
+                        continue;
+                    if (NativeMethods.IsWindowVisible(f.Handle))
+                        chain.Add(f);
+                }
+            }
+
+            IntPtr owner = GetDesktopOwner();
+            IntPtr after = ComputeChromeInsertAfterForOwner(owner, draggingForm.Handle, IsOwnOverlayWindow);
+            const uint swpFlags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
+                                  NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+
+            for (int i = 0; i < chain.Count; i++)
+                chain[i].SetApplyingZOrderAnchor(true);
+            try
+            {
+                if (chain.Count == 1)
+                {
+                    NativeMethods.SetWindowPos(draggingForm.Handle, after, 0, 0, 0, 0, swpFlags);
+                }
+                else
+                {
+                    IntPtr hdwp = NativeMethods.BeginDeferWindowPos(chain.Count);
+                    if (hdwp != IntPtr.Zero)
+                    {
+                        IntPtr prevAnchor = after;
+                        for (int i = 0; i < chain.Count; i++)
+                        {
+                            hdwp = NativeMethods.DeferWindowPos(hdwp, chain[i].Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
+                            if (hdwp == IntPtr.Zero) break;
+                            prevAnchor = chain[i].Handle;
+                        }
+                        if (hdwp != IntPtr.Zero)
+                            NativeMethods.EndDeferWindowPos(hdwp);
+                    }
+                    else
+                    {
+                        IntPtr prevAnchor = after;
+                        for (int i = 0; i < chain.Count; i++)
+                        {
+                            NativeMethods.SetWindowPos(chain[i].Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
+                            prevAnchor = chain[i].Handle;
+                        }
+                    }
+                }
+
+                if (owner != IntPtr.Zero && NativeMethods.IsWindow(owner))
+                {
+                    for (int i = 0; i < chain.Count; i++)
+                    {
+                        if (IsWindowBehindDesktop(chain[i].Handle, owner))
+                            NativeMethods.SetWindowPos(chain[i].Handle, i == 0 ? NativeMethods.HWND_TOP : chain[i - 1].Handle, 0, 0, 0, 0, swpFlags);
+                    }
+                }
+            }
+            finally
+            {
+                for (int i = 0; i < chain.Count; i++)
+                    chain[i].SetApplyingZOrderAnchor(false);
+            }
+
+            maskInsertAfter = chain[chain.Count - 1].Handle;
+        }
+
+        internal List<Rectangle> CollectOverlappingOldSlotMaskRects(string selfFenceId, Rectangle cardBounds, Rectangle bodyLocalRect)
+        {
+            if (_forms == null || _forms.Count <= 1 || bodyLocalRect.Width <= 0 || bodyLocalRect.Height <= 0)
+                return null;
+
+            Rectangle bodyScreenRect = new Rectangle(
+                cardBounds.X + bodyLocalRect.X,
+                cardBounds.Y + bodyLocalRect.Y,
+                bodyLocalRect.Width,
+                bodyLocalRect.Height);
+
+            List<Rectangle> result = null;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(selfFenceId) && string.Equals(kv.Key, selfFenceId, StringComparison.Ordinal))
+                    continue;
+                var other = kv.Value;
+                if (other == null || other.IsDisposed || !other.HasActiveOldSlotMask)
+                    continue;
+                var mask = other.OldSlotMask;
+                if (mask == null || !mask.MaskBounds.IntersectsWith(bodyScreenRect))
+                    continue;
+                Rectangle[] rects = mask.MaskedScreenRects;
+                if (rects == null || rects.Length == 0)
+                    continue;
+                for (int i = 0; i < rects.Length; i++)
+                {
+                    Rectangle hit = Rectangle.Intersect(rects[i], bodyScreenRect);
+                    if (hit.Width <= 0 || hit.Height <= 0) continue;
+                    if (result == null) result = new List<Rectangle>(4);
+                    result.Add(new Rectangle(hit.X - cardBounds.X, hit.Y - cardBounds.Y, hit.Width, hit.Height));
+                }
+            }
+            return result;
+        }
+
+        internal void RefreshSiblingsOverlappingMask(string draggingFenceId, Rectangle maskBounds)
+        {
+            if (_forms == null || _forms.Count <= 1 || maskBounds.IsEmpty) return;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(draggingFenceId) && string.Equals(kv.Key, draggingFenceId, StringComparison.Ordinal))
+                    continue;
+                var sibling = kv.Value;
+                if (sibling == null || sibling.IsDisposed || !sibling.IsHandleCreated || sibling.Config.IsWidgetCard)
+                    continue;
+                if (sibling.Bounds.IntersectsWith(maskBounds))
+                    sibling.RedrawLayeredSurface();
+            }
+        }
+
+        internal void ClearSiblingOldSlotGlassBridges(string draggingFenceId)
+        {
+            if (_forms == null || _forms.Count <= 1) return;
+            foreach (var kv in _forms)
+            {
+                if (!string.IsNullOrEmpty(draggingFenceId) && string.Equals(kv.Key, draggingFenceId, StringComparison.Ordinal))
+                    continue;
+                var sibling = kv.Value;
+                if (sibling == null || sibling.IsDisposed || !sibling.IsHandleCreated)
+                    continue;
+                if (sibling.HasOldSlotGlassBridge)
+                    sibling.RedrawLayeredSurface();
+            }
         }
 
         internal static IntPtr ComputeChromeInsertAfterForOwner(
@@ -5109,7 +5271,8 @@ namespace DeskFences
                 }
             }
 
-            // 2. Flush neighbor fence check: 0 empty columns between inner icon rects -> compact!
+            // 2. Flush or overlapping neighbor fence check: if another fence's inner columns occupy
+            //    our left/right side column in our visual row band -> compact!
             if (fences != null && (!compactLeft || !compactRight))
             {
                 foreach (var other in fences)
@@ -5117,16 +5280,15 @@ namespace DeskFences
                     if (other == null || other.IsParkedOnCurrentDisplay) continue;
                     if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
                         continue;
-                    bool thisIsLeft;
-                    if (FenceConfig.AreHorizontallyFlush(
-                        outerCol, outerRow, outerCols, outerRows,
-                        other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows,
-                        out thisIsLeft))
-                    {
-                        if (thisIsLeft) compactRight = true;
-                        else compactLeft = true;
-                        if (compactLeft && compactRight) break;
-                    }
+                    bool overlapY = (outerRow + 1 < other.OuterRow + other.OuterRows) && (other.OuterRow + 1 < outerRow + outerRows);
+                    if (!overlapY) continue;
+                    int otherInnerLeft = other.OuterCol + 1;
+                    int otherInnerRightExcl = other.OuterCol + other.OuterCols - 1;
+                    if (!compactLeft && otherInnerLeft <= leftSideCol && leftSideCol < otherInnerRightExcl)
+                        compactLeft = true;
+                    if (!compactRight && otherInnerLeft <= rightSideCol && rightSideCol < otherInnerRightExcl)
+                        compactRight = true;
+                    if (compactLeft && compactRight) break;
                 }
             }
 
@@ -5155,20 +5317,47 @@ namespace DeskFences
                 ? MonitorGrid.GetAreas(metrics)
                 : null;
 
-            HashSet<string> ownMemberIds = null;
-            if (!string.IsNullOrEmpty(fenceId) && Config != null && Config.Fences != null)
+            // Exclude our own member icons AND the member icons of any other fence currently being
+            // dragged or resized: those icons logically travel with their active fence (whose live
+            // grid footprint is already evaluated in Step 2), so stationary neighbors expand smoothly
+            // in real time as soon as a flush card is dragged or resized away!
+            HashSet<string> excludedMemberIds = null;
+            if (Config != null && Config.Fences != null)
             {
-                var self = Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal));
-                if (self != null && self.MemberIconIds != null && self.MemberIconIds.Count > 0)
-                    ownMemberIds = new HashSet<string>(self.MemberIconIds, StringComparer.OrdinalIgnoreCase);
+                foreach (var fc in Config.Fences)
+                {
+                    if (fc == null || fc.MemberIconIds == null || fc.MemberIconIds.Count == 0)
+                        continue;
+                    bool isSelf = !string.IsNullOrEmpty(fenceId) && string.Equals(fc.Id, fenceId, StringComparison.Ordinal);
+                    bool isLiveMovingSibling = false;
+                    if (!isSelf && _forms != null)
+                    {
+                        FenceChromeForm otherForm;
+                        if (_forms.TryGetValue(fc.Id, out otherForm) &&
+                            otherForm != null && !otherForm.IsDisposed &&
+                            (otherForm.IsActivelyDragging || otherForm.IsActivelyResizing))
+                        {
+                            isLiveMovingSibling = true;
+                        }
+                    }
+                    if (!isSelf && !isLiveMovingSibling) continue;
+                    if (excludedMemberIds == null)
+                        excludedMemberIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < fc.MemberIconIds.Count; i++)
+                    {
+                        string mid = fc.MemberIconIds[i];
+                        if (!string.IsNullOrEmpty(mid))
+                            excludedMemberIds.Add(mid);
+                    }
+                }
             }
 
             IEnumerable<Point> otherCells = null;
             if (_knownIconCells != null && _knownIconCells.Count > 0)
             {
-                otherCells = ownMemberIds == null
+                otherCells = excludedMemberIds == null
                     ? (IEnumerable<Point>)_knownIconCells.Values
-                    : _knownIconCells.Where(kv => !ownMemberIds.Contains(kv.Key)).Select(kv => kv.Value);
+                    : _knownIconCells.Where(kv => !excludedMemberIds.Contains(kv.Key)).Select(kv => kv.Value);
             }
             else
             {
@@ -5178,7 +5367,7 @@ namespace DeskFences
                     var pts = new List<Point>(fallbackList.Count);
                     foreach (var ic in fallbackList)
                     {
-                        if (ownMemberIds != null && !string.IsNullOrEmpty(ic.Identity) && ownMemberIds.Contains(ic.Identity))
+                        if (excludedMemberIds != null && !string.IsNullOrEmpty(ic.Identity) && excludedMemberIds.Contains(ic.Identity))
                             continue;
                         pts.Add(new Point(ic.GridCol(metrics), ic.GridRow(metrics)));
                     }
@@ -5191,34 +5380,6 @@ namespace DeskFences
                 outerCol, outerRow, outerCols, outerRows,
                 workAreas, metrics, otherCells,
                 out compactLeft, out compactRight);
-
-            // While another fence is mid-drag with OldSlotMaskForm covering its drag-start column,
-            // stay compact on the side facing that mask so our expanding edge never intersects the mask.
-            if (Config != null && Config.Fences != null && _forms != null && _forms.Count > 0 && (!compactLeft || !compactRight))
-            {
-                foreach (var other in Config.Fences)
-                {
-                    if (other == null) continue;
-                    if (!string.IsNullOrEmpty(fenceId) && string.Equals(other.Id, fenceId, StringComparison.Ordinal))
-                        continue;
-                    FenceChromeForm otherForm;
-                    if (_forms.TryGetValue(other.Id, out otherForm) &&
-                        otherForm != null && !otherForm.IsDisposed && otherForm.HasActiveOldSlotMask)
-                    {
-                        int startCol, startRow;
-                        otherForm.GetDragStartGridOrigin(out startCol, out startRow);
-                        bool thisIsLeft;
-                        if (FenceConfig.AreHorizontallyFlush(
-                            outerCol, outerRow, outerCols, outerRows,
-                            startCol, startRow, other.OuterCols, other.OuterRows,
-                            out thisIsLeft))
-                        {
-                            if (thisIsLeft) compactRight = true;
-                            else compactLeft = true;
-                        }
-                    }
-                }
-            }
         }
 
         internal void PumpActiveSiblingAnimations(string excludeFenceId)

@@ -1240,21 +1240,97 @@ namespace DeskFences
                     "Moving fence members must land cleanly in flush inner cols 6 and 7.");
 
                 // 2. Fence drag away (-1 col to OuterCol=4, inner 5..6 -> exact 1 empty middle column: col 7!):
-                //    mid-drag stationary stays compact while OldSlotMaskForm covers col 7; on drop BOTH return to SPACIOUS!
-                pressMoving();
-                moving.MovePointer(-1 * Cell, 0);
-                Check(moving.HasActiveOldSlotMask && !moving.OldSlotMask.MaskBounds.IntersectsWith(stationary.Bounds),
-                    "Dragging away from flush seam must keep OldSlotMaskForm strictly disjoint from stationary fence.");
-                stationary.SettleInteraction(true, false);
-                Check(stationary.Bounds.Left == seamX,
-                    "Stationary fence must stay compact while formerly flush neighbor's OldSlotMaskForm is still active! Got " + stationary.Bounds);
-                moving.Release();
-                moving.SettleInteraction(true, true);
-                stationary.SettleInteraction(true, false);
+                //    stationary neighbor MUST expand in REAL TIME while moving is STILL dragged (BEFORE mouse release!),
+                //    OldSlotMaskForm must stay strictly below BOTH moving & stationary in Z-order, and stationary's
+                //    Chrome must paint an exact 1x glass bridge ONLY inside MaskedScreenRects (zero double-glass!).
+                Func<IntPtr, IntPtr, bool> isAboveInZOrder = (topHwnd, bottomHwnd) =>
+                {
+                    IntPtr curZ = NativeMethods.GetWindow(topHwnd, NativeMethods.GW_HWNDNEXT);
+                    int steps = 0;
+                    while (curZ != IntPtr.Zero && steps++ < 512)
+                    {
+                        if (curZ == bottomHwnd) return true;
+                        curZ = NativeMethods.GetWindow(curZ, NativeMethods.GW_HWNDNEXT);
+                    }
+                    return false;
+                };
+
+                try
+                {
+                    pressMoving();
+                    moving.MovePointer(-1 * Cell, 0);
+                    Check(moving.HasActiveOldSlotMask,
+                        "Dragging icon fence away from flush seam must keep OldSlotMaskForm active over its old slots.");
+                    Check(stationary.IsAnimating && stationary.Bounds.Left < seamX,
+                        "Stationary neighbor MUST launch real-time expansion immediately on the first drag step away (BEFORE mouse release)! Got " + stationary.Bounds);
+                    Check(isAboveInZOrder(moving.Handle, stationary.Handle) &&
+                          isAboveInZOrder(stationary.Handle, moving.OldSlotMask.Handle),
+                        "Z-order during real-time expansion must stay strictly: Dragging.Chrome > Stationary.Chrome > OldSlotMaskForm!");
+
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds == statSpaciousBounds,
+                        "Stationary neighbor MUST expand all the way to full spacious bounds mid-drag BEFORE mouse release! Got " +
+                        stationary.Bounds + " expected " + statSpaciousBounds);
+
+                    // Verify pixel-level 1x glass bridge on stationary: masked overlap strip gets exact 1x glass alpha,
+                    // while non-masked interior body stays strictly Alpha==0 (zero double-glass!).
+                    Rectangle statBodyLocal = new Rectangle(
+                        2, stationary.HeaderHeight,
+                        Math.Max(4, stationary.Width - 4),
+                        Math.Max(4, stationary.Height - stationary.HeaderHeight - 2));
+                    var bridgeRects = f.Manager.CollectOverlappingOldSlotMaskRects(stationary.Config.Id, stationary.Bounds, statBodyLocal);
+                    using (var surfaceBmp = new Bitmap(stationary.Width, stationary.Height, PixelFormat.Format32bppPArgb))
+                    {
+                        using (var g = Graphics.FromImage(surfaceBmp))
+                            stationary.DrawLayeredSurface(g, stationary.Bounds, false);
+                        if (bridgeRects != null && bridgeRects.Count > 0)
+                        {
+                            Rectangle br = bridgeRects[0];
+                            Color bridgedPx = surfaceBmp.GetPixel(br.Left + br.Width / 2, br.Top + br.Height / 2);
+                            Check(stationary.HasOldSlotGlassBridge && bridgedPx.A > 0,
+                                "Expanding sibling must render 1x glass bridge over overlapping OldSlotMaskForm icon rect! Got A=" + bridgedPx.A);
+                        }
+                        // Inner col 9 center is strictly outside OldSlotMaskForm -> must stay Alpha==0 (no double-glass!)
+                        int innerFreeX = Math.Max(stationary.RegionBorderThickness + 10, (grid.OriginX + 9 * Cell + Cell / 2) - stationary.Left);
+                        int innerFreeY = stationary.HeaderHeight + Math.Max(10, (stationary.Height - stationary.HeaderHeight) / 2);
+                        Color clearPx = surfaceBmp.GetPixel(innerFreeX, innerFreeY);
+                        Check(clearPx.A == 0,
+                            "Non-masked interior body pixels must stay strictly Alpha==0 while bridging OldSlotMaskForm! Got A=" + clearPx.A);
+                    }
+
+                    // Mid-drag re-dock right back to flush (OuterCol=5) and into overlap (OuterCol=6) WITHOUT releasing:
+                    // stationary must compact right back to seamX and NEVER twitch outward while overlapped!
+                    moving.MovePointer(0, 0);
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds.Left == seamX,
+                        "Dragging back to flush mid-drag must immediately re-compact stationary to seamX! Got " + stationary.Bounds);
+
+                    moving.MovePointer(1 * Cell, 0);
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds.Left == seamX,
+                        "Dragging across stationary (overlapping from left) must keep stationary compact at seamX without twitching outward! Got " + stationary.Bounds);
+
+                    // Drag back left to OuterCol=4 -> stationary immediately expands mid-drag again!
+                    moving.MovePointer(-1 * Cell, 0);
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds == statSpaciousBounds,
+                        "Dragging left away again mid-drag must immediately re-expand stationary to spacious! Got " + stationary.Bounds);
+
+                    moving.Release();
+                    moving.SettleInteraction(true, true);
+                    stationary.SettleInteraction(true, false);
+                }
+                finally
+                {
+                    string cfgFile2 = AppConfig.GetConfigPath();
+                    if (cfgFile2.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgFile2))
+                        File.Delete(cfgFile2);
+                }
                 Check(moving.Config.OuterCol == 4 && stationary.Bounds == statSpaciousBounds &&
-                      moving.Bounds.Width == movingSpaciousBounds.Width,
-                    "Once middle col 7 is empty again, BOTH fences must adapt back to spacious! Got M=" +
-                    moving.Bounds + " S=" + stationary.Bounds);
+                      moving.Bounds.Width == movingSpaciousBounds.Width && !moving.HasActiveOldSlotMask &&
+                      !stationary.HasOldSlotGlassBridge,
+                    "After drop, BOTH fences must remain spacious with OldSlotMaskForm hidden and glass bridge cleared! Got M=" +
+                    moving.Bounds + " S=" + stationary.Bounds + " bridge=" + stationary.HasOldSlotGlassBridge);
                 Check(f.View.Items[2].Position == statIcon2Start && f.View.Items[3].Position == statIcon3Start,
                     "Neighbor departure must never move stationary's member icons.");
 
@@ -1411,6 +1487,89 @@ namespace DeskFences
                 Check(stationary.Config.OuterCols == 5 && stationary.Bounds.Right > grid.OriginX + 11 * Cell,
                     "Shrinking right edge away from loose icon at col 12 (col 11 empty again) must adapt right edge back to spacious! Got " +
                     stationary.Bounds);
+
+                // 6. Real-time neighbor expansion during BOTH edge-resize shrink (with a real icon displaced out of the
+                //    vacated touching column!) AND widget-card flush drag-away!
+                Set(f.Manager, "_exiting", false);
+                try
+                {
+                    // Place moving at OuterCol=4, OuterCols=5 (inner cols 5..7, flush left of stationary at col 8)
+                    // with its member icon[0] sitting directly in touching col 7!
+                    moving.Config.OuterCol = 4;
+                    moving.Config.OuterCols = 5;
+                    f.View.SetSnap(false);
+                    f.View.Items[0].Position = new Point(Cell * 7 + 9, Cell * 1 + 10);
+                    f.View.SetSnap(true);
+                    runEnforce();
+                    moving.SyncBoundsFromGrid(grid);
+                    stationary.SyncBoundsFromGrid(grid);
+                    Check(stationary.Bounds.Left == seamX,
+                        "Precondition for edge-resize test: stationary must start compact at seamX. Got " + stationary.Bounds);
+
+                    bool startedMoveResize = (bool)typeof(FenceChromeForm).GetMethod("StartActualResize", Instance).Invoke(moving, new[] { rightEdgeEnum });
+                    typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance).SetValue(moving, new[] { new Rectangle(0, 0, 20, 10) });
+                    typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance).SetValue(moving, new Rectangle(0, 0, 20, 10));
+                    cur = Cursor.Position;
+                    typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance).SetValue(moving, new Point(cur.X + Cell, cur.Y));
+                    typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance).Invoke(moving,
+                        new object[] { new MouseEventArgs(MouseButtons.Left, 0, moving.Width - 2, moving.Height / 2, 0) });
+                    Check(startedMoveResize && moving.Config.OuterCols == 4,
+                        "Shrinking moving's right edge left 1 col must reach OuterCols=4 (inner 5..6). Got cols=" + moving.Config.OuterCols);
+                    Check(stationary.IsAnimating && stationary.Bounds.Left < seamX,
+                        "Shrinking flush neighbor's right edge (displacing icon from col 7 -> 6) MUST immediately expand stationary's left edge in real time BEFORE release! Got " + stationary.Bounds);
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds == statSpaciousBounds,
+                        "Stationary must reach full spacious bounds mid-resize BEFORE mouse release! Got " + stationary.Bounds);
+                    moving.SettleInteraction(true, true);
+
+                    // Flush Widget card (Note) on the right of moving (OuterCol=5, OuterCols=4 -> inner 6..7, seam at col 8):
+                    // dragging icon fence `moving` away left must expand Widget card in real time AND keep Widget card ABOVE OldSlotMaskForm!
+                    stationary.Hide();
+                    f.Forms.Remove(statCfg.Id);
+                    f.Config.Fences.Remove(statCfg);
+                    moving.Config.OuterCol = 5;
+                    moving.Config.OuterCols = 4;
+                    f.View.SetSnap(false);
+                    f.View.Items[0].Position = new Point(Cell * 7 + 9, Cell * 1 + 10);
+                    f.View.SetSnap(true);
+                    runEnforce();
+                    moving.SyncBoundsFromGrid(grid);
+
+                    var noteCfg = new FenceConfig
+                    {
+                        Title = "便签",
+                        CardKind = CardKinds.Note,
+                        OuterCol = 7, OuterRow = 0, OuterCols = 5, OuterRows = 3
+                    };
+                    f.Config.Fences.Add(noteCfg);
+                    var noteCard = new Chrome(f.Manager, noteCfg);
+                    f.Forms.Add(noteCfg.Id, noteCard);
+                    noteCard.Show();
+                    noteCard.SyncBoundsFromGrid(grid);
+                    Check(noteCard.Bounds.Left == seamX,
+                        "Widget card docked flush against icon fence must start compact at seamX. Got " + noteCard.Bounds);
+
+                    pressMoving();
+                    moving.MovePointer(-1 * Cell, 0);
+                    Check(moving.HasActiveOldSlotMask,
+                        "Dragging icon fence away from flush widget card must activate OldSlotMaskForm.");
+                    Check(noteCard.IsAnimating && noteCard.Bounds.Left < seamX,
+                        "Flush widget card MUST expand in real time mid-drag BEFORE mouse release! Got " + noteCard.Bounds);
+                    Check(isAboveInZOrder(moving.Handle, noteCard.Handle) &&
+                          isAboveInZOrder(noteCard.Handle, moving.OldSlotMask.Handle),
+                        "Widget card must remain strictly ABOVE OldSlotMaskForm during real-time expansion!");
+                    noteCard.SettleInteraction(true, false);
+                    Check(noteCard.Bounds.Left < seamX - 10,
+                        "Widget card must reach spacious left margin mid-drag BEFORE mouse release! Got " + noteCard.Bounds);
+                    moving.Release();
+                    moving.SettleInteraction(true, true);
+                    noteCard.Dispose();
+                }
+                finally
+                {
+                    Set(f.Manager, "_exiting", true);
+                }
+
                 string cfgCleanup = AppConfig.GetConfigPath();
                 if (cfgCleanup.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgCleanup))
                     File.Delete(cfgCleanup);

@@ -171,6 +171,25 @@ namespace DeskFences
             return BuildMemberWallpaperMask(maskScreenRect, members, wallpaperWorkerHwnd, solidFallbackColor, null, out unused);
         }
 
+        internal static Rectangle[] ComputeMemberMaskScreenRects(Rectangle maskScreenRect, List<DesktopIconInfo> members)
+        {
+            if (maskScreenRect.Width <= 0 || maskScreenRect.Height <= 0 || members == null || members.Count == 0)
+                return new Rectangle[0];
+
+            var rects = new List<Rectangle>(members.Count);
+            foreach (var m in members)
+            {
+                Rectangle u = Rectangle.Union(m.ScreenBounds, Rectangle.Union(m.IconBounds, m.LabelBounds));
+                if (u.Width <= 0 || u.Height <= 0) continue;
+                // Generous padding covers icon selection halo, shortcut overlay, and multi-line text drop shadows
+                u.Inflate(8, 6);
+                Rectangle clipped = Rectangle.Intersect(u, maskScreenRect);
+                if (clipped.Width > 0 && clipped.Height > 0)
+                    rects.Add(clipped);
+            }
+            return rects.ToArray();
+        }
+
         internal static Bitmap BuildMemberWallpaperMask(
             Rectangle maskScreenRect,
             List<DesktopIconInfo> members,
@@ -202,6 +221,7 @@ namespace DeskFences
             {
                 int w = maskScreenRect.Width;
                 int h = maskScreenRect.Height;
+                Rectangle[] maskedScreenRects = ComputeMemberMaskScreenRects(maskScreenRect, members);
                 var mask = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
                 using (var g = Graphics.FromImage(mask))
                 {
@@ -210,18 +230,13 @@ namespace DeskFences
                     g.InterpolationMode = InterpolationMode.NearestNeighbor;
                     g.PixelOffsetMode = PixelOffsetMode.None;
 
-                    foreach (var m in members)
+                    foreach (var clipped in maskedScreenRects)
                     {
-                        Rectangle u = Rectangle.Union(m.ScreenBounds, Rectangle.Union(m.IconBounds, m.LabelBounds));
-                        if (u.Width <= 0 || u.Height <= 0) continue;
-                        // Generous padding covers icon selection halo, shortcut overlay, and multi-line text drop shadows
-                        u.Inflate(8, 6);
-                        int x0 = Math.Max(0, u.Left - maskScreenRect.Left);
-                        int y0 = Math.Max(0, u.Top - maskScreenRect.Top);
-                        int x1 = Math.Min(w, u.Right - maskScreenRect.Left);
-                        int y1 = Math.Min(h, u.Bottom - maskScreenRect.Top);
-                        if (x1 <= x0 || y1 <= y0) continue;
-                        var dst = new Rectangle(x0, y0, x1 - x0, y1 - y0);
+                        var dst = new Rectangle(
+                            clipped.X - maskScreenRect.Left,
+                            clipped.Y - maskScreenRect.Top,
+                            clipped.Width,
+                            clipped.Height);
                         g.DrawImage(wallpaperCrop, dst, dst, GraphicsUnit.Pixel);
                     }
                 }
