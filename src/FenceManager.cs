@@ -6821,10 +6821,47 @@ namespace DeskFences
         }
 
         /// <summary>
-        /// Finds a fence placement whose ENTIRE OuterRect (including its 4-edge reserved border ring)
-        /// contains ZERO desktop icons and overlaps ZERO existing fences.
-        /// Tries preferredSize first, then automatically shrinks (maximizing inner slot capacity down to 3x3)
-        /// so neither position nor size disturbs any existing desktop icon.
+        /// Evaluates whether placing a card at (col, row, cols, rows) inside <paramref name="area"/>
+        /// would horizontally squeeze the new card's own edges or any existing neighbor card's edges.
+        /// </summary>
+        internal static void EvaluatePlacementSqueeze(
+            int col, int row, int cols, int rows,
+            Rectangle area,
+            List<FenceConfig> existingFences,
+            out int squeezedSides,
+            out bool squeezesExistingFence)
+        {
+            bool compactLeft = (col < area.Left);
+            bool compactRight = (col + cols - 1 >= area.Right);
+            squeezesExistingFence = false;
+            if (existingFences != null)
+            {
+                foreach (var other in existingFences)
+                {
+                    if (other == null || other.IsParkedOnCurrentDisplay) continue;
+                    bool newIsLeftOfOther;
+                    if (FenceConfig.AreHorizontallyFlush(
+                        col, row, cols, rows,
+                        other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows,
+                        out newIsLeftOfOther))
+                    {
+                        squeezesExistingFence = true;
+                        if (newIsLeftOfOther) compactRight = true;
+                        else compactLeft = true;
+                    }
+                }
+            }
+            squeezedSides = (compactLeft ? 1 : 0) + (compactRight ? 1 : 0);
+        }
+
+        /// <summary>
+        /// Finds a fence placement whose ENTIRE OuterRect contains ZERO desktop icons and overlaps ZERO existing fences.
+        /// Three-tier placement priority per monitor:
+        /// 1. Unsqueezed first: neither the new card nor any existing neighbor card gets horizontally squeezed
+        ///    (trying largest inner capacity down to minSize).
+        /// 2. Squeezed fallback: only when NO unsqueezed placement of any valid size fits on the monitor,
+        ///    allow squeezed placements (preferring fewer squeezed sides and bezel-only squeeze over squeezing an existing card).
+        /// 3. Refuse creation (Rectangle.Empty) when even squeezed placement cannot fit minSize on any monitor.
         /// </summary>
         internal static Rectangle FindIconFreeFencePlacement(
             IEnumerable<FenceConfig> existingFences,
@@ -6876,36 +6913,61 @@ namespace DeskFences
             foreach (var area in orderedAreas)
             {
                 Rectangle fb = MonitorGrid.FenceOuterBounds(area, areas);
-                foreach (var sz in candidateSizes)
+
+                // Pass 0: strictly unsqueezed placements (squeezedSides == 0, neither new nor existing cards squeezed).
+                // Pass 1: squeezed fallback ONLY when no unsqueezed placement of any valid size fits on this monitor.
+                for (int pass = 0; pass < 2; pass++)
                 {
-                    if (sz.Width > fb.Width || sz.Height > fb.Height) continue;
-                    bool found = false;
-                    Point bestOrigin = Point.Empty;
-                    double bestDistSq = double.MaxValue;
-
-                    for (int r = fb.Top; r <= fb.Bottom - sz.Height; r++)
+                    bool allowSqueeze = (pass == 1);
+                    foreach (var sz in candidateSizes)
                     {
-                        double dy = (r - (double)desiredOrigin.Y) * ch;
-                        double dySq = dy * dy;
-                        if (dySq > bestDistSq + 1.0) continue;
+                        if (sz.Width > fb.Width || sz.Height > fb.Height) continue;
+                        int cMin = allowSqueeze ? fb.Left : area.Left;
+                        int cMax = (allowSqueeze ? fb.Right : area.Right) - sz.Width;
+                        if (cMin > cMax) continue;
 
-                        for (int c = fb.Left; c <= fb.Right - sz.Width; c++)
+                        bool found = false;
+                        Point bestOrigin = Point.Empty;
+                        int bestSqueezeScore = int.MaxValue;
+                        double bestDistSq = double.MaxValue;
+
+                        for (int r = fb.Top; r <= fb.Bottom - sz.Height; r++)
                         {
-                            double dx = (c - (double)desiredOrigin.X) * cw;
-                            double distSq = dx * dx + dySq;
-                            if (distSq >= bestDistSq - 0.5) continue;
+                            double dy = (r - (double)desiredOrigin.Y) * ch;
+                            double dySq = dy * dy;
+                            if (!allowSqueeze && dySq > bestDistSq + 1.0) continue;
 
-                            if (IsRectIconAndFenceFree(c, r, sz.Width, sz.Height, area, others, occupiedIconCells, metrics, dpi, areas))
+                            for (int c = cMin; c <= cMax; c++)
                             {
-                                found = true;
-                                bestOrigin = new Point(c, r);
-                                bestDistSq = distSq;
+                                double dx = (c - (double)desiredOrigin.X) * cw;
+                                double distSq = dx * dx + dySq;
+                                if (!allowSqueeze && distSq >= bestDistSq - 0.5) continue;
+
+                                if (!IsRectIconAndFenceFree(c, r, sz.Width, sz.Height, area, others, occupiedIconCells, metrics, dpi, areas))
+                                    continue;
+
+                                int squeezedSides;
+                                bool squeezesFence;
+                                EvaluatePlacementSqueeze(c, r, sz.Width, sz.Height, area, others, out squeezedSides, out squeezesFence);
+                                if (!allowSqueeze && squeezedSides > 0)
+                                    continue;
+
+                                // Rank squeezed fallbacks: fewer squeezed sides first, then prefer bezel-only over squeezing an existing card!
+                                int squeezeScore = squeezedSides * 4 + (squeezesFence ? 1 : 0);
+                                if (squeezeScore < bestSqueezeScore ||
+                                    (squeezeScore == bestSqueezeScore && distSq < bestDistSq - 0.5))
+                                {
+                                    found = true;
+                                    bestOrigin = new Point(c, r);
+                                    bestSqueezeScore = squeezeScore;
+                                    bestDistSq = distSq;
+                                }
                             }
                         }
-                    }
 
-                    if (found)
-                        return new Rectangle(bestOrigin, sz);
+                        if (found)
+                            return new Rectangle(bestOrigin, sz);
+                    }
                 }
             }
 

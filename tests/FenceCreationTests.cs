@@ -89,6 +89,72 @@ namespace DeskFences
             Rectangle impossible = FenceManager.FindIconFreeFencePlacement(
                 new FenceConfig[0], fullPrimary, new[] { primary }, primary, new Point(1, 0), new Size(5, 4), m, 1f);
             Check(impossible.IsEmpty, "When zero icon-free 3x3 space exists, placement must return Empty instead of disturbing icons.");
+
+            // 6. Unsqueezed-first placement priority (v1.15.5):
+            //    a) Existing card at (0,0,5,4) and desiredOrigin=(3,0) right next to it -> MUST NOT squeeze either card
+            //       when unsqueezed room exists (must skip flush c=3 and pick c=4 so both cards stay spacious!).
+            var existingLeft = new FenceConfig { Id = "f_left", OuterCol = 0, OuterRow = 0, OuterCols = 5, OuterRows = 4 };
+            Rectangle unsqueezed = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingLeft }, new HashSet<long>(), new[] { primary }, primary,
+                new Point(3, 0), new Size(5, 4), m, 1f);
+            Check(unsqueezed == new Rectangle(4, 0, 5, 4),
+                "New card must avoid flush-squeezing existing neighbor when unsqueezed space exists! Expected (4,0,5,4), got " + unsqueezed);
+            bool cL, cR;
+            FenceManager.GetAdaptiveHorizontalCompact(new[] { existingLeft }, null, unsqueezed.X, unsqueezed.Y, unsqueezed.Width, unsqueezed.Height, new[] { primary }, m, null, out cL, out cR);
+            Check(!cL && !cR, "New unsqueezed card must have compactLeft==false and compactRight==false!");
+            var bothFences = new[] { existingLeft, new FenceConfig { Id = "f_new", OuterCol = unsqueezed.X, OuterRow = unsqueezed.Y, OuterCols = unsqueezed.Width, OuterRows = unsqueezed.Height } };
+            FenceManager.GetAdaptiveHorizontalCompact(bothFences, existingLeft.Id, existingLeft.OuterCol, existingLeft.OuterRow, existingLeft.OuterCols, existingLeft.OuterRows, new[] { primary }, m, null, out cL, out cR);
+            Check(!cL && !cR, "Existing neighbor card must remain completely unsqueezed after new card placement!");
+
+            //    b) On a tight 8-col monitor (rows 4..7 blocked by icons) with existing card (0,0,5,4):
+            //       5x4 can only fit squeezed, whereas 4x4 fits unsqueezed at (4,0,4,4) -> MUST pick unsqueezed 4x4!
+            var tight8 = new Rectangle(0, 0, 8, 8);
+            var bottomBlocked = new HashSet<long>();
+            for (int r = 4; r < 8; r++)
+                for (int c = 0; c < 8; c++)
+                    bottomBlocked.Add(Key(c, r));
+            Rectangle preferUnsqueezed = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingLeft }, bottomBlocked, new[] { tight8 }, tight8,
+                new Point(3, 0), new Size(5, 4), m, 1f);
+            Check(preferUnsqueezed == new Rectangle(4, 0, 4, 4),
+                "When smaller unsqueezed placement exists, must prefer unsqueezed (4,0,4,4) over squeezed 5x4! Got " + preferUnsqueezed);
+
+            //    c) When NO unsqueezed placement of >= minSize (4x3 Todo) exists on a 7-col monitor (rows 4..7 blocked):
+            //       MUST fall back to squeezed placement, preferring bezel-only squeeze (4,0,4,3) over squeezing existing card (3,0,4,3)!
+            var tight7 = new Rectangle(0, 0, 7, 8);
+            var tight7Blocked = new HashSet<long>();
+            for (int r = 4; r < 8; r++)
+                for (int c = 0; c < 7; c++)
+                    tight7Blocked.Add(Key(c, r));
+            Rectangle bezelSqueezed = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingLeft }, tight7Blocked, new[] { tight7 }, tight7,
+                new Point(3, 0), new Size(4, 3), m, 1f, new Size(4, 3));
+            Check(bezelSqueezed == new Rectangle(4, 0, 4, 3),
+                "When unsqueezed is impossible, fallback must prefer bezel-only squeeze (4,0,4,3) leaving existing card unsqueezed! Got " + bezelSqueezed);
+
+            //    d) When ONLY flush-squeezed (double-squeezed on 6-col monitor) fits 4x3 -> still succeeds via squeezed fallback!
+            var tight6 = new Rectangle(0, 0, 6, 8);
+            var tight6Blocked = new HashSet<long>();
+            for (int r = 4; r < 8; r++)
+                for (int c = 0; c < 6; c++)
+                    tight6Blocked.Add(Key(c, r));
+            Rectangle doubleSqueezed = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingLeft }, tight6Blocked, new[] { tight6 }, tight6,
+                new Point(3, 0), new Size(4, 3), m, 1f, new Size(4, 3));
+            Check(doubleSqueezed == new Rectangle(3, 0, 4, 3),
+                "When only flush+bezel squeezed placement fits minSize 4x3 on 6-col monitor, must fall back to (3,0,4,3)! Got " + doubleSqueezed);
+
+            //    e) On a 5-col monitor with existing (0,0,5,4) and rows 4..7 blocked: even squeezed cannot fit 4x3 -> MUST refuse (Empty)!
+            var tight5 = new Rectangle(0, 0, 5, 8);
+            var tight5Blocked = new HashSet<long>();
+            for (int r = 4; r < 8; r++)
+                for (int c = 0; c < 5; c++)
+                    tight5Blocked.Add(Key(c, r));
+            Rectangle refused = FenceManager.FindIconFreeFencePlacement(
+                new[] { existingLeft }, tight5Blocked, new[] { tight5 }, tight5,
+                new Point(3, 0), new Size(4, 3), m, 1f, new Size(4, 3));
+            Check(refused.IsEmpty,
+                "When even squeezed placement cannot fit minSize 4x3, placement MUST return Empty (refuse creation)! Got " + refused);
         }
 
         private static void CheckMinimalWrappingFence()
