@@ -2496,9 +2496,22 @@ namespace DeskFences
                 Check(!sf.SimulateClickById("cmb_tray_dblclick"),
                     "SettingsForm must NOT expose a redundant tray double-click setting control.");
 
-                // Tab 1 (外观): dynamic accent color following + visual style gallery + auto-sync transparency toggle
+                // Tab 1 (外观): dynamic accent color following + visual style gallery + calm studio mat (zero garish electric-blue wall!)
                 sf.SelectTab(1);
                 sf.RenderToBitmap(bmp);
+                // Verify gallery studio mat stays calm low-chroma neutral (no saturated electric-blue B-R > 70 backdrop)
+                int glaringBluePixels = 0;
+                for (int gy = 220; gy < 490; gy += 6)
+                {
+                    for (int gx = 230; gx < 880; gx += 8)
+                    {
+                        Color px = bmp.GetPixel(gx, gy);
+                        if (px.B > 210 && (px.B - px.R) > 95 && px.G < 165)
+                            glaringBluePixels++;
+                    }
+                }
+                Check(glaringBluePixels == 0,
+                    "Appearance style gallery must use calm low-chroma studio mats instead of glaring electric-blue backdrops (found " + glaringBluePixels + " glaring blue pixels).");
                 Check(sf.SimulateClickById("style_brutal_cream") &&
                       mgr.GetGlobalThemeId() == "brutal_cream" &&
                       mgr.GetGlobalTransparencyPercent() == 0,

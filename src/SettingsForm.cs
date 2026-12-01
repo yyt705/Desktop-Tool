@@ -1058,14 +1058,17 @@ namespace DeskFences
                 }
                 if (!drewRealWp)
                 {
-                    Color c1 = BlendColor(theme.AccentColor, Color.FromArgb(36, 98, 224), 0.45f);
-                    Color c2 = BlendColor(theme.AccentColor, Color.FromArgb(30, 27, 75), 0.72f);
-                    using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, w, h), c1, c2, 130f))
+                    // Calm, low-chroma neutral studio backdrop gently harmonized with active accent (zero glaring electric blue!)
+                    Color baseA = _isLight ? Color.FromArgb(204, 212, 224) : Color.FromArgb(46, 52, 64);
+                    Color baseB = _isLight ? Color.FromArgb(178, 189, 206) : Color.FromArgb(30, 34, 44);
+                    Color c1 = BlendColor(baseA, theme.AccentColor, _isLight ? 0.12f : 0.16f);
+                    Color c2 = BlendColor(baseB, theme.AccentColor, _isLight ? 0.16f : 0.12f);
+                    using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, w, h), c1, c2, 135f))
                         g.FillRectangle(bg, 0, 0, w, h);
-                    using (Brush b1 = new SolidBrush(Color.FromArgb(62, 125, 211, 252)))
-                        g.FillEllipse(b1, -w / 6, -h / 2, w / 2, (int)(h * 1.4));
-                    using (Brush b2 = new SolidBrush(Color.FromArgb(52, 167, 139, 250)))
-                        g.FillEllipse(b2, (int)(w * 0.45), -h / 3, w / 2, (int)(h * 1.5));
+                    using (Brush b1 = new SolidBrush(Color.FromArgb(_isLight ? 72 : 28, 255, 255, 255)))
+                        g.FillEllipse(b1, -w / 8, -h / 2, (int)(w * 0.55), (int)(h * 1.45));
+                    using (Brush b2 = new SolidBrush(Color.FromArgb(_isLight ? 36 : 34, theme.AccentColor)))
+                        g.FillEllipse(b2, (int)(w * 0.50), -h / 4, (int)(w * 0.52), (int)(h * 1.45));
                 }
 
                 // Build an optical surface matching this exact banner bitmap so mini cards render genuine optical refraction!
@@ -1282,51 +1285,124 @@ namespace DeskFences
                     g.DrawPath(bp, cardP);
             }
 
-            Rectangle thumb = new Rectangle(r.X + S(5), r.Y + S(5), r.Width - S(10), S(41));
+            Rectangle thumb = new Rectangle(r.X + S(5), r.Y + S(5), r.Width - S(10), S(42));
+            var th = FenceTheme.Resolve(themeId, _manager.GetGlobalAccentSetting());
+            bool isGlassFamily = th.StyleKind == CardStyleKind.LiquidGlass || th.StyleKind == CardStyleKind.Win11Acrylic;
+
             using (GraphicsPath tp = AppleCornerGeometry.CreateContinuousRoundRectPath(thumb, S(6)))
             {
                 GraphicsState st = g.Save();
                 g.SetClip(tp, CombineMode.Intersect);
-                using (LinearGradientBrush wp = new LinearGradientBrush(thumb, Color.FromArgb(56, 132, 244), Color.FromArgb(99, 102, 241), 130f))
-                    g.FillRectangle(wp, thumb);
-                using (Brush orb = new SolidBrush(Color.FromArgb(95, 34, 211, 238)))
-                    g.FillEllipse(orb, thumb.X + thumb.Width / 3, thumb.Y - S(8), thumb.Width / 2, thumb.Height);
 
-                var th = FenceTheme.Resolve(themeId, _manager.GetGlobalAccentSetting());
-                int miniW = (int)(thumb.Width * 0.74f);
-                int miniH = S(27);
+                // Calm, low-chroma studio mat (ZERO loud electric-blue wall!):
+                // Glass styles sit over a quiet dove-slate tonal surface so translucency & colorways read cleanly;
+                // tactile/graphic opaque styles sit over a serene gallery mat so material & silhouette take center stage.
+                Color matTop, matBot;
+                if (isGlassFamily)
+                {
+                    matTop = pal.Light ? Color.FromArgb(214, 220, 229) : Color.FromArgb(50, 56, 68);
+                    matBot = pal.Light ? Color.FromArgb(196, 204, 216) : Color.FromArgb(36, 41, 52);
+                }
+                else
+                {
+                    matTop = pal.Light ? Color.FromArgb(234, 237, 242) : Color.FromArgb(42, 46, 54);
+                    matBot = pal.Light ? Color.FromArgb(225, 229, 236) : Color.FromArgb(34, 38, 46);
+                }
+                using (LinearGradientBrush mat = new LinearGradientBrush(thumb, matTop, matBot, 135f))
+                    g.FillRectangle(mat, thumb);
+
+                if (isGlassFamily)
+                {
+                    // Whisper-soft neutral light contour behind glass tiles so optical refraction & tint read effortlessly
+                    using (Brush softHi = new SolidBrush(Color.FromArgb(pal.Light ? 86 : 26, 255, 255, 255)))
+                        g.FillEllipse(softHi, thumb.X - thumb.Width / 5, thumb.Y - S(12), (int)(thumb.Width * 0.72f), (int)(thumb.Height * 1.15f));
+                    using (Brush softLo = new SolidBrush(Color.FromArgb(pal.Light ? 24 : 38, 15, 23, 42)))
+                        g.FillEllipse(softLo, thumb.X + (int)(thumb.Width * 0.42f), thumb.Y + S(6), (int)(thumb.Width * 0.68f), (int)(thumb.Height * 1.15f));
+                }
+
+                // Make the miniature card material itself the visual hero (~84% x 76% of the studio mat)
+                int miniW = (int)(thumb.Width * 0.84f);
+                int miniH = S(31);
                 Rectangle mr = new Rectangle(thumb.X + (thumb.Width - miniW) / 2, thumb.Y + (thumb.Height - miniH) / 2, miniW, miniH);
-                int mcr = Math.Max(1, Math.Min(S(7), th.CornerRadiusDip));
+                int mcr = Math.Max(1, Math.Min(S(7), (int)Math.Round(th.CornerRadiusDip * 0.7f)));
+
                 if (th.StyleKind == CardStyleKind.NeoBrutalism)
                 {
                     Rectangle sh = new Rectangle(mr.X + S(2), mr.Y + S(2), mr.Width, mr.Height);
                     using (GraphicsPath shp = AppleCornerGeometry.CreateContinuousRoundRectPath(sh, mcr))
-                    using (Brush shb = new SolidBrush(themeId == "brutal_cream" ? Color.FromArgb(230, 24, 24, 28) : Color.FromArgb(185, th.AccentColor)))
+                    using (Brush shb = new SolidBrush(themeId == "brutal_cream" ? Color.FromArgb(225, 24, 24, 28) : Color.FromArgb(185, th.AccentColor)))
                         g.FillPath(shb, shp);
                 }
+                else
+                {
+                    // Delicate ambient shadow lifts light glass/paper cards cleanly off the studio mat
+                    Rectangle sh = new Rectangle(mr.X, mr.Y + S(1), mr.Width, mr.Height);
+                    using (GraphicsPath shp = AppleCornerGeometry.CreateContinuousRoundRectPath(sh, mcr))
+                    using (Brush shb = new SolidBrush(Color.FromArgb(pal.Light ? 24 : 52, 0, 0, 0)))
+                        g.FillPath(shb, shp);
+                }
+
                 using (GraphicsPath mp = AppleCornerGeometry.CreateContinuousRoundRectPath(mr, mcr))
                 {
-                    Color bodyCol = th.BodyGlaze;
-                    Color hdrCol = th.HeaderGlaze;
-                    if (th.StyleKind == CardStyleKind.LiquidGlass)
-                    {
-                        // Boost miniature thumbnail tint visibility so all 6 crystal glass colorways read distinctly at a glance
-                        int boostA = themeId == "liquid_clear" ? 132 : (themeId == "liquid_obsidian" ? 196 : 168);
-                        bodyCol = Color.FromArgb(Math.Max(boostA, (int)bodyCol.A), bodyCol.R, bodyCol.G, bodyCol.B);
-                        hdrCol = Color.FromArgb(Math.Min(235, Math.Max(boostA + 22, (int)hdrCol.A)), hdrCol.R, hdrCol.G, hdrCol.B);
-                    }
+                    Color bodyCol, hdrCol, rimCol, inkCol;
+                    ResolveGalleryMiniColors(themeId, th, out bodyCol, out hdrCol, out rimCol, out inkCol);
+
                     using (Brush mb = new SolidBrush(bodyCol))
                         g.FillPath(mb, mp);
-                    // Header band + subtle diagonal glass specular sheen
+
                     GraphicsState hst = g.Save();
                     g.SetClip(mp, CombineMode.Intersect);
-                    int mhh = S(11);
-                    using (Brush hb = new SolidBrush(hdrCol))
-                        g.FillRectangle(hb, mr.X, mr.Y, mr.Width, mhh);
+                    int mhh = S(10);
+
+                    if (themeId == "acrylic_auto")
+                    {
+                        // Diagonal 50/50 Light & Dark split so "Auto (Light/Dark)" is instantly clear
+                        using (Brush hb = new SolidBrush(Color.FromArgb(245, 250, 252, 255)))
+                            g.FillRectangle(hb, mr.X, mr.Y, mr.Width, mhh);
+                        using (GraphicsPath darkTri = new GraphicsPath())
+                        {
+                            darkTri.AddPolygon(new[]
+                            {
+                                new Point(mr.Right, mr.Top),
+                                new Point(mr.Right, mr.Bottom),
+                                new Point(mr.Left + mr.Width / 3, mr.Bottom),
+                                new Point(mr.Left + (int)(mr.Width * 0.62f), mr.Top)
+                            });
+                            using (Brush db = new SolidBrush(Color.FromArgb(228, 38, 42, 50)))
+                                g.FillPath(db, darkTri);
+                        }
+                    }
+                    else
+                    {
+                        using (Brush hb = new SolidBrush(hdrCol))
+                            g.FillRectangle(hb, mr.X, mr.Y, mr.Width, mhh);
+                        using (Pen div = new Pen(Color.FromArgb(Math.Max(34, (int)th.DividerColor.A / 2), th.DividerColor), 1f))
+                            g.DrawLine(div, mr.X + S(4), mr.Y + mhh, mr.Right - S(4), mr.Y + mhh);
+                    }
+
+                    // Miniature UI skeleton inside each swatch (tiny title bar + 3 subtle icon dots) for instant realism
+                    if (themeId != "acrylic_auto")
+                    {
+                        using (Brush tb = new SolidBrush(Color.FromArgb(140, inkCol)))
+                            g.FillRectangle(tb, mr.X + S(6), mr.Y + S(4), S(20), S(2));
+                        int dotSz = S(5);
+                        int dotY = mr.Y + mhh + S(7);
+                        using (Brush db = new SolidBrush(Color.FromArgb(62, inkCol)))
+                        {
+                            for (int d = 0; d < 3; d++)
+                                g.FillRectangle(db, mr.X + S(7) + d * S(10), dotY, dotSz, dotSz);
+                        }
+                    }
+
                     if (th.StyleKind == CardStyleKind.LiquidGlass)
                     {
-                        using (LinearGradientBrush sheen = new LinearGradientBrush(mr, Color.FromArgb(72, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 35f))
+                        using (LinearGradientBrush sheen = new LinearGradientBrush(mr, Color.FromArgb(88, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 32f))
                             g.FillRectangle(sheen, mr);
+                    }
+                    else if (themeId == "paper_warm")
+                    {
+                        using (Pen rule = new Pen(Color.FromArgb(110, 180, 146, 112), 1f))
+                            g.DrawLine(rule, mr.X + S(4), mr.Y + mhh + S(2), mr.Right - S(4), mr.Y + mhh + S(2));
                     }
                     else if (themeId == "sharp_bauhaus")
                     {
@@ -1345,9 +1421,13 @@ namespace DeskFences
                         }
                     }
                     g.Restore(hst);
-                    using (Pen mpen = new Pen(th.RimTopLeft, th.StyleKind == CardStyleKind.NeoBrutalism ? 1.5f : 1f))
+
+                    using (Pen mpen = new Pen(rimCol, th.StyleKind == CardStyleKind.NeoBrutalism ? 1.5f : 1f))
                         g.DrawPath(mpen, mp);
                 }
+
+                using (Pen matBorder = new Pen(pal.Light ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(22, 255, 255, 255), 1f))
+                    g.DrawPath(matBorder, tp);
                 g.Restore(st);
             }
 
@@ -1370,6 +1450,70 @@ namespace DeskFences
             using (var sfR = new StringFormat { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center })
             using (Brush pb = new SolidBrush(pal.TextMuted))
                 g.DrawString(recPct + "%", _fTiny, pb, new RectangleF(r.Right - S(36), labelY, S(29), S(20)), sfR);
+        }
+
+        private static void ResolveGalleryMiniColors(string themeId, FenceTheme th, out Color bodyCol, out Color hdrCol, out Color rimCol, out Color inkCol)
+        {
+            bodyCol = th.BodyGlaze;
+            hdrCol = th.HeaderGlaze;
+            rimCol = th.RimTopLeft;
+            inkCol = th.EffectiveBodyTextColor;
+            switch (themeId)
+            {
+                case "liquid_clear":
+                    bodyCol = Color.FromArgb(182, 248, 251, 255);
+                    hdrCol = Color.FromArgb(218, 255, 255, 255);
+                    rimCol = Color.FromArgb(215, 255, 255, 255);
+                    inkCol = Color.FromArgb(62, 74, 92);
+                    break;
+                case "liquid_obsidian":
+                    bodyCol = Color.FromArgb(212, 24, 30, 42);
+                    hdrCol = Color.FromArgb(228, 36, 44, 60);
+                    rimCol = Color.FromArgb(150, 148, 168, 200);
+                    inkCol = Color.FromArgb(226, 234, 248);
+                    break;
+                case "liquid_aqua":
+                    bodyCol = Color.FromArgb(178, 152, 212, 250);
+                    hdrCol = Color.FromArgb(204, 186, 228, 255);
+                    rimCol = Color.FromArgb(205, 215, 240, 255);
+                    inkCol = Color.FromArgb(22, 68, 114);
+                    break;
+                case "liquid_champagne":
+                    bodyCol = Color.FromArgb(190, 248, 226, 188);
+                    hdrCol = Color.FromArgb(214, 254, 238, 208);
+                    rimCol = Color.FromArgb(210, 238, 206, 156);
+                    inkCol = Color.FromArgb(104, 72, 34);
+                    break;
+                case "liquid_rose":
+                    bodyCol = Color.FromArgb(186, 248, 204, 224);
+                    hdrCol = Color.FromArgb(212, 255, 222, 236);
+                    rimCol = Color.FromArgb(210, 242, 188, 214);
+                    inkCol = Color.FromArgb(118, 48, 82);
+                    break;
+                case "liquid_emerald":
+                    bodyCol = Color.FromArgb(182, 156, 228, 204);
+                    hdrCol = Color.FromArgb(206, 188, 242, 224);
+                    rimCol = Color.FromArgb(205, 190, 244, 226);
+                    inkCol = Color.FromArgb(22, 92, 72);
+                    break;
+                case "acrylic_light":
+                    bodyCol = Color.FromArgb(228, 247, 249, 252);
+                    hdrCol = Color.FromArgb(242, 252, 253, 255);
+                    rimCol = Color.FromArgb(150, 178, 186, 198);
+                    inkCol = Color.FromArgb(46, 52, 64);
+                    break;
+                case "acrylic_dark":
+                    bodyCol = Color.FromArgb(224, 42, 46, 54);
+                    hdrCol = Color.FromArgb(236, 54, 58, 68);
+                    rimCol = Color.FromArgb(140, 118, 126, 140);
+                    inkCol = Color.FromArgb(230, 235, 244);
+                    break;
+                case "acrylic_auto":
+                    bodyCol = Color.FromArgb(235, 246, 249, 253);
+                    hdrCol = Color.FromArgb(245, 252, 254, 255);
+                    rimCol = Color.FromArgb(155, 148, 158, 174);
+                    break;
+            }
         }
 
         private static string GetCategoryNameForTheme(string themeId)
