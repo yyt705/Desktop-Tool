@@ -730,15 +730,66 @@ namespace DeskFences
                 var ctrl = inlineHost.SliderControl;
                 Check(ctrl.CurrentPercent == 70 && ctrl.InputText == "70" && opSub.Text == "卡片透明度" && opSub.HintText == "70%",
                     "Inline transparency submenu must initialize slider, numeric input, and right-aligned hint badge in sync.");
-                ctrl.SimulateNumericInput("78");
-                Check(ctrl.CurrentPercent == 78 && ctrl.InputText == "78" && lastSliderPct == 78 &&
-                      opSub.LiveHintText == "78%" && opSub.Text == "卡片透明度",
-                    "Adjusting transparency MUST update LiveHintText without mutating opSub.Text (preventing open-menu PerformLayout glitches!).");
+
+                // v1.15.2: Commit-on-finish (NO live opacity jitter while typing!) + full cursor navigation (Left/Right/Home/End/Delete/Back/Insert/Escape)
+                ctrl.SimulateNumericInput("78", false);
+                Check(ctrl.IsEditingNumeric && ctrl.InputText == "78" && ctrl.CaretIndex == 2 &&
+                      ctrl.CurrentPercent == 70 && lastSliderPct == -1 && (opSub.LiveHintText ?? opSub.HintText) == "70%",
+                    "Typing digits in numeric box MUST edit buffer only without firing live opacity changes before finish!");
+                Check(ctrl.HandleCommandKey(Keys.Left) && ctrl.CaretIndex == 1,
+                    "Left arrow inside numeric input must move caret left (2 -> 1) and consume key.");
+                Check(ctrl.HandleCommandKey(Keys.Left) && ctrl.CaretIndex == 0,
+                    "Left arrow inside numeric input must move caret to start (1 -> 0).");
+                Check(ctrl.HandleCommandKey(Keys.Right) && ctrl.CaretIndex == 1,
+                    "Right arrow inside numeric input must move caret right (0 -> 1).");
+                Check(ctrl.HandleCommandKey(Keys.Delete) && ctrl.InputText == "7" && ctrl.CaretIndex == 1 && ctrl.CurrentPercent == 70 && lastSliderPct == -1,
+                    "Delete at caret must remove character to the right without firing live opacity changes.");
+                Check(ctrl.HandleCommandKey(Keys.D5) && ctrl.InputText == "75" && ctrl.CaretIndex == 2 && ctrl.CurrentPercent == 70 && lastSliderPct == -1,
+                    "Typing digit at caret must insert cleanly without firing live opacity changes.");
+                Check(ctrl.HandleCommandKey(Keys.Home) && ctrl.CaretIndex == 0 && ctrl.HandleCommandKey(Keys.End) && ctrl.CaretIndex == 2,
+                    "Home/End keys must move caret to start/end of input.");
+                Check(ctrl.HandleCommandKey(Keys.Enter),
+                    "Enter key must commit typed transparency value.");
+                Check(!ctrl.IsEditingNumeric && ctrl.CurrentPercent == 75 && ctrl.InputText == "75" &&
+                      lastSliderPct == 75 && opSub.LiveHintText == "75%" && opSub.Text == "卡片透明度",
+                    "Committing numeric input on Enter MUST update opacity, LiveHintText, and keep opSub.Text untouched.");
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
-                    "Adjusting transparency MUST NEVER alter parent menu size or item Bounds while open!");
-                ctrl.HandleCommandKey(Keys.Back);
-                Check(ctrl.CurrentPercent == 7 && ctrl.InputText == "7" && lastSliderPct == 7 && opSub.LiveHintText == "7%",
-                    "Backspace in Acrylic submenu numeric editor must update percent and LiveHintText live.");
+                    "Committing transparency MUST NEVER alter parent menu size or item Bounds while open!");
+
+                // Escape cancels mid-edit without changing opacity
+                ctrl.SimulateNumericInput("12", false);
+                Check(ctrl.InputText == "12" && ctrl.CurrentPercent == 75 && lastSliderPct == 75,
+                    "Uncommitted input '12' must not alter CurrentPercent.");
+                Check(ctrl.HandleCommandKey(Keys.Escape) && !ctrl.IsEditingNumeric &&
+                      ctrl.CurrentPercent == 75 && ctrl.InputText == "75" && lastSliderPct == 75,
+                    "Escape must cancel numeric edit and restore previous value without firing callback.");
+
+                // Mouse click inside NumBoxFrame: click 1 enters edit (select-all), click 2 on left/right places caret accurately, click blank area commits
+                Rectangle nb = ctrl.NumBoxFrame;
+                ctrl.HandleMouseDown(new MouseEventArgs(MouseButtons.Left, 1, nb.X + nb.Width / 2, nb.Y + nb.Height / 2, 0));
+                Check(ctrl.IsEditingNumeric, "First click in numeric input box must enter numeric edit mode.");
+                ctrl.HandleMouseDown(new MouseEventArgs(MouseButtons.Left, 1, nb.Left + 3, nb.Y + nb.Height / 2, 0));
+                Check(ctrl.IsEditingNumeric && ctrl.CaretIndex == 0,
+                    "Clicking left side of numeric input must position caret at index 0 (got " + ctrl.CaretIndex + ").");
+                ctrl.HandleMouseDown(new MouseEventArgs(MouseButtons.Left, 1, nb.Right - 14, nb.Y + nb.Height / 2, 0));
+                Check(ctrl.IsEditingNumeric && ctrl.CaretIndex == ctrl.InputText.Length,
+                    "Clicking right side of digits must position caret at end (got " + ctrl.CaretIndex + ").");
+                ctrl.HandleCommandKey(Keys.Back); // "75" -> "7"
+                ctrl.HandleCommandKey(Keys.D2);   // "7" -> "72"
+                Check(ctrl.InputText == "72" && ctrl.CurrentPercent == 75 && lastSliderPct == 75,
+                    "Mouse-positioned Backspace+digit edit must still wait until finish to apply.");
+                // Clicking empty space in slider panel commits cleanly!
+                ctrl.HandleMouseDown(new MouseEventArgs(MouseButtons.Left, 1, 6, 6, 0));
+                Check(!ctrl.IsEditingNumeric && ctrl.CurrentPercent == 72 && lastSliderPct == 72 && opSub.LiveHintText == "72%",
+                    "Clicking outside input box on slider panel must commit typed transparency (72%).");
+
+                // Closing dropdown commits pending numeric edit automatically
+                ctrl.SimulateNumericInput("42", false);
+                Check(ctrl.CurrentPercent == 72 && lastSliderPct == 72, "Pending '42' must not apply before blur/close.");
+                ctrl.EndNumericEdit(true);
+                Check(!ctrl.IsEditingNumeric && ctrl.CurrentPercent == 42 && lastSliderPct == 42 && opSub.LiveHintText == "42%",
+                    "EndNumericEdit(true) on submenu close must commit typed transparency (42%).");
+
                 ctrl.SetPercent(0, true);
                 Check(ctrl.CurrentPercent == 0 && ctrl.InputText == "0" && lastSliderPct == 0 && opSub.LiveHintText == "0%",
                     "Setting submenu slider to 0% (solid opaque) must sync numeric input, callback, and LiveHintText.");
@@ -748,7 +799,7 @@ namespace DeskFences
                 Check(opSub.Bounds == initialOpBounds && hostMenu.Size == initialMenuSize,
                     "Full 0%..100% transparency sweep must preserve exact parent menu item Bounds and size!");
 
-                // Verify outside-click hook lifecycle, menu-tree hit testing (root + open submenu), and WM_ACTIVATEAPP dismissal
+                // Verify outside-click hook lifecycle, menu-tree hit testing (root + open submenu), live Left/Right key routing, and WM_ACTIVATEAPP dismissal
                 var acrylicMenu = (Win11AcrylicMenu)hostMenu;
                 Check(!acrylicMenu.HasOutsideClickHook, "Outside-click hook must NOT be installed before menu opens.");
                 acrylicMenu.Show(new Point(80, 80));
@@ -769,11 +820,25 @@ namespace DeskFences
                     "IsPointInMenuTree must return true for clicks inside the open opacity submenu (so slider clicks never auto-dismiss!).");
                 Check(!Win11AcrylicMenu.IsPointInMenuTree(acrylicMenu, new Point(subRect.Right + 50, subRect.Bottom + 50)),
                     "IsPointInMenuTree must return false outside both root menu and open submenu.");
-                // Simulate app deactivation (WM_ACTIVATEAPP wParam=0) -> menu must close and immediately unhook!
+                // Live ProcessCmdKey verification on open slider submenu: Left/Right must navigate caret without closing submenu!
+                ctrl.SimulateNumericInput("35", false);
+                var procCmd = typeof(Control).GetMethod("ProcessCmdKey", Instance);
+                Message dummyMsg = new Message { HWnd = sliderDd.Handle, Msg = 0x0100 };
+                object[] leftArgs = new object[] { dummyMsg, Keys.Left };
+                bool handledLeft = (bool)procCmd.Invoke(sliderDd, leftArgs);
+                Check(handledLeft && sliderDd.Visible && ctrl.CaretIndex == 1 && ctrl.CurrentPercent == 100,
+                    "Live Win11AcrylicDropDown.ProcessCmdKey(Keys.Left) must move caret without closing submenu or applying mid-edit!");
+                object[] rightArgs = new object[] { dummyMsg, Keys.Right };
+                bool handledRight = (bool)procCmd.Invoke(sliderDd, rightArgs);
+                Check(handledRight && sliderDd.Visible && ctrl.CaretIndex == 2,
+                    "Live Win11AcrylicDropDown.ProcessCmdKey(Keys.Right) must move caret right without closing submenu!");
+                // Simulate app deactivation (WM_ACTIVATEAPP wParam=0) -> menu closes AND commits pending '35'!
                 NativeMethods.SendMessage(acrylicMenu.Handle, NativeMethods.WM_ACTIVATEAPP, IntPtr.Zero, IntPtr.Zero);
                 Application.DoEvents();
                 Check(!acrylicMenu.Visible && !acrylicMenu.HasOutsideClickHook,
                     "WM_ACTIVATEAPP(0) must close Win11AcrylicMenu and immediately unhook the temporary outside-click hook!");
+                Check(ctrl.CurrentPercent == 35 && lastSliderPct == 35,
+                    "Dismissing open menu with pending numeric input '35' must automatically commit 35%!");
             }
 
             // 2c-curve. Smooth monotonic transparency response curve across 0%..100% (NO premature saturation above 10%!)
@@ -1841,6 +1906,14 @@ namespace DeskFences
                             Check(contrast >= 18.0,
                                 string.Format("Liquid Glass header/body divider must be clearly legible on {0} wallpaper! above={1:F1} groove={2:F1} gleam={3:F1}",
                                     pair.Item1, lAbove, lGroove, lGleam));
+                            // v1.15.2 aesthetic subtlety guard: groove MUST stay light & refined (never a heavy dark charcoal bar!)
+                            if (pair.Item1 == "light")
+                            {
+                                double grooveDrop = lAbove - lGroove;
+                                Check(grooveDrop <= 26.0,
+                                    string.Format("Liquid Glass divider groove on light wallpaper must stay delicate & refined (lumaDrop={0:F1} > 26 is too dark! above={1:F1} groove={2:F1})",
+                                        grooveDrop, lAbove, lGroove));
+                            }
                             // Edge-to-edge full-width verification (v1.15.1): divider must NOT fade out early near left/right sides!
                             foreach (int edgeX in new[] { 4, cardR.Width - 5 })
                             {

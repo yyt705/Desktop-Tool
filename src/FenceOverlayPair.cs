@@ -875,14 +875,24 @@ namespace DeskFences
 
         private OpacitySliderMenuControl FindOpenEditingSlider()
         {
-            foreach (ToolStripItem item in Items)
+            return FindOpenEditingSliderIn(Items);
+        }
+
+        private static OpacitySliderMenuControl FindOpenEditingSliderIn(ToolStripItemCollection items)
+        {
+            if (items == null) return null;
+            foreach (ToolStripItem item in items)
             {
                 var mi = item as ToolStripMenuItem;
                 if (mi == null || !mi.HasDropDownItems || mi.DropDown == null || !mi.DropDown.Visible) continue;
                 var dd = mi.DropDown as Win11AcrylicDropDown;
-                if (dd == null) continue;
-                var slider = dd.FindSliderControl();
-                if (slider != null && slider.IsEditingNumeric) return slider;
+                if (dd != null)
+                {
+                    var slider = dd.FindSliderControl();
+                    if (slider != null && slider.IsEditingNumeric) return slider;
+                }
+                var nested = FindOpenEditingSliderIn(mi.DropDown.Items);
+                if (nested != null) return nested;
             }
             return null;
         }
@@ -1058,7 +1068,7 @@ namespace DeskFences
             var slider = FindSliderControl();
             if (slider != null)
             {
-                slider.EndNumericEdit();
+                slider.EndNumericEdit(true);
                 slider.CancelDrag();
             }
             base.OnClosed(e);
@@ -4487,16 +4497,18 @@ namespace DeskFences
 
             if (theme.StyleKind == CardStyleKind.LiquidGlass)
             {
-                // Full-width edge-to-edge Apple Liquid Glass adaptive dual-etched divider (zero early fade-out!)
-                double glassDivScale = 0.72 + 0.28 * Math.Pow(opFrac, 0.50);
-                int grooveA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 64 : 58) * glassDivScale));
-                int gleamA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 168 : 132) * glassDivScale));
+                // Full-width edge-to-edge Apple Liquid Glass delicate translucent crystal hairline:
+                // whisper-soft cool crystal tint (hh - 2) + airy pearlescent specular catch-light (hh - 1),
+                // refined and luminous rather than a heavy dark groove!
+                double glassDivScale = 0.76 + 0.24 * Math.Pow(opFrac, 0.50);
+                int grooveA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 24 : 22) * glassDivScale));
+                int gleamA = Math.Min(255, (int)Math.Round((divSurfaceIsLight ? 105 : 74) * glassDivScale));
                 if (clearOutlineBoost > 0.0)
                 {
-                    grooveA = Math.Max(grooveA, (int)Math.Round(58 * clearOutlineBoost));
-                    gleamA = Math.Max(gleamA, (int)Math.Round(118 * clearOutlineBoost));
+                    grooveA = Math.Max(grooveA, (int)Math.Round(22 * clearOutlineBoost));
+                    gleamA = Math.Max(gleamA, (int)Math.Round(72 * clearOutlineBoost));
                 }
-                Color grooveCol = divSurfaceIsLight ? Color.FromArgb(grooveA, 18, 28, 44) : Color.FromArgb(grooveA, 0, 0, 0);
+                Color grooveCol = divSurfaceIsLight ? Color.FromArgb(grooveA, 42, 62, 88) : Color.FromArgb(grooveA, 0, 0, 0);
                 Color gleamCol = Color.FromArgb(gleamA, 255, 255, 255);
                 using (Pen gp = new Pen(grooveCol, 1f))
                     g.DrawLine(gp, 1, hh - 2, faceW - 2, hh - 2);
@@ -6742,6 +6754,7 @@ namespace DeskFences
 
         private int _percent; // True transparency percent: 0 = completely opaque, 100 = completely transparent
         private string _editBuffer;
+        private int _caretIndex;
         private bool _editingNumeric;
         private bool _selectAllNumeric;
         private bool _caretVisible;
@@ -6755,6 +6768,8 @@ namespace DeskFences
         public int CurrentPercent { get { return _percent; } }
         public string InputText { get { return _editingNumeric ? _editBuffer : _percent.ToString(); } }
         public bool IsEditingNumeric { get { return _editingNumeric; } }
+        public int CaretIndex { get { return _caretIndex; } }
+        internal Rectangle NumBoxFrame { get { return _numBoxFrame; } }
 
         public OpacitySliderMenuControl(
             int initialTransparencyPercent,
@@ -6839,6 +6854,7 @@ namespace DeskFences
             bool changed = clamped != _percent;
             _percent = clamped;
             _editBuffer = _percent.ToString();
+            _caretIndex = _editBuffer.Length;
             _selectAllNumeric = false;
             InvalidateOwner(false);
             if (notify && (changed || _onChanged != null))
@@ -6847,16 +6863,103 @@ namespace DeskFences
             }
         }
 
-        public void SimulateNumericInput(string text)
+        public void SimulateNumericInput(string text, bool commit = true)
         {
             _editingNumeric = true;
             _selectAllNumeric = false;
             _editBuffer = "";
+            _caretIndex = 0;
             if (!string.IsNullOrEmpty(text))
             {
                 foreach (char ch in text)
                     if (ch >= '0' && ch <= '9')
-                        AppendDigit(ch);
+                        InsertDigit(ch);
+            }
+            if (commit)
+                EndNumericEdit(true);
+        }
+
+        private void ResetCaretBlink()
+        {
+            _caretVisible = true;
+            _caretTimer.Stop();
+            if (_editingNumeric)
+                _caretTimer.Start();
+        }
+
+        private Rectangle GetNumSuffixRect()
+        {
+            int suffixW = Math.Max(13, (int)Math.Round(13 * _dpi));
+            int innerPadR = Math.Max(5, (int)Math.Round(6 * _dpi));
+            return new Rectangle(_numBoxFrame.Right - innerPadR - suffixW, _numBoxFrame.Y, suffixW, _numBoxFrame.Height);
+        }
+
+        private Rectangle GetNumTextRect()
+        {
+            Rectangle suffixR = GetNumSuffixRect();
+            int innerPadL = Math.Max(5, (int)Math.Round(6 * _dpi));
+            return new Rectangle(_numBoxFrame.X + innerPadL, _numBoxFrame.Y, Math.Max(12, suffixR.Left - (_numBoxFrame.X + innerPadL) - 1), _numBoxFrame.Height);
+        }
+
+        private static StringFormat CreateNumTextFormat()
+        {
+            return new StringFormat(StringFormat.GenericTypographic)
+            {
+                Alignment = StringAlignment.Far,
+                LineAlignment = StringAlignment.Center,
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces
+            };
+        }
+
+        private float[] MeasureCaretPositions(Graphics g, string text, Rectangle numTextR)
+        {
+            if (string.IsNullOrEmpty(text))
+                return new float[] { numTextR.Right };
+            int len = text.Length;
+            float[] pos = new float[len + 1];
+            using (StringFormat sf = CreateNumTextFormat())
+            {
+                CharacterRange[] ranges = new CharacterRange[len];
+                for (int i = 0; i < len; i++)
+                    ranges[i] = new CharacterRange(i, 1);
+                sf.SetMeasurableCharacterRanges(ranges);
+                Region[] regions = g.MeasureCharacterRanges(text, _fInput, numTextR, sf);
+                RectangleF[] rects = new RectangleF[len];
+                for (int i = 0; i < len; i++)
+                {
+                    rects[i] = regions[i].GetBounds(g);
+                    regions[i].Dispose();
+                }
+                pos[0] = Math.Max(numTextR.Left, rects[0].Left - 0.5f);
+                for (int i = 1; i < len; i++)
+                    pos[i] = (rects[i - 1].Right + rects[i].Left) * 0.5f;
+                pos[len] = Math.Min(numTextR.Right + 1.0f, rects[len - 1].Right + 0.5f);
+            }
+            return pos;
+        }
+
+        private int HitTestCaretIndex(int mouseX)
+        {
+            string buf = _editBuffer ?? "";
+            if (buf.Length == 0) return 0;
+            Rectangle textR = GetNumTextRect();
+            using (var bmp = new Bitmap(Math.Max(1, Size.Width), Math.Max(1, Size.Height), PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                float[] pos = MeasureCaretPositions(g, buf, textR);
+                int bestIdx = buf.Length;
+                float bestDist = float.MaxValue;
+                for (int i = 0; i < pos.Length; i++)
+                {
+                    float dist = Math.Abs(mouseX - pos[i]);
+                    if (dist < bestDist)
+                    {
+                        bestDist = dist;
+                        bestIdx = i;
+                    }
+                }
+                return bestIdx;
             }
         }
 
@@ -6865,9 +6968,8 @@ namespace DeskFences
             _editingNumeric = true;
             _selectAllNumeric = true;
             _editBuffer = _percent.ToString();
-            _caretVisible = true;
-            _caretTimer.Stop();
-            _caretTimer.Start();
+            _caretIndex = _editBuffer.Length;
+            ResetCaretBlink();
             if (_owner != null && !_owner.IsDisposed && _owner.IsHandleCreated)
             {
                 NativeMethods.SetForegroundWindow(_owner.Handle);
@@ -6876,13 +6978,31 @@ namespace DeskFences
             InvalidateOwner(false);
         }
 
-        internal void EndNumericEdit()
+        internal void EndNumericEdit(bool commit = false)
         {
             if (!_editingNumeric) return;
+            string pending = _editBuffer;
             _editingNumeric = false;
             _selectAllNumeric = false;
-            _editBuffer = _percent.ToString();
             _caretTimer.Stop();
+            if (commit && !string.IsNullOrEmpty(pending))
+            {
+                int val;
+                if (int.TryParse(pending, out val))
+                {
+                    int clamped = Math.Max(0, Math.Min(100, val));
+                    bool changed = clamped != _percent;
+                    _percent = clamped;
+                    _editBuffer = _percent.ToString();
+                    _caretIndex = _editBuffer.Length;
+                    InvalidateOwner(false);
+                    if (changed && _onChanged != null)
+                        _onChanged(_percent);
+                    return;
+                }
+            }
+            _editBuffer = _percent.ToString();
+            _caretIndex = _editBuffer.Length;
             InvalidateOwner(false);
         }
 
@@ -6894,68 +7014,155 @@ namespace DeskFences
                 _owner.Capture = false;
         }
 
-        private void AppendDigit(char digit)
+        private void InsertDigit(char digit)
         {
-            string next = _selectAllNumeric ? digit.ToString() : (_editBuffer + digit);
-            _selectAllNumeric = false;
-            if (next.Length > 3) next = next.Substring(next.Length - 3);
-            int val;
-            if (int.TryParse(next, out val))
+            if (_selectAllNumeric)
             {
-                int clamped = Math.Max(0, Math.Min(100, val));
-                _percent = clamped;
-                _editBuffer = clamped.ToString();
-                _caretVisible = true;
-                InvalidateOwner(false);
-                if (_onChanged != null) _onChanged(_percent);
+                _editBuffer = digit.ToString();
+                _caretIndex = 1;
+                _selectAllNumeric = false;
             }
+            else
+            {
+                if (_editBuffer == null) _editBuffer = "";
+                _caretIndex = Math.Max(0, Math.Min(_editBuffer.Length, _caretIndex));
+                if (_editBuffer.Length < 3)
+                {
+                    _editBuffer = _editBuffer.Insert(_caretIndex, digit.ToString());
+                    _caretIndex++;
+                }
+                else
+                {
+                    // Replace character at caret (or last digit if at end) so typing never silently dead-ends at 3 digits
+                    int pos = _caretIndex < _editBuffer.Length ? _caretIndex : (_editBuffer.Length - 1);
+                    _editBuffer = _editBuffer.Substring(0, pos) + digit + _editBuffer.Substring(pos + 1);
+                    _caretIndex = Math.Min(_editBuffer.Length, pos + 1);
+                }
+            }
+            ResetCaretBlink();
+            InvalidateOwner(false);
         }
 
         internal bool HandleCommandKey(Keys keyData)
         {
             Keys key = keyData & Keys.KeyCode;
-            if (key == Keys.Enter || key == Keys.Escape)
+            if (key == Keys.Enter || key == Keys.Tab)
             {
-                EndNumericEdit();
-                if (_onCloseMenu != null) _onCloseMenu();
+                EndNumericEdit(true);
                 return true;
             }
-            if (key == Keys.Back || key == Keys.Delete)
+            if (key == Keys.Escape)
             {
-                if (_selectAllNumeric || _editBuffer.Length <= 1)
+                EndNumericEdit(false);
+                return true;
+            }
+            if (key == Keys.Left)
+            {
+                if (_selectAllNumeric)
                 {
                     _selectAllNumeric = false;
-                    _editBuffer = "";
+                    _caretIndex = 0;
                 }
-                else
+                else if (_caretIndex > 0)
                 {
-                    _editBuffer = _editBuffer.Substring(0, _editBuffer.Length - 1);
-                    int val;
-                    if (int.TryParse(_editBuffer, out val))
-                    {
-                        _percent = Math.Max(0, Math.Min(100, val));
-                        if (_onChanged != null) _onChanged(_percent);
-                    }
+                    _caretIndex--;
                 }
-                _caretVisible = true;
+                ResetCaretBlink();
                 InvalidateOwner(false);
                 return true;
             }
-            if (key == Keys.Up) { SetPercent(_percent + 1, true); return true; }
-            if (key == Keys.Down) { SetPercent(_percent - 1, true); return true; }
+            if (key == Keys.Right)
+            {
+                if (_selectAllNumeric)
+                {
+                    _selectAllNumeric = false;
+                    _caretIndex = _editBuffer != null ? _editBuffer.Length : 0;
+                }
+                else if (_editBuffer != null && _caretIndex < _editBuffer.Length)
+                {
+                    _caretIndex++;
+                }
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
+            if (key == Keys.Home)
+            {
+                _selectAllNumeric = false;
+                _caretIndex = 0;
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
+            if (key == Keys.End)
+            {
+                _selectAllNumeric = false;
+                _caretIndex = _editBuffer != null ? _editBuffer.Length : 0;
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
+            if (key == Keys.Back)
+            {
+                if (_selectAllNumeric)
+                {
+                    _selectAllNumeric = false;
+                    _editBuffer = "";
+                    _caretIndex = 0;
+                }
+                else if (!string.IsNullOrEmpty(_editBuffer) && _caretIndex > 0)
+                {
+                    _editBuffer = _editBuffer.Remove(_caretIndex - 1, 1);
+                    _caretIndex--;
+                }
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
+            if (key == Keys.Delete)
+            {
+                if (_selectAllNumeric)
+                {
+                    _selectAllNumeric = false;
+                    _editBuffer = "";
+                    _caretIndex = 0;
+                }
+                else if (!string.IsNullOrEmpty(_editBuffer) && _caretIndex < _editBuffer.Length)
+                {
+                    _editBuffer = _editBuffer.Remove(_caretIndex, 1);
+                }
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
+            if (key == Keys.Up || key == Keys.Down)
+            {
+                int curVal = _percent;
+                int parsed;
+                if (!string.IsNullOrEmpty(_editBuffer) && int.TryParse(_editBuffer, out parsed))
+                    curVal = parsed;
+                int nextVal = Math.Max(0, Math.Min(100, curVal + (key == Keys.Up ? 1 : -1)));
+                _editBuffer = nextVal.ToString();
+                _caretIndex = _editBuffer.Length;
+                _selectAllNumeric = false;
+                ResetCaretBlink();
+                InvalidateOwner(false);
+                return true;
+            }
             if (key >= Keys.D0 && key <= Keys.D9)
             {
-                AppendDigit((char)('0' + (key - Keys.D0)));
+                InsertDigit((char)('0' + (key - Keys.D0)));
                 return true;
             }
             if (key >= Keys.NumPad0 && key <= Keys.NumPad9)
             {
-                AppendDigit((char)('0' + (key - Keys.NumPad0)));
+                InsertDigit((char)('0' + (key - Keys.NumPad0)));
                 return true;
             }
             if (key == Keys.A && (keyData & Keys.Control) != 0)
             {
                 _selectAllNumeric = true;
+                _caretIndex = _editBuffer != null ? _editBuffer.Length : 0;
                 InvalidateOwner(false);
                 return true;
             }
@@ -6995,12 +7202,28 @@ namespace DeskFences
             if (e.Button != MouseButtons.Left) return;
             if (_numBoxFrame.Contains(e.Location))
             {
-                BeginNumericEdit();
+                if (!_editingNumeric)
+                {
+                    BeginNumericEdit();
+                }
+                else if (e.Clicks >= 2 && !_selectAllNumeric)
+                {
+                    _selectAllNumeric = true;
+                    _caretIndex = _editBuffer != null ? _editBuffer.Length : 0;
+                    InvalidateOwner(false);
+                }
+                else
+                {
+                    _selectAllNumeric = false;
+                    _caretIndex = HitTestCaretIndex(e.X);
+                    ResetCaretBlink();
+                    InvalidateOwner(false);
+                }
                 return;
             }
-            EndNumericEdit();
             if (SliderHitRect().Contains(e.Location))
             {
+                EndNumericEdit(false);
                 _draggingSlider = true;
                 if (_owner != null && !_owner.IsDisposed) _owner.Capture = true;
                 UpdateFromSliderX(e.X);
@@ -7010,10 +7233,13 @@ namespace DeskFences
             {
                 if (_presetRects[i].Contains(e.Location))
                 {
+                    EndNumericEdit(false);
                     SetPercent(_presetValues[i], true);
                     return;
                 }
             }
+            // Clicking empty space on the slider panel commits the typed number cleanly!
+            EndNumericEdit(true);
         }
 
         internal void HandleMouseMove(MouseEventArgs e)
@@ -7127,14 +7353,11 @@ namespace DeskFences
                     }
 
                     // Measure digit string + muted '%' suffix cleanly paired inside _numBoxFrame
-                    string disp = InputText;
-                    int suffixW = Math.Max(13, (int)Math.Round(13 * _dpi));
-                    int innerPadR = Math.Max(5, (int)Math.Round(6 * _dpi));
-                    int innerPadL = Math.Max(5, (int)Math.Round(6 * _dpi));
-                    Rectangle suffixR = new Rectangle(_numBoxFrame.Right - innerPadR - suffixW, _numBoxFrame.Y, suffixW, _numBoxFrame.Height);
-                    Rectangle numTextR = new Rectangle(_numBoxFrame.X + innerPadL, _numBoxFrame.Y, Math.Max(12, suffixR.Left - (_numBoxFrame.X + innerPadL) - 1), _numBoxFrame.Height);
+                    string disp = InputText ?? "";
+                    Rectangle suffixR = GetNumSuffixRect();
+                    Rectangle numTextR = GetNumTextRect();
 
-                    using (StringFormat sfR = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Far, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces })
+                    using (StringFormat sfR = CreateNumTextFormat())
                     {
                         SizeF digitSz = string.IsNullOrEmpty(disp) ? SizeF.Empty : g.MeasureString(disp, _fInput, 100, sfR);
                         if (_editingNumeric && _selectAllNumeric && disp.Length > 0)
@@ -7156,9 +7379,11 @@ namespace DeskFences
                                 g.DrawString(disp, _fInput, nb, numTextR, sfR);
                             if (_editingNumeric && _caretVisible)
                             {
-                                float cx = Math.Min(numTextR.Right + 1f, _numBoxFrame.Right - innerPadR - suffixW);
-                                float caretTop = _numBoxFrame.Top + 5f * _dpi;
-                                float caretBot = _numBoxFrame.Bottom - 6f * _dpi;
+                                float[] caretXs = MeasureCaretPositions(g, disp, numTextR);
+                                int ci = Math.Max(0, Math.Min(caretXs.Length - 1, _caretIndex));
+                                float cx = caretXs[ci];
+                                float caretTop = _numBoxFrame.Top + 6f * _dpi;
+                                float caretBot = _numBoxFrame.Bottom - 7f * _dpi;
                                 using (Pen cp = new Pen(_fgColor, Math.Max(1.0f, 1.1f * _dpi)))
                                     g.DrawLine(cp, cx, caretTop, cx, caretBot);
                             }
