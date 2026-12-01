@@ -1283,11 +1283,124 @@ namespace DeskFences
             });
         }
 
+        private static void CheckLiquidGlassPhysicsAndReadability()
+        {
+            // 1. Ultra-low Liquid Glass tint curve (~0.08..0.14 across 30%..75% transparency, ramping to 1.00 solid)
+            float t40 = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, false);
+            float t40Hdr = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, true);
+            float tSolid = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(1.00f, false);
+            Check(t40 >= 0.06f && t40 <= 0.14f && t40Hdr > t40 && t40Hdr <= 0.18f && Math.Abs(tSolid - 1.0f) < 0.001f,
+                string.Format("Liquid Glass tint must stay ultra-low crystal (~8-14%) at 40% transparency and ramp to 1.0 solid! Got body={0:F3} hdr={1:F3} solid={2:F3}",
+                    t40, t40Hdr, tSolid));
+
+            // 2. Optical saturation boost (~180%), 10px edge refraction, and asymmetric studio specular (TL > BR!)
+            var clearTheme = FenceTheme.Resolve("liquid_clear");
+            Check(clearTheme.RimTopLeft.A >= 235 && clearTheme.RimBottomRight.A <= 45,
+                string.Format("Liquid Glass rim must be directional asymmetric (bright TL, fading BR). Got TL={0} BR={1}",
+                    clearTheme.RimTopLeft.A, clearTheme.RimBottomRight.A));
+
+            Rectangle monRect = new Rectangle(0, 0, 320, 240);
+            using (var vividWp = new Bitmap(monRect.Width, monRect.Height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(vividWp))
+                {
+                    // Rich colorful gradient background so saturate(180%) & edge lens refraction are measurable
+                    using (var lb = new System.Drawing.Drawing2D.LinearGradientBrush(
+                        monRect, Color.FromArgb(46, 128, 212), Color.FromArgb(214, 92, 148), 35f))
+                        g.FillRectangle(lb, monRect);
+                }
+                var surf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(vividWp, monRect);
+                Check(surf != null && surf.BlurBgr != null, "BuildSurfaceFromBitmap must build optical surface.");
+                Rectangle cardRect = new Rectangle(40, 30, 220, 160);
+                Rectangle sliceRect = new Rectangle(0, 0, 220, 160);
+                using (var rendered = LiquidGlassOpticalEngine.RenderCardSlice(
+                    surf, cardRect, sliceRect, 20, clearTheme, 60, 1.0f, false, true, 1))
+                {
+                    Check(rendered != null, "RenderCardSlice must produce Liquid Glass bitmap.");
+                    // Center interior chroma saturation must exceed raw wallpaper chroma (saturate 180%!)
+                    Color rawCenter = vividWp.GetPixel(cardRect.X + 110, cardRect.Y + 80);
+                    Color glassCenter = rendered.GetPixel(110, 80);
+                    int rawChroma = Math.Max(rawCenter.R, Math.Max(rawCenter.G, rawCenter.B)) - Math.Min(rawCenter.R, Math.Min(rawCenter.G, rawCenter.B));
+                    int glassChroma = Math.Max(glassCenter.R, Math.Max(glassCenter.G, glassCenter.B)) - Math.Min(glassCenter.R, Math.Min(glassCenter.G, glassCenter.B));
+                    Check(glassChroma > rawChroma,
+                        string.Format("Liquid Glass saturate(180%) must boost wallpaper chroma instead of washing it out! rawChroma={0} glassChroma={1}",
+                            rawChroma, glassChroma));
+                }
+            }
+
+            // Asymmetric studio specular on a uniform neutral wallpaper: top-left bevel lip (distIn≈1.6px)
+            // MUST be clearly brighter than opposing bottom-right bevel lip!
+            using (var neutralWp = new Bitmap(monRect.Width, monRect.Height, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(neutralWp)) g.Clear(Color.FromArgb(120, 124, 132));
+                var neutralSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(neutralWp, monRect);
+                Rectangle cardRect = new Rectangle(40, 30, 220, 160);
+                using (var rendered = LiquidGlassOpticalEngine.RenderCardSlice(
+                    neutralSurf, cardRect, new Rectangle(0, 0, 220, 160), 20, clearTheme, 60, 1.0f, false, true, 1))
+                {
+                    Color tlLip = rendered.GetPixel(6, 6);
+                    Color brLip = rendered.GetPixel(cardRect.Width - 7, cardRect.Height - 7);
+                    double tlLuma = 0.299 * tlLip.R + 0.587 * tlLip.G + 0.114 * tlLip.B;
+                    double brLuma = 0.299 * brLip.R + 0.587 * brLip.G + 0.114 * brLip.B;
+                    Check(tlLuma > brLuma + 25.0,
+                        string.Format("Liquid Glass directional studio specular must make top-left brighter than bottom-right! TL={0:F1} BR={1:F1}",
+                            tlLuma, brLuma));
+                }
+            }
+
+            // 3. WCAG >= 4.5:1 adaptive text contrast over BOTH bright and dark wallpapers on ultra-clear liquid_clear!
+            using (var darkWp = new Bitmap(200, 120, PixelFormat.Format32bppArgb))
+            using (var brightWp = new Bitmap(200, 120, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(darkWp)) g.Clear(Color.FromArgb(18, 22, 34));
+                using (var g = Graphics.FromImage(brightWp)) g.Clear(Color.FromArgb(240, 244, 250));
+                var darkSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(darkWp, new Rectangle(0, 0, 200, 120));
+                var brightSurf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(brightWp, new Rectangle(0, 0, 200, 120));
+                bool darkSh, lightHl;
+                Color overDark = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
+                    darkSurf, new Rectangle(10, 10, 180, 40), clearTheme, 60, true, out darkSh, out lightHl);
+                double darkRatio = LiquidGlassOpticalEngine.ComputeContrastRatio(overDark, Color.FromArgb(18, 22, 34));
+                Check(overDark.R > 220 && darkRatio >= 4.5,
+                    string.Format("Ultra-clear Liquid Glass over dark wallpaper must adapt to bright ink (>=4.5:1)! Got {0} ratio={1:F2}", overDark, darkRatio));
+
+                Color overBright = LiquidGlassOpticalEngine.ResolveGlassReadableTextColor(
+                    brightSurf, new Rectangle(10, 10, 180, 40), clearTheme, 60, true, out darkSh, out lightHl);
+                double brightRatio = LiquidGlassOpticalEngine.ComputeContrastRatio(overBright, Color.FromArgb(240, 244, 250));
+                Check(overBright.R < 40 && brightRatio >= 4.5,
+                    string.Format("Ultra-clear Liquid Glass over bright wallpaper must adapt to dark ink (>=4.5:1)! Got {0} ratio={1:F2}", overBright, brightRatio));
+            }
+
+            // 4. Underdamped jelly spring physics: overshoots target slightly then settles cleanly!
+            double sCur = 1.0, sVel = 0.0, sMax = 1.0;
+            for (int step = 0; step < 60; step++)
+            {
+                FenceChromeForm.StepUnderdampedSpring(ref sCur, ref sVel, 1.12, 28.0, 0.58, 0.016);
+                if (sCur > sMax) sMax = sCur;
+            }
+            Check(sMax > 1.125 && Math.Abs(sCur - 1.12) < 0.005,
+                string.Format("Underdamped jelly spring must show subtle elastic overshoot and settle cleanly! max={0:F4} final={1:F4}", sMax, sCur));
+
+            // 5. Liquid Glass popup menu paint smoke test (acrylic active + capsule hover pill)
+            using (var liquidMenu = Win11MenuRenderer.CreateWin11Menu(true, Color.FromArgb(0, 120, 212), 1.25f, false, true))
+            {
+                liquidMenu.Items.Add(Win11MenuRenderer.CreateMenuItem("重命名分区", "\uE8AC", 1.25f));
+                ((IWin11AcrylicMenu)liquidMenu).ApplyUnifiedLayout();
+                using (var bmp = new Bitmap(Math.Max(160, liquidMenu.Width), Math.Max(48, liquidMenu.Height), PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                using (var gf = new Font("Segoe UI", 14f, GraphicsUnit.Pixel))
+                {
+                    Win11MenuSurfacePainter.PaintMenu(g, liquidMenu, true, Color.FromArgb(0, 120, 212), 1.25f, false, true, gf, true);
+                    Check(bmp.GetPixel(2, 2).A > 0, "Liquid Glass popup menu must paint translucent surface and specular top rim.");
+                }
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
             CheckInlineTextPopupGeometryAndStyle();
+            CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);
             CheckAccentOpacityWinDAndInsertion(dir);
             CheckNativeDesktopIsolationAndDisplayProfile(dir);

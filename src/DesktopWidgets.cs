@@ -480,12 +480,18 @@ namespace DeskFences
                 }
             }
 
-            // Fallback (live animated video wallpaper): smooth perceptually linear alpha matching optical mode
+            // Fallback (live animated video wallpaper): ultra-clear translucent fill for Liquid Glass
             int targetAlpha = Math.Max(2, (int)LiquidGlassOpticalEngine.ComputeSurfaceAlpha(theme.StyleKind, pct, false));
+            if (theme.StyleKind == CardStyleKind.LiquidGlass && pct < 100)
+            {
+                float opF = pct / 100f;
+                float lt = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(opF, false);
+                targetAlpha = Math.Max(8, Math.Min(255, (int)Math.Round(Math.Max(lt * 255f, targetAlpha * 0.24f))));
+            }
 
-            Color cTop = Color.FromArgb(Math.Min(255, targetAlpha + 14), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
+            Color cTop = Color.FromArgb(Math.Min(255, targetAlpha + 10), theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
             Color cMid = Color.FromArgb(targetAlpha, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
-            Color cBot = Color.FromArgb(Math.Min(255, targetAlpha + 8), theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
+            Color cBot = Color.FromArgb(Math.Min(255, targetAlpha + 6), theme.BottomBounce.R, theme.BottomBounce.G, theme.BottomBounce.B);
 
             using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
             using (LinearGradientBrush gb = new LinearGradientBrush(bodyRect, cTop, cBot, 90f))
@@ -496,7 +502,7 @@ namespace DeskFences
                     Positions = new[] { 0.0f, 0.40f, 1.0f }
                 };
                 g.FillPath(gb, glassPath);
-                if (theme.StyleKind == CardStyleKind.LiquidGlass || theme.StyleKind == CardStyleKind.Win11Acrylic)
+                if (theme.StyleKind == CardStyleKind.Win11Acrylic)
                     g.FillPath(FrostedGlassTexture.GetBrush(), glassPath);
             }
         }
