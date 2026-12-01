@@ -1099,7 +1099,8 @@ namespace DeskFences
                     }
                 };
 
-                // 1. Sample empty non-icon pixels inside bodyScreenRect
+                // 1. Sample empty non-icon pixels INSIDE bodyScreenRect first (guaranteed free of evicted outsiders
+                //    sitting immediately outside the fence border!)
                 int stepX = Math.Max(4, outW / 20);
                 int stepY = Math.Max(4, outH / 20);
                 for (int dy = 2; dy < outH - 2; dy += stepY)
@@ -1108,19 +1109,23 @@ namespace DeskFences
                         sampleBgAtScreen(bodyScreenRect.X + dx, bodyScreenRect.Y + dy);
                 }
 
-                // 2. Also sample the guaranteed-empty outer border ring immediately outside bodyScreenRect
-                //    so even a 100%-packed fence with every icon selected still probes pure empty background!
-                int ringStepX = Math.Max(6, outW / 14);
-                int ringStepY = Math.Max(6, outH / 14);
-                for (int dx = 0; dx <= outW; dx += ringStepX)
+                // 2. Only sample the outer border ring when interior non-member samples are sparse
+                //    (e.g. a 100%-packed fence with every icon selected), so adjacent evicted outsider icons
+                //    sitting outside the fence border can NEVER poison transparent-alpha detection!
+                if (bgSamples < 24 || bgZeroAlpha < 12)
                 {
-                    sampleBgAtScreen(bodyScreenRect.Left + dx, bodyScreenRect.Top - ringPad);
-                    sampleBgAtScreen(bodyScreenRect.Left + dx, bodyScreenRect.Bottom + ringPad);
-                }
-                for (int dy = 0; dy <= outH; dy += ringStepY)
-                {
-                    sampleBgAtScreen(bodyScreenRect.Left - ringPad, bodyScreenRect.Top + dy);
-                    sampleBgAtScreen(bodyScreenRect.Right + ringPad, bodyScreenRect.Top + dy);
+                    int ringStepX = Math.Max(6, outW / 14);
+                    int ringStepY = Math.Max(6, outH / 14);
+                    for (int dx = 0; dx <= outW; dx += ringStepX)
+                    {
+                        sampleBgAtScreen(bodyScreenRect.Left + dx, bodyScreenRect.Top - ringPad);
+                        sampleBgAtScreen(bodyScreenRect.Left + dx, bodyScreenRect.Bottom + ringPad);
+                    }
+                    for (int dy = 0; dy <= outH; dy += ringStepY)
+                    {
+                        sampleBgAtScreen(bodyScreenRect.Left - ringPad, bodyScreenRect.Top + dy);
+                        sampleBgAtScreen(bodyScreenRect.Right + ringPad, bodyScreenRect.Top + dy);
+                    }
                 }
 
                 if (bgZeroAlpha > 0)
@@ -1130,7 +1135,9 @@ namespace DeskFences
                     bgR = (byte)(sumR / bgZeroAlpha);
                 }
 
-                bool bgIsTransparent = bgSamples > 0 && (bgZeroAlpha * 10 >= bgSamples * 6);
+                // A non-transparent opaque capture has bgZeroAlpha == 0; genuine 32-bit transparent PrintWindow(0)
+                // always yields clear Alpha==0 gaps between icons even when neighboring icons hug the border!
+                bool bgIsTransparent = bgSamples > 0 && bgZeroAlpha >= Math.Min(8, bgSamples) && (bgZeroAlpha * 10 >= bgSamples * 2);
                 if (bgIsTransparent)
                 {
                     int iconAlphaCount = 0;

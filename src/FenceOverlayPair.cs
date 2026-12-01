@@ -3244,6 +3244,13 @@ namespace DeskFences
             if (local.X < 0 || local.X >= Width || local.Y < 0 || local.Y > HeaderHeight ||
                 GetMenuButtonRect().Contains(local) || HitTestResizeEdge(local) != ResizeEdge.None)
                 return;
+            if (_manager.IsBusy)
+            {
+                // Post-drop outsider slide animation is still finishing; retry cleanly once settled
+                _hoverWarmTimer.Interval = 220;
+                _hoverWarmTimer.Start();
+                return;
+            }
             TryPreWarmDragCapture();
         }
 
@@ -3387,19 +3394,25 @@ namespace DeskFences
                 if (maskBmp != null) maskBmp.Dispose();
                 return false;
             }
+            bool matchesInFlightHoverForActiveDrag = !forActiveDrag && _isDragging && _dragNativeIconsLayer == null &&
+                _dragSessionSeq == reqDragSeq + 1 && _capturedMembers != null && _capturedMembers.Count > 0;
             if (bmp == null)
             {
                 if (maskBmp != null) maskBmp.Dispose();
-                _hoverWarmCooldownUntilMs = _manager.SessionElapsedMs + 2500;
+                if (!forActiveDrag) _hoverWarmCooldownUntilMs = _manager.SessionElapsedMs + 650;
                 _lastPreWarmInfo = string.Format("nullBmp(get={0:F1},cap={1:F1})", getMs, capMs);
+                if (matchesInFlightHoverForActiveDrag)
+                    StartPreWarmCapture(true, _capturedMembers, _dragStartBounds, _dragSessionSeq);
                 return false;
             }
             if (diag.UsedFallbackFullContent)
             {
                 bmp.Dispose();
                 if (maskBmp != null) maskBmp.Dispose();
-                _hoverWarmCooldownUntilMs = _manager.SessionElapsedMs + 2500;
+                if (!forActiveDrag) _hoverWarmCooldownUntilMs = _manager.SessionElapsedMs + 650;
                 _lastPreWarmInfo = string.Format("fallbackSkip(get={0:F1},cap={1:F1})", getMs, capMs);
+                if (matchesInFlightHoverForActiveDrag)
+                    StartPreWarmCapture(true, _capturedMembers, _dragStartBounds, _dragSessionSeq);
                 return false;
             }
 
@@ -3607,10 +3620,11 @@ namespace DeskFences
                             _dragOldSlotMaskLayer = DesktopWallpaperCache.BuildMemberWallpaperMask(_dragStartBounds, _capturedMembers, IntPtr.Zero, _manager.GetInProcessDesktopBackColor(), null, out _perfWpDiag);
                     }
                 }
-                else if (!_asyncCaptureInFlight && _manager.SessionElapsedMs >= _hoverWarmCooldownUntilMs)
+                else if (!_asyncCaptureInFlight)
                 {
-                    // Real Explorer cold click: NEVER block UI thread for 200ms! Start dragging on Frame 0
-                    // while background PrintWindow + wallpaper mask captures the untouched originals and attaches seamlessly.
+                    // Real Explorer cold click (or after a transient hover skip): NEVER block an active drag
+                    // with a hover cooldown and NEVER block UI thread for 200ms! Launch background capture immediately
+                    // so 32-bit ARGB icons attach seamlessly mid-drag!
                     StartPreWarmCapture(true, _capturedMembers, _dragStartBounds, _dragSessionSeq);
                 }
             }
@@ -5534,6 +5548,7 @@ namespace DeskFences
             {
                 PumpAnimationIfDue();
                 _manager.PumpActiveSiblingAnimations(Config.Id);
+                _manager.PumpLiveDragOutsiderAnimation();
                 return;
             }
             _lastDragCandidate = target;
@@ -5554,6 +5569,8 @@ namespace DeskFences
             _targetDragIconOffsetX = targetLeftPad - _dragStartLeftPad;
             AnimateToBounds(targetBounds);
             _manager.SyncAllFenceAdaptiveBounds(_dragMetrics, true, Config.Id);
+            // Real-time live outsider icon evasion & automatic return-to-home while holding the dragged card!
+            _manager.UpdateLiveDragOutsiders(this, _capturedMembers, target.X, target.Y, _dragWorkAreas, _dragMetrics, true);
             if (!_perfLoggedFirstStep && (target.X != _dragStartOuterCol || target.Y != _dragStartOuterRow))
             {
                 _perfLoggedFirstStep = true;
@@ -5746,6 +5763,7 @@ namespace DeskFences
             _targetDragIconOffsetX = releaseLeftPad - _dragStartLeftPad;
             _dragRelocated = wasOverlapping || Bounds != _animTargetBounds;
             _manager.SyncAllFenceAdaptiveBounds(_dragMetrics, true, Config.Id);
+            _manager.UpdateLiveDragOutsiders(this, _capturedMembers, Config.OuterCol, Config.OuterRow, areas, _dragMetrics, true);
         }
 
         internal void SettleInteraction(bool applyIconPositions, bool enforce)
@@ -5897,6 +5915,11 @@ namespace DeskFences
                             if (!_oldSlotMaskActive) SyncBackdrop();
                         }
                     }
+                }
+                else
+                {
+                    // Card returned to start or drag was cancelled: cleanly restore any live-evicted outsiders to Home!
+                    _manager.RollbackLiveDragOutsiders(applyIconPositions && animateNeighbors);
                 }
 
                 // 2. Wait for DWM to ingest & present Explorer's synchronously painted frame when icons moved

@@ -116,6 +116,8 @@ namespace DeskFences
             public void Dispose()
             {
                 Set(Manager, "_exiting", true);
+                var liveTimer = typeof(FenceManager).GetField("_liveOutsiderTimer", Instance).GetValue(Manager) as Timer;
+                if (liveTimer != null) { liveTimer.Stop(); liveTimer.Dispose(); }
                 foreach (var form in Forms.Values) form.Dispose();
                 Controller.Dispose();
                 Animation.Dispose();
@@ -1621,6 +1623,168 @@ namespace DeskFences
             }
         }
 
+        /// <summary>
+        /// End-to-end ComCtl v6 regression gate for v1.14.0:
+        /// 1. Real-time live outsider icon evasion DURING card drag (before mouse release) via 120 FPS springs.
+        /// 2. Automatic smooth return-to-Home the instant the held card vacates the evicted icon's original cell.
+        /// 3. Consecutive drag right after evicting outsiders (even with a stale hover cooldown active) MUST
+        ///    preserve _dragNativeIconsLayer != null so fence member icons ALWAYS track the dragged card!
+        /// 4. Canceling a live-evicting drag rolls outsiders cleanly back to Home and restores SnapToGrid.
+        /// 5. Widget cards also perform real-time live outsider evasion and automatic return-to-Home.
+        /// </summary>
+        private static void CheckLiveOutsiderEvasionReturnAndFollowUpDrag(string[] paths)
+        {
+            // moving: icons[0..1] at (2,1), (3,1) -> Outer=(1,0,4x3), inner cols 2..3
+            // loose outsiders: icons[2] at (6,1), icons[3] at (7,1)
+            // innocent top-left outsider: icons[4] at (0,0)
+            using (var f = new Fixture(paths, true, new[] { 2, 3, 6, 7, 0 }, new[] { 1, 1, 1, 1, 0 }))
+            {
+                try
+                {
+                    var icons = f.Controller.GetAllIcons();
+                    var grid = f.Controller.GetGridMetrics(icons);
+                    Set(f.Manager, "_inputSnapshot", icons);
+                    Set(f.Manager, "_lastGridMetrics", grid);
+                    Set(f.Manager, "_lastRawItemSpacing", f.Controller.GetRawItemSpacing());
+                    Set(f.Manager, "_lastItemCount", icons.Count);
+                    Set(f.Manager, "_desktopDirty", false);
+
+                    var moving = f.AddFence(icons.GetRange(0, 2), grid);
+                    Point o1HomePos = f.View.Items[2].Position;
+                    Point o2HomePos = f.View.Items[3].Position;
+                    Point innocentPos = f.View.Items[4].Position;
+                    var memberHomePositions = new[] { f.View.Items[0].Position, f.View.Items[1].Position };
+
+                    Action pumpLive = delegate
+                    {
+                        for (int step = 0; step < 50; step++)
+                            f.Manager.StepLiveDragOutsiders(0.016);
+                    };
+
+                    // A. Drag moving +3 cols right (OuterCol 1 -> 4, inner cols 5..6, covering O1 at (6,1)) WITHOUT releasing!
+                    moving.Press();
+                    typeof(FenceChromeForm).GetField("_dragWorkAreas", Instance).SetValue(moving,
+                        new[] { new Rectangle(0, 0, 20, 10) });
+                    moving.MovePointer(3 * Cell, 0);
+                    Check(moving.Config.OuterCol == 4, "Expected moving at OuterCol=4 mid-drag. Got " + moving.Config.OuterCol);
+                    pumpLive();
+
+                    var midDragIcons = f.Controller.GetAllIcons();
+                    var o1Mid = midDragIcons.Single(i => i.Identity == icons[2].Identity);
+                    Check(o1Mid.ClientPosition != o1HomePos &&
+                          !moving.Config.IsInOuterRect(o1Mid.GridCol(grid), o1Mid.GridRow(grid)),
+                        string.Format("O1 must evade LIVE out of dragged card BEFORE mouse release! Got ({0},{1}) pos={2}",
+                            o1Mid.GridCol(grid), o1Mid.GridRow(grid), o1Mid.ClientPosition));
+                    Check(o1Mid.ClientPosition != memberHomePositions[0] && o1Mid.ClientPosition != memberHomePositions[1],
+                        "Live-evicted outsider must NEVER move onto stationary member home cells covered by OldSlotMaskForm!");
+                    Check(f.View.Items[4].Position == innocentPos,
+                        "Unrelated top-left icon at (0,0) must NEVER be displaced during live evasion!");
+
+                    // B. While STILL holding mouse, move card back left to OuterCol=1 (vacating O1's Home cell (6,1))!
+                    moving.MovePointer(0, 0);
+                    Check(moving.Config.OuterCol == 1, "Expected moving back at OuterCol=1 mid-drag.");
+                    pumpLive();
+                    Check(f.View.Items[2].Position == o1HomePos,
+                        string.Format("When held card vacates O1's original cell, O1 MUST smoothly return to exact Home {0}! Got {1}",
+                            o1HomePos, f.View.Items[2].Position));
+
+                    // C. While STILL holding, drag +4 cols right (OuterCol 1 -> 5, inner 6..7, covering BOTH O1 & O2),
+                    //    let them settle live, then RELEASE & DROP!
+                    moving.MovePointer(4 * Cell, 0);
+                    pumpLive();
+                    moving.Release();
+                    moving.SettleInteraction(true, true);
+                    Check(moving.Config.OuterCol == 5, "Dropped fence must commit at OuterCol=5.");
+                    var postDrop = f.Controller.GetAllIcons();
+                    var m0 = postDrop.Single(i => i.Identity == icons[0].Identity);
+                    var m1 = postDrop.Single(i => i.Identity == icons[1].Identity);
+                    var o1After = postDrop.Single(i => i.Identity == icons[2].Identity);
+                    var o2After = postDrop.Single(i => i.Identity == icons[3].Identity);
+                    Check(m0.GridCol(grid) == 6 && m1.GridCol(grid) == 7,
+                        string.Format("Dropped fence members must land at cols 6 & 7! Got ({0},{1})", m0.GridCol(grid), m1.GridCol(grid)));
+                    Check(!moving.Config.IsInOuterRect(o1After.GridCol(grid), o1After.GridRow(grid)) &&
+                          !moving.Config.IsInOuterRect(o2After.GridCol(grid), o2After.GridRow(grid)),
+                        "Both live-evicted outsiders O1 and O2 must be cleanly committed outside the dropped fence!");
+                    Check(f.View.Items[4].Position == innocentPos,
+                        "Unrelated top-left icon must remain untouched after live-eviction drop!");
+                    Check(f.Controller.GetGridMetrics(postDrop).SnapToGridEnabled,
+                        "SnapToGrid must be restored after drop when live outsiders already settled mid-drag!");
+
+                    // D. Post-eviction consecutive SECOND drag regression gate (Bug #3):
+                    //    Even if a preceding hover capture triggered cooldown AND evicted outsiders sit near the border,
+                    //    dragging the fence again MUST capture _dragNativeIconsLayer != null so member icons follow the card!
+                    typeof(FenceChromeForm).GetField("_hoverWarmCooldownUntilMs", Instance)
+                        .SetValue(moving, f.Manager.SessionElapsedMs + 5000L);
+                    moving.ClearDragPreWarm();
+                    moving.Press();
+                    typeof(FenceChromeForm).GetField("_dragWorkAreas", Instance).SetValue(moving,
+                        new[] { new Rectangle(0, 0, 20, 10) });
+                    moving.MovePointer(Cell, 0);
+                    bool dragActive2 = (bool)typeof(FenceChromeForm).GetField("_isDragSurfaceActive", Instance).GetValue(moving);
+                    object iconsLayer2 = typeof(FenceChromeForm).GetField("_dragNativeIconsLayer", Instance).GetValue(moving);
+                    Check(dragActive2 && iconsLayer2 != null,
+                        "Consecutive drag after evicting outsiders (even during hover cooldown) MUST capture _dragNativeIconsLayer so member icons follow the card!");
+
+                    // Also drag onto O1's new cell and CANCEL drag -> O1 must roll back cleanly to its pre-drag position!
+                    Point o1PreCancel = f.View.Items[2].Position;
+                    int cancelDx = (o1After.GridCol(grid) - 1 - 5) * Cell;
+                    int cancelDy = (o1After.GridRow(grid) - 1 - 0) * Cell;
+                    moving.MovePointer(cancelDx, cancelDy);
+                    pumpLive();
+                    moving.SettleInteraction(false, false);
+                    Check(moving.Config.OuterCol == 5 && moving.Config.OuterRow == 0,
+                        "Canceled drag must restore card origin.");
+                    Check(f.View.Items[2].Position == o1PreCancel,
+                        "Canceled drag must roll live-evicted outsider back to its exact pre-drag position!");
+                    Check(f.Controller.GetGridMetrics(f.Controller.GetAllIcons()).SnapToGridEnabled,
+                        "Canceled drag must cleanly restore SnapToGrid!");
+
+                    // E. Widget card live outsider evasion & automatic return-to-Home:
+                    var noteCfg = new FenceConfig
+                    {
+                        Title = "便签实时让位",
+                        CardKind = CardKinds.Note,
+                        OuterCol = 10, OuterRow = 0, OuterCols = 4, OuterRows = 3
+                    };
+                    f.Config.Fences.Add(noteCfg);
+                    var noteCard = new Chrome(f.Manager, noteCfg);
+                    f.Forms.Add(noteCfg.Id, noteCard);
+                    noteCard.Show();
+                    // Place loose icon[2] at (15, 1) just right of noteCard (OuterCol=10..13)
+                    f.View.SetSnap(false);
+                    f.View.Items[2].Position = new Point(Cell * 15 + 9, Cell * 1 + 10);
+                    f.View.SetSnap(true);
+                    Point widgetTargetHome = f.View.Items[2].Position;
+                    Set(f.Manager, "_inputSnapshot", f.Controller.GetAllIcons());
+
+                    noteCard.Press();
+                    typeof(FenceChromeForm).GetField("_dragWorkAreas", Instance).SetValue(noteCard,
+                        new[] { new Rectangle(0, 0, 20, 10) });
+                    noteCard.MovePointer(4 * Cell, 0); // OuterCol 10 -> 14, inner cols 15..16 -> covers (15,1)!
+                    pumpLive();
+                    Check(f.View.Items[2].Position != widgetTargetHome,
+                        string.Format("Dragging a Widget Card over a loose icon must push it aside LIVE before mouse release! home={0} now={1} col={2}",
+                            widgetTargetHome, f.View.Items[2].Position, noteCard.Config.OuterCol));
+                    noteCard.MovePointer(0, 0); // vacate (15,1) while still holding!
+                    pumpLive();
+                    Check(f.View.Items[2].Position == widgetTargetHome,
+                        string.Format("Vacating the loose icon's cell with a held Widget Card must smoothly return it to exact Home! home={0} now={1} col={2}",
+                            widgetTargetHome, f.View.Items[2].Position, noteCard.Config.OuterCol));
+                    noteCard.Release();
+                    noteCard.SettleInteraction(true, true);
+                    Check(f.Controller.GetGridMetrics(f.Controller.GetAllIcons()).SnapToGridEnabled,
+                        "Widget card live evasion/return release must restore SnapToGrid cleanly!");
+                    noteCard.Dispose();
+                }
+                finally
+                {
+                    string cfgCleanup = AppConfig.GetConfigPath();
+                    if (cfgCleanup.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgCleanup))
+                        File.Delete(cfgCleanup);
+                }
+            }
+        }
+
         internal static void Run(string dir)
         {
             string config = Path.GetFullPath(AppConfig.GetConfigPath());
@@ -1639,6 +1803,7 @@ namespace DeskFences
                 CheckDrag(paths, true);
                 CheckBlockedDropRelocation(paths.Take(4).ToArray());
                 CheckFlushHorizontalDockAndCrossSeamDrag(paths);
+                CheckLiveOutsiderEvasionReturnAndFollowUpDrag(paths);
                 CheckDiagonalResize(paths.Take(4).ToArray());
                 CheckLargeDesktopScaleAndNoDisplacement(dir);
             });

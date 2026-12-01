@@ -370,10 +370,45 @@ namespace DeskFences
         private long _recentRightClickConsumedMs = -1;
 
         private double _iconAnimDurationMs = 260.0;
+        private double _iconAnimLastMs;
+        private bool _iconAnimHighResHeld;
+        private bool _iconAnimDirectValid;
+        private int _iconAnimExpectedCount;
         private List<IconSlideTrack> _iconAnimTracks;
         private bool _isAnimatingIcons;
         private List<IconSlideTrack> _pendingDropOutsiderTracks;
         private bool _pendingDropSnapEnabled;
+
+        // Real-time live outsider icon evasion & automatic return-to-home during card drag (120 FPS LVM_SETITEMPOSITION32 springs)
+        private sealed class LiveOutsiderTrack
+        {
+            public DesktopIconInfo OriginalInfo;
+            public int Index;
+            public int HomeCol;
+            public int HomeRow;
+            public Point HomeClientPos;
+            public int TargetCol;
+            public int TargetRow;
+            public Point TargetClientPos;
+            public double CurX;
+            public double CurY;
+            public double VelX;
+            public double VelY;
+            public Point LastSentClientPos;
+            public bool EverMoved;
+        }
+        private Dictionary<string, LiveOutsiderTrack> _liveOutsiderTracks;
+        private List<LiveOutsiderTrack> _liveOutsiderOrder;
+        private Timer _liveOutsiderTimer;
+        private Stopwatch _liveOutsiderWatch;
+        private double _liveOutsiderLastMs;
+        private bool _liveOutsiderHighResHeld;
+        private bool _liveOutsiderDirectValid;
+        private int _liveOutsiderExpectedItemCount;
+        private bool _liveOutsiderSnapSuspended;
+        private bool _liveOutsiderBlocked;
+        private HashSet<long> _liveOutsiderMemberHomeCells;
+        private HashSet<string> _liveOutsiderExcludedIds;
 
         private IntPtr _interlayerParent = IntPtr.Zero;
         private IntPtr _interlayerInsertAfter = IntPtr.Zero;
@@ -403,6 +438,11 @@ namespace DeskFences
             public Point StartPos;
             public Point TargetPos;
             public Point LastSentPos;
+            public double CurX;
+            public double CurY;
+            public double VelX;
+            public double VelY;
+            public bool UseSpring;
         }
 
         private ToolStripMenuItem _miProfileInfo;
@@ -426,7 +466,7 @@ namespace DeskFences
 
             UpdateTrayStates();
 
-            _iconAnimTimer = new Timer { Interval = 10 };
+            _iconAnimTimer = new Timer { Interval = 8 };
             _iconAnimTimer.Tick += OnIconAnimTimerTick;
 
             _burstWatchTimer = new Timer { Interval = 8 };
@@ -3378,6 +3418,15 @@ namespace DeskFences
             return new Point(x, y);
         }
 
+        private void StopIconAnimHighRes()
+        {
+            if (_iconAnimHighResHeld)
+            {
+                _iconAnimHighResHeld = false;
+                NativeMethods.ReleaseHighResTimer();
+            }
+        }
+
         private void StartIconSlideAnimation(List<IconSlideTrack> tracks, bool snapCurrentlyEnabled)
         {
             if (tracks == null || tracks.Count == 0) return;
@@ -3385,22 +3434,41 @@ namespace DeskFences
             FinishIconAnimationImmediately();
 
             double maxDist = 0;
+            var infos = new List<DesktopIconInfo>(tracks.Count);
             foreach (var tr in tracks)
             {
-                double dx = tr.TargetPos.X - tr.StartPos.X;
-                double dy = tr.TargetPos.Y - tr.StartPos.Y;
+                if (!tr.UseSpring)
+                {
+                    tr.CurX = tr.StartPos.X;
+                    tr.CurY = tr.StartPos.Y;
+                    tr.VelX = 0;
+                    tr.VelY = 0;
+                }
+                double dx = tr.TargetPos.X - tr.CurX;
+                double dy = tr.TargetPos.Y - tr.CurY;
                 double d = Math.Sqrt(dx * dx + dy * dy);
                 if (d > maxDist) maxDist = d;
+                infos.Add(tr.IconInfo);
             }
 
-            // Snappy yet silky ease-out cubic duration (~220ms for 1-cell nudge, up to ~340ms for longer glides)
-            _iconAnimDurationMs = Math.Max(220.0, Math.Min(340.0, 185.0 + maxDist * 0.28));
+            // Verify live ListView indices ONCE at animation start so every intermediate frame uses
+            // ultra-fast direct LVM_SETITEMPOSITION32 (~0.15ms/icon instead of ~40ms COM SelectAndPositionItems)!
+            _iconAnimExpectedCount = _controller.GetDesktopItemCount();
+            _iconAnimDirectValid = _controller.VerifyMemberIndices(infos);
+            _iconAnimDurationMs = Math.Max(220.0, Math.Min(420.0, 185.0 + maxDist * 0.28));
             _iconAnimTracks = tracks;
             _isAnimatingIcons = true;
 
             AcquireFreeIconMoveMode(snapCurrentlyEnabled);
+            if (!_iconAnimHighResHeld)
+            {
+                NativeMethods.AcquireHighResTimer();
+                _iconAnimHighResHeld = true;
+            }
             _iconAnimWatch.Restart();
+            _iconAnimLastMs = 0;
             _iconAnimTimer.Start();
+            StepIconSlideFrame(0.016, false);
         }
 
         private void OnIconAnimTimerTick(object sender, EventArgs e)
@@ -3411,37 +3479,83 @@ namespace DeskFences
                 return;
             }
 
-            double t = _iconAnimWatch.Elapsed.TotalMilliseconds / Math.Max(1.0, _iconAnimDurationMs);
-            bool done = (t >= 1.0);
-            double clampedT = done ? 1.0 : t;
+            double nowMs = _iconAnimWatch.Elapsed.TotalMilliseconds;
+            double dt = Math.Min(0.04, Math.Max(0.004, (nowMs - _iconAnimLastMs) / 1000.0));
+            _iconAnimLastMs = nowMs;
+            bool forceDone = nowMs >= 520.0;
+            StepIconSlideFrame(dt, forceDone);
+        }
 
-            var batch = new List<KeyValuePair<string, Point>>(_iconAnimTracks.Count);
+        private void StepIconSlideFrame(double dt, bool forceDone)
+        {
+            if (!_isAnimatingIcons || _iconAnimTracks == null || _iconAnimTracks.Count == 0) return;
+            const double omega = 26.0;
+            bool allSettled = true;
+            var directBatch = new List<KeyValuePair<int, Point>>(_iconAnimTracks.Count);
+            var pidlBatch = new List<KeyValuePair<string, Point>>(_iconAnimTracks.Count);
+
             foreach (var tr in _iconAnimTracks)
             {
-                Point next = done ? tr.TargetPos : InterpolateIconPoint(tr.StartPos, tr.TargetPos, clampedT);
-                if (next != tr.LastSentPos)
+                if (!forceDone)
+                {
+                    FenceChromeForm.StepCriticallyDampedSpring(ref tr.CurX, ref tr.VelX, tr.TargetPos.X, omega, dt);
+                    FenceChromeForm.StepCriticallyDampedSpring(ref tr.CurY, ref tr.VelY, tr.TargetPos.Y, omega, dt);
+                }
+                bool trackDone = forceDone || (
+                    Math.Abs(tr.TargetPos.X - tr.CurX) < 0.6 && Math.Abs(tr.VelX) < 12.0 &&
+                    Math.Abs(tr.TargetPos.Y - tr.CurY) < 0.6 && Math.Abs(tr.VelY) < 12.0);
+                if (!trackDone) allSettled = false;
+
+                Point next = trackDone ? tr.TargetPos : new Point((int)Math.Round(tr.CurX), (int)Math.Round(tr.CurY));
+                if (trackDone)
+                {
+                    tr.CurX = tr.TargetPos.X;
+                    tr.CurY = tr.TargetPos.Y;
+                    tr.VelX = 0;
+                    tr.VelY = 0;
+                }
+                if (next != tr.LastSentPos || trackDone)
                 {
                     tr.LastSentPos = next;
-                    batch.Add(new KeyValuePair<string, Point>(tr.IconInfo.Identity, next));
+                    if (tr.IconInfo.Index >= 0)
+                        directBatch.Add(new KeyValuePair<int, Point>(tr.IconInfo.Index, next));
+                    pidlBatch.Add(new KeyValuePair<string, Point>(tr.IconInfo.Identity, next));
                 }
             }
 
-            if (batch.Count > 0)
-            {
-                _controller.MoveIconsBatch(batch);
-            }
-
-            if (done)
+            if (allSettled)
             {
                 var finishedTracks = _iconAnimTracks;
                 _iconAnimTimer.Stop();
                 _iconAnimWatch.Stop();
+                StopIconAnimHighRes();
                 _iconAnimTracks = null;
                 _isAnimatingIcons = false;
+
+                var finalDirect = new List<KeyValuePair<int, Point>>(finishedTracks.Count);
+                var finalPidl = new List<KeyValuePair<string, Point>>(finishedTracks.Count);
+                foreach (var tr in finishedTracks)
+                {
+                    if (tr.IconInfo.Index >= 0)
+                        finalDirect.Add(new KeyValuePair<int, Point>(tr.IconInfo.Index, tr.TargetPos));
+                    finalPidl.Add(new KeyValuePair<string, Point>(tr.IconInfo.Identity, tr.TargetPos));
+                }
+                if (_iconAnimDirectValid && finalDirect.Count > 0 && _controller.GetDesktopItemCount() == _iconAnimExpectedCount)
+                    _controller.MoveIconsDirectByIndex(finalDirect);
+                // Commit ONCE via COM IShellView when settled so Explorer persists exact final icon coordinates!
+                if (finalPidl.Count > 0)
+                    _controller.MoveIconsBatch(finalPidl);
                 ApplyTracksToInputSnapshot(finishedTracks);
                 if (_sessionClock != null)
                     _lastSnapshotRefreshMs = _sessionClock.ElapsedMilliseconds;
                 ReleaseFreeIconMoveModeIfIdle();
+            }
+            else if (directBatch.Count > 0 || pidlBatch.Count > 0)
+            {
+                if (_iconAnimDirectValid && directBatch.Count > 0 && _controller.GetDesktopItemCount() == _iconAnimExpectedCount)
+                    _controller.MoveIconsDirectByIndex(directBatch);
+                else if (pidlBatch.Count > 0)
+                    _controller.MoveIconsBatch(pidlBatch);
             }
         }
 
@@ -3484,6 +3598,7 @@ namespace DeskFences
             var tracks = _iconAnimTracks;
             _iconAnimTimer.Stop();
             _iconAnimWatch.Stop();
+            StopIconAnimHighRes();
 
             try
             {
@@ -3874,6 +3989,426 @@ namespace DeskFences
             return ctrl != null ? ctrl.BackColor : (Color?)SystemColors.Window;
         }
 
+        private void StopLiveOutsiderTimer()
+        {
+            if (_liveOutsiderTimer != null && _liveOutsiderTimer.Enabled)
+                _liveOutsiderTimer.Stop();
+            if (_liveOutsiderWatch != null)
+                _liveOutsiderWatch.Stop();
+            if (_liveOutsiderHighResHeld)
+            {
+                _liveOutsiderHighResHeld = false;
+                NativeMethods.ReleaseHighResTimer();
+            }
+        }
+
+        private void ClearLiveDragOutsidersState()
+        {
+            StopLiveOutsiderTimer();
+            if (_liveOutsiderTracks != null) _liveOutsiderTracks.Clear();
+            if (_liveOutsiderOrder != null) _liveOutsiderOrder.Clear();
+            _liveOutsiderMemberHomeCells = null;
+            _liveOutsiderExcludedIds = null;
+            _liveOutsiderDirectValid = false;
+            _liveOutsiderExpectedItemCount = 0;
+            _liveOutsiderSnapSuspended = false;
+            _liveOutsiderBlocked = false;
+        }
+
+        private void EnsureLiveDragOutsiderContext(FenceChromeForm form, List<DesktopIconInfo> capturedMembers, DesktopGridMetrics grid)
+        {
+            if (_liveOutsiderTracks == null)
+                _liveOutsiderTracks = new Dictionary<string, LiveOutsiderTrack>(StringComparer.OrdinalIgnoreCase);
+            if (_liveOutsiderOrder == null)
+                _liveOutsiderOrder = new List<LiveOutsiderTrack>();
+            if (_liveOutsiderWatch == null)
+                _liveOutsiderWatch = new Stopwatch();
+            if (_liveOutsiderMemberHomeCells == null)
+            {
+                _liveOutsiderMemberHomeCells = new HashSet<long>();
+                if (capturedMembers != null)
+                {
+                    foreach (var mem in capturedMembers)
+                        _liveOutsiderMemberHomeCells.Add((((long)mem.GridCol(grid)) << 32) | (uint)mem.GridRow(grid));
+                }
+            }
+            if (_liveOutsiderExcludedIds == null)
+            {
+                _liveOutsiderExcludedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (capturedMembers != null)
+                {
+                    foreach (var mem in capturedMembers)
+                        if (!string.IsNullOrEmpty(mem.Identity)) _liveOutsiderExcludedIds.Add(mem.Identity);
+                }
+                foreach (var f in Config.Fences)
+                {
+                    if (string.Equals(f.Id, form.Config.Id, StringComparison.Ordinal)) continue;
+                    foreach (string mid in f.MemberIconIds)
+                        if (!string.IsNullOrEmpty(mid)) _liveOutsiderExcludedIds.Add(mid);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Real-time live outsider icon evasion &amp; automatic return-to-home during card drag:
+        /// - Any loose icon covered by the dragged card's candidate footprint smoothly glides out via 120 FPS
+        ///   critically damped springs (direct LVM_SETITEMPOSITION32, ~0.15ms/icon, zero COM stall).
+        /// - The instant the card moves away and vacates a previously evicted icon's original Home cell,
+        ///   that icon smoothly glides RIGHT BACK to its exact original Home position!
+        /// - Stationary member cells covered by OldSlotMaskForm and unrelated desktop icons are strictly protected.
+        /// </summary>
+        internal void UpdateLiveDragOutsiders(
+            FenceChromeForm form,
+            List<DesktopIconInfo> capturedMembers,
+            int targetCol, int targetRow,
+            Rectangle[] workAreas,
+            DesktopGridMetrics grid,
+            bool startTimer = true)
+        {
+            if (!CanCommitToCurrentDesktop() || !_isMutatingFence || !_canMoveMembers ||
+                form == null || _dragDesktop == null || grid.CellWidth <= 0 || grid.CellHeight <= 0)
+                return;
+
+            EnsureLiveDragOutsiderContext(form, capturedMembers, grid);
+            _liveOutsiderBlocked = false;
+
+            var proposed = new FenceConfig
+            {
+                Id = form.Config.Id,
+                OuterCol = targetCol,
+                OuterRow = targetRow,
+                OuterCols = form.Config.OuterCols,
+                OuterRows = form.Config.OuterRows
+            };
+            var proposedFences = new List<FenceConfig>(Config.Fences.Count);
+            var otherFences = new List<FenceConfig>(Config.Fences.Count);
+            foreach (var f in Config.Fences)
+            {
+                if (string.Equals(f.Id, form.Config.Id, StringComparison.Ordinal))
+                    proposedFences.Add(proposed);
+                else
+                {
+                    proposedFences.Add(f);
+                    otherFences.Add(f);
+                }
+            }
+
+            Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
+            var blockedCells = new HashSet<long>(_liveOutsiderMemberHomeCells);
+            var newlyCovered = new List<DesktopIconInfo>();
+
+            foreach (var ic in _dragDesktop)
+            {
+                if (string.IsNullOrEmpty(ic.Identity)) continue;
+                if (_liveOutsiderTracks.ContainsKey(ic.Identity)) continue;
+                int c = ic.GridCol(grid);
+                int r = ic.GridRow(grid);
+                bool insideOtherInner = otherFences.Any(o => o.IsInInnerRect(c, r));
+                bool excluded = _liveOutsiderExcludedIds.Contains(ic.Identity);
+                if (!excluded && !insideOtherInner && proposed.IsInRequiredFootprint(c, r))
+                    newlyCovered.Add(ic);
+                else
+                    blockedCells.Add(keyOf(c, r));
+            }
+
+            // PHASE A: Restore any previously evicted outsider whose Home cell is now free!
+            // Keep still-covered outsiders stably parked at their displaced cell unless newly covered.
+            var needNewDest = new List<LiveOutsiderTrack>();
+            foreach (var tr in _liveOutsiderOrder)
+            {
+                long homeKey = keyOf(tr.HomeCol, tr.HomeRow);
+                bool homeCovered = proposed.IsInRequiredFootprint(tr.HomeCol, tr.HomeRow);
+                if (!homeCovered && !blockedCells.Contains(homeKey))
+                {
+                    tr.TargetCol = tr.HomeCol;
+                    tr.TargetRow = tr.HomeRow;
+                    tr.TargetClientPos = tr.HomeClientPos;
+                    blockedCells.Add(homeKey);
+                }
+                else
+                {
+                    long curTargetKey = keyOf(tr.TargetCol, tr.TargetRow);
+                    bool curStillValid = (tr.TargetCol != tr.HomeCol || tr.TargetRow != tr.HomeRow) &&
+                        !proposed.IsInRequiredFootprint(tr.TargetCol, tr.TargetRow) &&
+                        !otherFences.Any(o => o.IsInRequiredFootprint(tr.TargetCol, tr.TargetRow)) &&
+                        !blockedCells.Contains(curTargetKey);
+                    if (curStillValid)
+                        blockedCells.Add(curTargetKey);
+                    else
+                        needNewDest.Add(tr);
+                }
+            }
+
+            // PHASE B: Verify and register any newly collided loose outsiders
+            bool addedNewTrack = false;
+            foreach (var ic in newlyCovered)
+            {
+                Point livePos;
+                var updated = ic;
+                if (_controller.TryGetLiveIconPosition(ic.Identity, out livePos))
+                {
+                    int shiftX = livePos.X - ic.ClientPosition.X;
+                    int shiftY = livePos.Y - ic.ClientPosition.Y;
+                    if (shiftX != 0 || shiftY != 0)
+                    {
+                        updated.ClientPosition = livePos;
+                        updated.ScreenBounds.Offset(shiftX, shiftY);
+                        updated.IconBounds.Offset(shiftX, shiftY);
+                        updated.LabelBounds.Offset(shiftX, shiftY);
+                    }
+                }
+                int hc = updated.GridCol(grid);
+                int hr = updated.GridRow(grid);
+                if (!proposed.IsInRequiredFootprint(hc, hr))
+                {
+                    blockedCells.Add(keyOf(hc, hr));
+                    continue;
+                }
+                var tr = new LiveOutsiderTrack
+                {
+                    OriginalInfo = updated,
+                    Index = updated.Index,
+                    HomeCol = hc,
+                    HomeRow = hr,
+                    HomeClientPos = updated.ClientPosition,
+                    TargetCol = hc,
+                    TargetRow = hr,
+                    TargetClientPos = updated.ClientPosition,
+                    CurX = updated.ClientPosition.X,
+                    CurY = updated.ClientPosition.Y,
+                    LastSentClientPos = updated.ClientPosition
+                };
+                _liveOutsiderTracks[updated.Identity] = tr;
+                _liveOutsiderOrder.Add(tr);
+                needNewDest.Add(tr);
+                addedNewTrack = true;
+            }
+
+            if (needNewDest.Count > 0)
+            {
+                Rectangle[] areas = workAreas != null && workAreas.Length > 0 ? workAreas : MonitorGrid.GetAreas(grid);
+                foreach (var tr in needNewDest)
+                {
+                    Point refPt = new Point(
+                        tr.OriginalInfo.ScreenBounds.Left + tr.OriginalInfo.ScreenBounds.Width / 2,
+                        tr.OriginalInfo.ScreenBounds.Top + tr.OriginalInfo.ScreenBounds.Height / 2);
+                    Point destCell;
+                    if (FindNearestFreeOutsideCell(proposedFences, refPt, areas, grid, blockedCells, out destCell))
+                    {
+                        blockedCells.Add(keyOf(destCell.X, destCell.Y));
+                        tr.TargetCol = destCell.X;
+                        tr.TargetRow = destCell.Y;
+                        tr.TargetClientPos = new Point(
+                            tr.HomeClientPos.X + (destCell.X - tr.HomeCol) * grid.CellWidth,
+                            tr.HomeClientPos.Y + (destCell.Y - tr.HomeRow) * grid.CellHeight);
+                    }
+                    else
+                    {
+                        _liveOutsiderBlocked = true;
+                    }
+                }
+            }
+
+            if (_liveOutsiderOrder.Count == 0 || !startTimer)
+                return;
+
+            bool anyNeedMove = false;
+            foreach (var tr in _liveOutsiderOrder)
+            {
+                if (tr.LastSentClientPos != tr.TargetClientPos ||
+                    Math.Abs(tr.TargetClientPos.X - tr.CurX) >= 0.6 ||
+                    Math.Abs(tr.TargetClientPos.Y - tr.CurY) >= 0.6 ||
+                    Math.Abs(tr.VelX) >= 12.0 || Math.Abs(tr.VelY) >= 12.0)
+                {
+                    anyNeedMove = true;
+                    break;
+                }
+            }
+            if (!anyNeedMove) return;
+
+            if (!_liveOutsiderSnapSuspended)
+            {
+                AcquireFreeIconMoveMode(grid.SnapToGridEnabled);
+                _liveOutsiderSnapSuspended = true;
+            }
+            if (addedNewTrack || !_liveOutsiderDirectValid)
+            {
+                var infos = new List<DesktopIconInfo>(_liveOutsiderOrder.Count);
+                foreach (var tr in _liveOutsiderOrder) infos.Add(tr.OriginalInfo);
+                _liveOutsiderExpectedItemCount = _controller.GetDesktopItemCount();
+                _liveOutsiderDirectValid = _controller.VerifyMemberIndices(infos);
+            }
+
+            if (_liveOutsiderTimer == null)
+            {
+                _liveOutsiderTimer = new Timer { Interval = 8 };
+                _liveOutsiderTimer.Tick += OnLiveOutsiderTimerTick;
+            }
+            if (!_liveOutsiderHighResHeld)
+            {
+                NativeMethods.AcquireHighResTimer();
+                _liveOutsiderHighResHeld = true;
+            }
+            if (!_liveOutsiderTimer.Enabled)
+            {
+                _liveOutsiderWatch.Restart();
+                _liveOutsiderLastMs = 0;
+                _liveOutsiderTimer.Start();
+                // Immediate frame-0 launch so conflicting icons begin gliding aside on the exact grid-step event!
+                StepLiveDragOutsiders(0.016);
+            }
+            else
+            {
+                PumpLiveDragOutsiderAnimation();
+            }
+        }
+
+        internal void PumpLiveDragOutsiderAnimation()
+        {
+            if (_liveOutsiderTimer == null || !_liveOutsiderTimer.Enabled || _liveOutsiderWatch == null) return;
+            double nowMs = _liveOutsiderWatch.Elapsed.TotalMilliseconds;
+            double elapsedMs = nowMs - _liveOutsiderLastMs;
+            if (elapsedMs < 6.0) return;
+            _liveOutsiderLastMs = nowMs;
+            StepLiveDragOutsiders(Math.Min(0.04, elapsedMs / 1000.0));
+        }
+
+        private void OnLiveOutsiderTimerTick(object sender, EventArgs e)
+        {
+            if (!DesktopReady || !_isMutatingFence || _liveOutsiderOrder == null || _liveOutsiderOrder.Count == 0)
+            {
+                StopLiveOutsiderTimer();
+                return;
+            }
+            double nowMs = _liveOutsiderWatch.Elapsed.TotalMilliseconds;
+            double dt = Math.Min(0.04, Math.Max(0.004, (nowMs - _liveOutsiderLastMs) / 1000.0));
+            _liveOutsiderLastMs = nowMs;
+            StepLiveDragOutsiders(dt);
+        }
+
+        internal void StepLiveDragOutsiders(double dt)
+        {
+            if (_liveOutsiderOrder == null || _liveOutsiderOrder.Count == 0 || !CanCommitToCurrentDesktop())
+            {
+                StopLiveOutsiderTimer();
+                return;
+            }
+            const double omega = 28.0; // Crisp, slightly faster than card drag omega=20.0 so icons part smoothly ahead of the card!
+            bool allSettled = true;
+            var directMoves = new List<KeyValuePair<int, Point>>(_liveOutsiderOrder.Count);
+            var pidlMoves = new List<KeyValuePair<string, Point>>(_liveOutsiderOrder.Count);
+
+            foreach (var tr in _liveOutsiderOrder)
+            {
+                FenceChromeForm.StepCriticallyDampedSpring(ref tr.CurX, ref tr.VelX, tr.TargetClientPos.X, omega, dt);
+                FenceChromeForm.StepCriticallyDampedSpring(ref tr.CurY, ref tr.VelY, tr.TargetClientPos.Y, omega, dt);
+
+                bool settled =
+                    Math.Abs(tr.TargetClientPos.X - tr.CurX) < 0.6 && Math.Abs(tr.VelX) < 12.0 &&
+                    Math.Abs(tr.TargetClientPos.Y - tr.CurY) < 0.6 && Math.Abs(tr.VelY) < 12.0;
+                if (!settled) allSettled = false;
+
+                Point next = settled ? tr.TargetClientPos : new Point((int)Math.Round(tr.CurX), (int)Math.Round(tr.CurY));
+                if (settled)
+                {
+                    tr.CurX = tr.TargetClientPos.X;
+                    tr.CurY = tr.TargetClientPos.Y;
+                    tr.VelX = 0;
+                    tr.VelY = 0;
+                }
+                if (next != tr.LastSentClientPos)
+                {
+                    tr.LastSentClientPos = next;
+                    tr.EverMoved = true;
+                    if (tr.Index >= 0)
+                        directMoves.Add(new KeyValuePair<int, Point>(tr.Index, next));
+                    pidlMoves.Add(new KeyValuePair<string, Point>(tr.OriginalInfo.Identity, next));
+                }
+            }
+
+            if (directMoves.Count > 0 || pidlMoves.Count > 0)
+            {
+                if (_liveOutsiderDirectValid && directMoves.Count > 0 && _controller.GetDesktopItemCount() == _liveOutsiderExpectedItemCount)
+                    _controller.MoveIconsDirectByIndex(directMoves);
+                else if (pidlMoves.Count > 0)
+                    _controller.MoveIconsBatch(pidlMoves);
+            }
+
+            if (allSettled)
+                StopLiveOutsiderTimer();
+        }
+
+        internal void RollbackLiveDragOutsiders(bool animateReturn = false)
+        {
+            StopLiveOutsiderTimer();
+            if (_liveOutsiderOrder == null || _liveOutsiderOrder.Count == 0)
+            {
+                ClearLiveDragOutsidersState();
+                return;
+            }
+            var movedTracks = new List<LiveOutsiderTrack>();
+            foreach (var tr in _liveOutsiderOrder)
+            {
+                if (tr.EverMoved || tr.LastSentClientPos != tr.HomeClientPos)
+                    movedTracks.Add(tr);
+            }
+            if (movedTracks.Count > 0 && CanCommitToCurrentDesktop())
+            {
+                if (animateReturn && !_exiting)
+                {
+                    var returnTracks = new List<IconSlideTrack>();
+                    var settledHome = new List<KeyValuePair<string, Point>>();
+                    foreach (var tr in movedTracks)
+                    {
+                        bool alreadyHome = Math.Abs(tr.HomeClientPos.X - tr.CurX) < 1.5 &&
+                            Math.Abs(tr.HomeClientPos.Y - tr.CurY) < 1.5 &&
+                            tr.LastSentClientPos == tr.HomeClientPos;
+                        if (alreadyHome)
+                        {
+                            settledHome.Add(new KeyValuePair<string, Point>(tr.OriginalInfo.Identity, tr.HomeClientPos));
+                        }
+                        else
+                        {
+                            returnTracks.Add(new IconSlideTrack
+                            {
+                                IconInfo = tr.OriginalInfo,
+                                StartPos = tr.LastSentClientPos,
+                                TargetPos = tr.HomeClientPos,
+                                LastSentPos = tr.LastSentClientPos,
+                                CurX = tr.CurX,
+                                CurY = tr.CurY,
+                                VelX = tr.VelX,
+                                VelY = tr.VelY,
+                                UseSpring = true
+                            });
+                        }
+                    }
+                    if (settledHome.Count > 0)
+                        _controller.MoveIconsBatch(settledHome);
+                    if (returnTracks.Count > 0)
+                    {
+                        _pendingDropOutsiderTracks = returnTracks;
+                        _pendingDropSnapEnabled = _lastGridMetrics.SnapToGridEnabled;
+                    }
+                }
+                else
+                {
+                    var directHome = new List<KeyValuePair<int, Point>>(movedTracks.Count);
+                    var pidlHome = new List<KeyValuePair<string, Point>>(movedTracks.Count);
+                    foreach (var tr in movedTracks)
+                    {
+                        if (tr.Index >= 0) directHome.Add(new KeyValuePair<int, Point>(tr.Index, tr.HomeClientPos));
+                        pidlHome.Add(new KeyValuePair<string, Point>(tr.OriginalInfo.Identity, tr.HomeClientPos));
+                    }
+                    if (_liveOutsiderDirectValid && directHome.Count > 0 && _controller.GetDesktopItemCount() == _liveOutsiderExpectedItemCount)
+                        _controller.MoveIconsDirectByIndex(directHome);
+                    if (pidlHome.Count > 0)
+                        _controller.MoveIconsBatch(pidlHome);
+                }
+            }
+            ClearLiveDragOutsidersState();
+        }
+
         internal bool CommitRigidDragDrop(
             FenceChromeForm form,
             List<DesktopIconInfo> capturedMembers,
@@ -3888,8 +4423,12 @@ namespace DeskFences
             snapRestored = false;
             _pendingDropOutsiderTracks = null;
             _pendingDropSnapEnabled = false;
+            StopLiveOutsiderTimer();
             if (!CanCommitToCurrentDesktop() || !_isMutatingFence || !_canMoveMembers || form == null)
+            {
+                RollbackLiveDragOutsiders(false);
                 return false;
+            }
 
             int dCol = targetCol - startCol;
             int dRow = targetRow - startRow;
@@ -3899,19 +4438,84 @@ namespace DeskFences
             bool committed = true;
             bool plannedOutsidersFromSnapshot = false;
             var outsiderTracks = new List<IconSlideTrack>();
+            var settledOutsiderCommits = new List<KeyValuePair<string, Point>>();
             var expelledUpdates = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
 
             _controller.SetListViewRedraw(false);
             try
             {
-                // 1. Plan smooth glide tracks for any conflicting outsiders in the landing zone BEFORE moving members!
-                if (clearOutsiders && (dCol != 0 || dRow != 0))
+                // 1. Reconcile any live-evicted outsiders with the exact final drop spot:
+                //    - Already-settled live outsiders commit ONCE atomically right here (ZERO post-drop hitch!).
+                //    - Any still-gliding live outsiders seamlessly hand off momentum into high-FPS StartIconSlideAnimation!
+                //    - Fallback to snapshot/live scan if desktop item count changed mid-drag.
+                bool usedLiveOutsiderPlan = false;
+                if (clearOutsiders && (dCol != 0 || dRow != 0) &&
+                    _dragDesktop != null && _controller.HasShellItemCount(_dragDesktop.Count))
                 {
-                    if (_dragDesktop != null && _controller.HasShellItemCount(_dragDesktop.Count))
+                    UpdateLiveDragOutsiders(form, capturedMembers, targetCol, targetRow, workAreas, grid, false);
+                    if (_liveOutsiderBlocked)
+                    {
+                        committed = false;
+                        dCol = 0; dRow = 0; dx = 0; dy = 0;
+                    }
+                    else
+                    {
+                        usedLiveOutsiderPlan = true;
+                        plannedOutsidersFromSnapshot = true;
+                        if (_liveOutsiderOrder != null && _liveOutsiderOrder.Count > 0)
+                        {
+                            foreach (var tr in _liveOutsiderOrder)
+                            {
+                                _knownIconCells[tr.OriginalInfo.Identity] = new Point(tr.TargetCol, tr.TargetRow);
+                                int sx = tr.TargetClientPos.X - tr.HomeClientPos.X;
+                                int sy = tr.TargetClientPos.Y - tr.HomeClientPos.Y;
+                                expelledUpdates[tr.OriginalInfo.Identity] = new Point(sx, sy);
+
+                                bool alreadySettled =
+                                    Math.Abs(tr.TargetClientPos.X - tr.CurX) < 1.5 &&
+                                    Math.Abs(tr.TargetClientPos.Y - tr.CurY) < 1.5 &&
+                                    tr.LastSentClientPos == tr.TargetClientPos;
+                                if (alreadySettled)
+                                {
+                                    if (tr.EverMoved || sx != 0 || sy != 0)
+                                        settledOutsiderCommits.Add(new KeyValuePair<string, Point>(tr.OriginalInfo.Identity, tr.TargetClientPos));
+                                }
+                                else
+                                {
+                                    outsiderTracks.Add(new IconSlideTrack
+                                    {
+                                        IconInfo = tr.OriginalInfo,
+                                        StartPos = tr.LastSentClientPos,
+                                        TargetPos = tr.TargetClientPos,
+                                        LastSentPos = tr.LastSentClientPos,
+                                        CurX = tr.CurX,
+                                        CurY = tr.CurY,
+                                        VelX = tr.VelX,
+                                        VelY = tr.VelY,
+                                        UseSpring = true
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (!committed)
+                {
+                    RollbackLiveDragOutsiders(false);
+                    outsiderTracks.Clear();
+                    settledOutsiderCommits.Clear();
+                    expelledUpdates.Clear();
+                }
+                else if (clearOutsiders && (dCol != 0 || dRow != 0) && !usedLiveOutsiderPlan)
+                {
+                    // Fallback outsider check if desktop item count changed mid-drag (e.g., file created during drag)
+                    RollbackLiveDragOutsiders(false);
+                    var all = _controller.GetAllIcons(true);
+                    if (_controller.SnapshotComplete)
                     {
                         bool blocked;
-                        plannedOutsidersFromSnapshot = TryPlanLandingOutsidersFromSnapshot(
-                            form, capturedMembers, _dragDesktop, grid, workAreas, targetCol, targetRow, dCol, dRow,
+                        PlanLandingOutsiders(form, capturedMembers, all, grid, workAreas, targetCol, targetRow, dCol, dRow,
                             outsiderTracks, expelledUpdates, out blocked);
                         if (blocked)
                         {
@@ -3921,32 +4525,12 @@ namespace DeskFences
                             dCol = 0; dRow = 0; dx = 0; dy = 0;
                         }
                     }
-
-                    // Fallback outsider check if desktop item count changed mid-drag (e.g., file created during drag)
-                    if (committed && !plannedOutsidersFromSnapshot)
-                    {
-                        var all = _controller.GetAllIcons(true);
-                        if (_controller.SnapshotComplete)
-                        {
-                            bool blocked;
-                            PlanLandingOutsiders(form, capturedMembers, all, grid, workAreas, targetCol, targetRow, dCol, dRow,
-                                outsiderTracks, expelledUpdates, out blocked);
-                            if (blocked)
-                            {
-                                committed = false;
-                                outsiderTracks.Clear();
-                                expelledUpdates.Clear();
-                                dCol = 0; dRow = 0; dx = 0; dy = 0;
-                            }
-                        }
-                    }
                 }
 
+                if (settledOutsiderCommits.Count > 0)
+                    _controller.MoveIconsBatch(settledOutsiderCommits);
+
                 // 2. Move member icons directly from old cells -> new cells ONLY when the fence actually moved!
-                //    - When outsiders occupy target cells (outsiderTracks.Count > 0), suspend LVS_EX_SNAPTOGRID so
-                //      members land cleanly while outsiders smoothly glide out afterward.
-                //    - On clean drops (outsiderTracks.Count == 0), topological back-to-front ordering along (dx, dy)
-                //      guarantees every destination cell is vacant before each icon moves, avoiding any snap toggle!
                 if (capturedMembers != null && capturedMembers.Count > 0 && (dCol != 0 || dRow != 0))
                 {
                     if (outsiderTracks.Count > 0 && grid.SnapToGridEnabled)
@@ -3968,8 +4552,7 @@ namespace DeskFences
                     _controller.MoveIconsBatch(pidlMoves);
                 }
 
-                // 3. If outsiders will smoothly glide out right after handoff, keep SnapToGrid suspended
-                //    until the slide animation completes; otherwise ensure SnapToGrid is restored inside WM_SETREDRAW(false).
+                // 3. Hand off any still-gliding outsiders to high-FPS StartIconSlideAnimation; otherwise restore SnapToGrid immediately!
                 if (outsiderTracks.Count > 0 && !_exiting)
                 {
                     _pendingDropOutsiderTracks = outsiderTracks;
@@ -3989,19 +4572,24 @@ namespace DeskFences
             }
             finally
             {
+                ClearLiveDragOutsidersState();
                 _controller.SetListViewRedraw(true);
             }
 
-            // Update known cells AND _inputSnapshot so an immediate follow-up drag sees exact updated coordinates.
-            if (capturedMembers != null && (dCol != 0 || dRow != 0))
+            // Update known cells AND _inputSnapshot so an immediate follow-up drag sees exact updated coordinates
+            // for BOTH members AND any live-evicted outsiders (works for both Icon Fences and Widget Cards!).
+            if (committed && (dCol != 0 || dRow != 0))
             {
                 var movedMap = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
-                foreach (var mem in capturedMembers)
+                if (capturedMembers != null)
                 {
-                    _knownIconCells[mem.Identity] = new Point(mem.GridCol(grid) + dCol, mem.GridRow(grid) + dRow);
-                    movedMap[mem.Identity] = new Point(dx, dy);
+                    foreach (var mem in capturedMembers)
+                    {
+                        _knownIconCells[mem.Identity] = new Point(mem.GridCol(grid) + dCol, mem.GridRow(grid) + dRow);
+                        movedMap[mem.Identity] = new Point(dx, dy);
+                    }
                 }
-                if (_inputSnapshot != null && _inputSnapshot.Count > 0)
+                if (_inputSnapshot != null && _inputSnapshot.Count > 0 && (movedMap.Count > 0 || expelledUpdates.Count > 0))
                 {
                     for (int i = 0; i < _inputSnapshot.Count; i++)
                     {
@@ -4027,7 +4615,7 @@ namespace DeskFences
                 }
             }
 
-            if (dCol != 0 || dRow != 0)
+            if (committed && (dCol != 0 || dRow != 0))
                 _controller.FlushDesktopPaint(form.Bounds, oldFenceBounds.IsEmpty ? null : new[] { oldFenceBounds });
 
             _lastDropClean = committed && ((dCol == 0 && dRow == 0) || plannedOutsidersFromSnapshot);
@@ -4196,6 +4784,10 @@ namespace DeskFences
 
         public void EndFenceMutation(FenceChromeForm mutatedForm, bool enforce = true, bool gridDrop = false)
         {
+            if (_liveOutsiderOrder != null && _liveOutsiderOrder.Count > 0)
+                RollbackLiveDragOutsiders(false);
+            else
+                ClearLiveDragOutsidersState();
             var pendingTracks = _pendingDropOutsiderTracks;
             bool pendingSnap = _pendingDropSnapEnabled;
             _pendingDropOutsiderTracks = null;
@@ -6539,6 +7131,9 @@ namespace DeskFences
             _watchTimer.Stop();
             _burstWatchTimer.Stop();
             _iconAnimTimer.Stop();
+            StopIconAnimHighRes();
+            StopLiveOutsiderTimer();
+            if (_liveOutsiderTimer != null) { try { _liveOutsiderTimer.Dispose(); } catch { } _liveOutsiderTimer = null; }
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
             if (_widgetTimer != null) _widgetTimer.Stop();
             StopDragInsertionPreview();

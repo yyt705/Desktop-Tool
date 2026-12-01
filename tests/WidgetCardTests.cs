@@ -1285,14 +1285,21 @@ namespace DeskFences
 
         private static void CheckLiquidGlassPhysicsAndReadability()
         {
-            // 1. Unified one-piece Liquid Glass tint curve (~7-12% at 40% transparency, ramping to 1.00 solid)
-            //    + 100%-refracted optical alpha (zero double-exposure ghosting!)
+            // 1. Always-Glass Liquid Glass tint curve:
+            //    - 40% transparent (opFrac=0.60): airy crystal tint (~8-15%)
+            //    - 0% transparent (opFrac=1.00): thick frosted opal glass (~34-44% body / ~40-48% header), NEVER flat opaque plastic!
+            //    - 100%-refracted optical alpha (Alpha=255 for opacityPct>=12, zero double-exposure ghosting!)
             float t40 = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, false);
             float t40Hdr = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(0.60f, true);
             float tSolid = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(1.00f, false);
-            Check(t40 >= 0.06f && t40 <= 0.14f && t40Hdr > t40 && t40Hdr <= 0.14f && Math.Abs(tSolid - 1.0f) < 0.001f,
-                string.Format("Liquid Glass tint must stay ultra-low crystal (~7-12% one-piece slab) at 40% transparency and ramp to 1.0 solid! Got body={0:F3} hdr={1:F3} solid={2:F3}",
-                    t40, t40Hdr, tSolid));
+            float tSolidHdr = LiquidGlassOpticalEngine.ComputeLiquidTintWeight(1.00f, true);
+            Check(t40 >= 0.08f && t40 <= 0.16f && t40Hdr > t40 && t40Hdr <= 0.20f &&
+                  tSolid >= 0.32f && tSolid <= 0.44f && tSolidHdr > tSolid && tSolidHdr <= 0.48f,
+                string.Format("Liquid Glass tint must stay crystal at 40% transparency and remain translucent frosted opal glass (~36%/42%) even at 0% transparency! Got body40={0:F3} hdr40={1:F3} body0={2:F3} hdr0={3:F3}",
+                    t40, t40Hdr, tSolid, tSolidHdr));
+            Check(LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(CardStyleKind.LiquidGlass, 100, false) <= 150 &&
+                  LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(CardStyleKind.LiquidGlass, 100, true) <= 165,
+                "Live-wallpaper fallback Liquid Glass must ALSO stay translucent frosted glass even at 0% transparency!");
             Check(LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 60, false) == 255 &&
                   LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 20, false) == 255 &&
                   LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(CardStyleKind.LiquidGlass, 0, false) == 0,
@@ -1426,6 +1433,21 @@ namespace DeskFences
                     Color lipPx = rendered.GetPixel(2, 80);
                     Check(lipPx.R > lipPx.B + 40,
                         string.Format("Snell's Law convex squircle bezel must refract INWARD (-n), pulling warm interior orange into left lip! Got {0}", lipPx));
+                }
+                // Even at 0% transparency (internal opacityPct = 100), Liquid Glass must STILL transmit blurred
+                // wallpaper warmth AND refract inward along the curved bevel lip (NEVER flat opaque plastic!).
+                using (var renderedZeroTransp = LiquidGlassOpticalEngine.RenderCardSlice(
+                    splitSurf, cardRect, new Rectangle(0, 0, 220, 160), 20, clearTheme, 100, 1.0f, false, true, 1))
+                {
+                    Color centerPx = renderedZeroTransp.GetPixel(110, 80);
+                    Color lipPx = renderedZeroTransp.GetPixel(2, 80);
+                    int diffFromOpaqueWhite = Math.Abs(centerPx.R - clearTheme.BodyGlaze.R)
+                                            + Math.Abs(centerPx.G - clearTheme.BodyGlaze.G)
+                                            + Math.Abs(centerPx.B - clearTheme.BodyGlaze.B);
+                    Check(centerPx.R > centerPx.B + 40 && diffFromOpaqueWhite > 60,
+                        string.Format("Liquid Glass at 0% transparency must remain frosted opal glass transmitting wallpaper color, NOT opaque white! Got {0}", centerPx));
+                    Check(lipPx.R > lipPx.B + 15,
+                        string.Format("Liquid Glass at 0% transparency must STILL preserve live Snell inward bezel refraction! Got {0}", lipPx));
                 }
             }
 

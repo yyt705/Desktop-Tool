@@ -1900,58 +1900,60 @@ namespace DeskFences
         /// <summary>
         /// Unified fallback alpha when no static optical wallpaper is available (e.g. live animated video wallpaper
         /// or non-optical test hosts), ensuring identical color/alpha across rest, drag, wing-expand, and widgets.
+        /// Liquid Glass stays translucent glass even at 0% user-facing transparency (never flat opaque plastic!).
         /// </summary>
         internal static byte ComputeFallbackSurfaceAlpha(CardStyleKind style, int opacityPct, bool isHeader)
         {
             int clamped = Math.Max(0, Math.Min(100, opacityPct));
             if (clamped <= 0) return 0;
             byte baseA = ComputeSurfaceAlpha(style, clamped, isHeader);
-            if (style == CardStyleKind.LiquidGlass && clamped < 100)
+            if (style == CardStyleKind.LiquidGlass)
             {
                 float lt = ComputeLiquidTintWeight(clamped / 100f, isHeader);
-                return (byte)Math.Max(8, Math.Min(255, (int)Math.Round(Math.Max(lt * 255f, baseA * 0.24f))));
+                int maxGlassAlpha = isHeader ? 156 : 138;
+                return (byte)Math.Max(8, Math.Min(maxGlassAlpha, (int)Math.Round(Math.Max(lt * 255f, baseA * 0.24f))));
             }
             return baseA;
         }
 
         /// <summary>
-        /// Apple iOS 26 Liquid Glass tint curve: one unified sculpted crystal slab (~5%..11% glaze for clear glass
-        /// across 30%..70% transparency with only a delicate +0.025 header whisper), ramping smoothly to 1.00 solid
-        /// at 0% transparency.
+        /// Apple iOS 26 Liquid Glass optical density curve: ALWAYS preserves authentic translucent glass across
+        /// the entire 0%..99% transparency slider!
+        /// - 0% transparency (opFrac=1.0): rich frosted sculpted opal glass (~36% body / ~42% header glaze + deep frost + live Snell refraction, NEVER flat solid plastic!)
+        /// - 40% transparency (opFrac=0.6): signature Apple iOS 26 crystal-clear Liquid Glass (~11% body / ~14% header glaze)
+        /// - 70% transparency (opFrac=0.3): ultra-clear water-drop crystal (~4% glaze)
+        /// - 100% transparency (opFrac=0.0): pure wireframe (0% glaze).
         /// </summary>
         internal static float ComputeLiquidTintWeight(float opFrac, bool isHeaderSlice)
         {
             float s = Math.Max(0f, Math.Min(1f, opFrac));
-            if (s <= 0.72f)
-                return s * (isHeaderSlice ? 0.165f : 0.130f);
-            float tHi = (s - 0.72f) / 0.28f;
-            float baseHi = isHeaderSlice ? 0.1188f : 0.0936f;
-            return baseHi + (float)Math.Pow(tHi, 1.85) * (1f - baseHi);
+            float linearPart = s * (isHeaderSlice ? 0.160f : 0.130f);
+            float frostPart = (float)Math.Pow(s, 3.6) * (isHeaderSlice ? 0.260f : 0.230f);
+            return linearPart + frostPart;
         }
 
         /// <summary>
-        /// Variant-aware Liquid Glass tint weight: keeps Clear/Ice ultra-sheer (~8% at 40% transp), gives Dark Obsidian
-        /// authentic Apple Dark-Mode smoked crystal depth (~36% at 40% transp), and gives tinted jewel variants
-        /// (Aqua/Champagne/Rose/Emerald) visible translucent crystal coloration (~16% at 40% transp).
+        /// Variant-aware Liquid Glass tint weight: keeps Clear/Ice crystal-sheer to frosted opal (~11%..36%),
+        /// gives Dark Obsidian authentic Apple Dark-Mode smoked crystal (~34%..66% — still visibly glass at 0%!),
+        /// and gives tinted jewel variants (Aqua/Champagne/Rose/Emerald) rich luminous crystal coloration (~20%..50%).
         /// </summary>
         internal static float ComputeLiquidVariantTintWeight(FenceTheme theme, float opFrac, bool isHeaderSlice)
         {
             float baseW = ComputeLiquidTintWeight(opFrac, isHeaderSlice);
-            if (theme == null || theme.StyleKind != CardStyleKind.LiquidGlass || opFrac >= 0.999f)
+            if (theme == null || theme.StyleKind != CardStyleKind.LiquidGlass)
                 return baseW;
+            float s = Math.Max(0f, Math.Min(1f, opFrac));
             if (string.Equals(theme.Id, "liquid_obsidian", StringComparison.OrdinalIgnoreCase))
             {
-                // Authentic macOS Tahoe / iOS 26 Dark Mode smoked obsidian crystal
-                float s = Math.Max(0f, Math.Min(1f, opFrac));
-                float darkBase = s <= 0.72f
-                    ? (s * (isHeaderSlice ? 0.62f : 0.56f))
-                    : ((isHeaderSlice ? 0.4464f : 0.4032f) + (float)Math.Pow((s - 0.72f) / 0.28f, 1.45) * (1f - (isHeaderSlice ? 0.4464f : 0.4032f)));
-                return Math.Max(baseW, Math.Min(1f, darkBase));
+                // Authentic macOS Tahoe / iOS 26 Dark Mode smoked obsidian crystal (capped at 0.66/0.70 at 0% transparency!)
+                float lin = s * (isHeaderSlice ? 0.50f : 0.46f);
+                float deep = (float)Math.Pow(s, 2.8) * (isHeaderSlice ? 0.20f : 0.20f);
+                return Math.Max(baseW, Math.Min(isHeaderSlice ? 0.70f : 0.66f, lin + deep));
             }
             if (!theme.IsLightMenu)
             {
-                // Tinted jewel Liquid Glass (Aqua / Champagne / Rose / Emerald): subtle luminous color cast
-                return Math.Min(1f, baseW * 1.85f);
+                // Tinted jewel Liquid Glass (Aqua / Champagne / Rose / Emerald): luminous translucent crystal (capped at 0.50/0.54!)
+                return Math.Min(isHeaderSlice ? 0.54f : 0.50f, baseW * 1.55f);
             }
             return baseW;
         }
@@ -2259,10 +2261,11 @@ namespace DeskFences
             // Authentic Apple iOS 26 / kube.io Convex Squircle optical lens bevel (~24px * d) with Snell's Law
             // inward magnification (maxDisp <= bezelW so rays magnify cleanly without caustic fold-inversion!),
             // Abbe RGB chromatic dispersion, and Schlick Fresnel dual-corner specular!
+            // Keep Snell lens refraction alive (>= 15.5px * d) even at 0% transparency so thick frosted glass still feels optically curved!
             float bevelW = isLiquid ? (24.0f * d) : 0f;
-            float dispStrength = isLiquid ? (24.5f * d * Math.Max(0.10f, 1.0f - (float)Math.Pow(opFrac, 2.0) * 0.86f)) : 0f;
+            float dispStrength = isLiquid ? (24.5f * d * (1.0f - opFrac * opFrac * 0.36f)) : 0f;
             float frostMix = isLiquid && opFrac > 0.55f
-                ? Math.Min(1f, (float)Math.Pow((opFrac - 0.55f) / 0.38f, 1.30))
+                ? Math.Min(1f, (float)Math.Pow((opFrac - 0.55f) / 0.45f, 1.25))
                 : 0f;
             float sharpClarityMix = isLiquid && opFrac < 0.45f
                 ? ((0.45f - opFrac) / 0.45f) * 0.24f
