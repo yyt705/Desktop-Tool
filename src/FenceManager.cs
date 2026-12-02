@@ -3966,6 +3966,34 @@ namespace DeskFences
             catch { }
         }
 
+        /// <summary>
+        /// Synchronizes all open Calendar and Todo widget cards whenever any Todo item or Calendar note changes,
+        /// so scheduled Todos immediately appear on every Calendar card and checking off a Todo from Calendar
+        /// immediately updates the source Todo card.
+        /// </summary>
+        internal void RedrawAllScheduleWidgets()
+        {
+            if (_exiting) return;
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values)
+                {
+                    if (form == null || form.IsDisposed || !form.IsHandleCreated || form.Config == null)
+                        continue;
+                    string kind = CardKinds.Normalize(form.Config.CardKind);
+                    if (kind == CardKinds.Calendar || kind == CardKinds.Todo)
+                        form.RedrawLayeredSurface();
+                }
+            }
+            RefreshSettingsWindowIfOpen();
+        }
+
+        internal FenceConfig FindPrimaryTodoFence()
+        {
+            if (Config == null || Config.Fences == null) return null;
+            return Config.Fences.FirstOrDefault(f => f != null && string.Equals(CardKinds.Normalize(f.CardKind), CardKinds.Todo, StringComparison.OrdinalIgnoreCase));
+        }
+
         private NotifyIcon CreateTrayIcon()
         {
             float dpiScale = NativeMethods.GetWindowDpiScale(IntPtr.Zero);

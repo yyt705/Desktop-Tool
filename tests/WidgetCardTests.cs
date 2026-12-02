@@ -2579,10 +2579,179 @@ namespace DeskFences
             }
         }
 
+        private static void CheckTodoSchedulesAndCalendarIntegration(string dir)
+        {
+            DateTime today = new DateTime(2026, 12, 3);
+            DateTime nowMidday = new DateTime(2026, 12, 3, 12, 0, 0);
+
+            // 1. Optional Start Date/Time + Optional Due Date/Time permutations & normalization
+            var undated = new TodoItemData { Text = "随手记录", StartTime = "09:00", DueTime = "18:00" };
+            undated.NormalizeSchedule();
+            Check(!undated.HasAnySchedule && undated.StartTime == null && undated.DueTime == null && !undated.IsOverdue(nowMidday),
+                "Orphan times without a date must be cleared cleanly and undated tasks must never report overdue.");
+
+            var startOnly = new TodoItemData { Text = "仅开始日期", StartDate = "2026-12-03" };
+            startOnly.NormalizeSchedule();
+            Check(startOnly.HasStartDate && !startOnly.HasDueDate && startOnly.StartTime == null &&
+                  startOnly.OccursOnDate(today) && !startOnly.OccursOnDate(today.AddDays(1)) &&
+                  !startOnly.IsOverdue(nowMidday),
+                "Start-date-only todo must match its start day without requiring a time or due date.");
+
+            var dueTimed = new TodoItemData { Text = "下午评审", DueDate = "2026-12-03", DueTime = "9:5" };
+            dueTimed.NormalizeSchedule();
+            Check(dueTimed.DueTime == "09:05" && dueTimed.IsOverdue(nowMidday),
+                "Due time must normalize to HH:mm and trigger overdue once current time passes DueDate+DueTime.");
+            dueTimed.Done = true;
+            Check(!dueTimed.IsOverdue(nowMidday), "Completed todos must never report overdue.");
+
+            var dueLater = new TodoItemData { Text = "傍晚提交", DueDate = "2026-12-03", DueTime = "18:00" };
+            dueLater.NormalizeSchedule();
+            Check(!dueLater.IsOverdue(nowMidday) && dueLater.FormatForDateAgenda(today).Contains("18:00"),
+                "Future due time on same day must not be overdue and must format its time for Calendar agenda.");
+
+            var spanTask = new TodoItemData
+            {
+                Text = "跨天冲刺",
+                StartDate = "2026-12-03",
+                StartTime = "10:00",
+                DueDate = "2026-12-05",
+                DueTime = "17:30",
+                Priority = 1
+            };
+            spanTask.NormalizeSchedule();
+            Check(spanTask.OccursOnDate(new DateTime(2026, 12, 3)) &&
+                  spanTask.OccursOnDate(new DateTime(2026, 12, 4)) &&
+                  spanTask.OccursOnDate(new DateTime(2026, 12, 5)) &&
+                  !spanTask.OccursOnDate(new DateTime(2026, 12, 2)) &&
+                  !spanTask.OccursOnDate(new DateTime(2026, 12, 6)),
+                "Multi-day start-to-due todo must appear on every day within [StartDate, DueDate] inclusive.");
+
+            // 2. JSON round-trip persistence for optional start/due fields
+            var cfg = new AppConfig();
+            DateTime realToday = DateTime.Today;
+            var todoCfg = new FenceConfig
+            {
+                Id = "sync_todo",
+                Title = "待办",
+                CardKind = CardKinds.Todo,
+                ThemeId = "acrylic_dark",
+                WidgetData = new WidgetCardData
+                {
+                    TodoItems = new List<TodoItemData>
+                    {
+                        new TodoItemData
+                        {
+                            Id = "td_today",
+                            Text = "今日联动评审",
+                            Priority = 2,
+                            StartDate = realToday.ToString("yyyy-MM-dd"),
+                            StartTime = "10:00",
+                            DueDate = realToday.ToString("yyyy-MM-dd"),
+                            DueTime = "11:30"
+                        },
+                        new TodoItemData
+                        {
+                            Id = "td_undated",
+                            Text = "无日期灵感",
+                            Priority = 0
+                        },
+                        new TodoItemData
+                        {
+                            Id = "td_done",
+                            Text = "已完成事项",
+                            Done = true
+                        }
+                    }
+                }
+            };
+            var calCfg = new FenceConfig
+            {
+                Id = "sync_cal",
+                Title = "日历",
+                CardKind = CardKinds.Calendar,
+                ThemeId = "acrylic_dark",
+                WidgetData = new WidgetCardData()
+            };
+            cfg.Fences.Add(todoCfg);
+            cfg.Fences.Add(calCfg);
+
+            string schedPath = Path.Combine(dir, "todo_schedule_roundtrip.json");
+            cfg.Save(schedPath);
+            var reloaded = AppConfig.Load(schedPath);
+            var rTodo = reloaded.Fences.Single(f => f.Id == "sync_todo").WidgetData.TodoItems.Single(x => x.Id == "td_today");
+            Check(rTodo.StartDate == realToday.ToString("yyyy-MM-dd") && rTodo.StartTime == "10:00" &&
+                  rTodo.DueDate == realToday.ToString("yyyy-MM-dd") && rTodo.DueTime == "11:30",
+                "Optional StartDate/StartTime/DueDate/DueTime must survive JSON save/load round-trip.");
+
+            // 3. Calendar <-> Todo live rendering & direct checkbox toggle from Calendar agenda
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase));
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+
+            var linkedToday = DesktopWidgetRenderer.CollectLinkedTodosForDate(cfg.Fences, realToday);
+            Check(linkedToday.Count == 1 && linkedToday[0].Item.Id == "td_today",
+                "Calendar date collector must match scheduled Todo items for today and ignore undated items.");
+
+            // Verify Calendar renders linked agenda items in both stacked (340x310) and wide split (540x310) layouts
+            Size[] calSizes = { new Size(340, 310), new Size(540, 310) };
+            using (var calForm = new FenceChromeForm(mgr, calCfg))
+            {
+                foreach (Size sz in calSizes)
+                {
+                    calForm.Size = sz;
+                    using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        calForm.DrawLayeredSurface(g);
+
+                    Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_add_todo"),
+                        "Calendar agenda at " + sz + " must expose '+ 待办' quick-add action when a Todo card exists.");
+                    Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "sync_todo|td_today"),
+                        "Calendar agenda at " + sz + " must expose interactive todo checkbox toggle.");
+                    Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_edit" && h.TargetId == "sync_todo|td_today"),
+                        "Calendar agenda at " + sz + " must expose interactive todo edit hit region.");
+                }
+
+                // Toggle the linked Todo checkbox directly from inside the Calendar card!
+                var calToggle = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_todo_toggle" && h.TargetId == "sync_todo|td_today");
+                Point pt = new Point(calToggle.Bounds.Left + calToggle.Bounds.Width / 2, calToggle.Bounds.Top + calToggle.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, pt, false),
+                    "Clicking a linked Todo checkbox inside Calendar must be handled.");
+                Check(todoCfg.WidgetData.TodoItems.Single(x => x.Id == "td_today").Done,
+                    "Toggling a linked Todo from Calendar must mark the Todo item Done=true in the Todo card!");
+            }
+
+            // 4. Todo filter toggle & strict non-overlap between todo_prio and todo_del
+            using (var todoForm = new FenceChromeForm(mgr, todoCfg))
+            {
+                todoForm.Size = new Size(340, 310);
+                using (var bmp = new Bitmap(todoForm.Width, todoForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    todoForm.DrawLayeredSurface(g);
+
+                var prioHit = todoForm.WidgetState.HitRegions.First(h => h.Action == "todo_prio" && h.TargetId == "td_undated");
+                var delHit = todoForm.WidgetState.HitRegions.First(h => h.Action == "todo_del" && h.TargetId == "td_undated");
+                Check(!prioHit.Bounds.IntersectsWith(delHit.Bounds),
+                    "Todo priority hit box and delete hit box must remain strictly disjoint even when unhovered!");
+
+                var filterHit = todoForm.WidgetState.HitRegions.First(h => h.Action == "todo_filter");
+                Point fPt = new Point(filterHit.Bounds.Left + filterHit.Bounds.Width / 2, filterHit.Bounds.Top + filterHit.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(todoForm, mgr, todoForm.WidgetState, fPt, false) && todoForm.WidgetState.TodoHideCompleted,
+                    "Clicking Todo filter pill must toggle TodoHideCompleted=true.");
+                using (var bmp = new Bitmap(todoForm.Width, todoForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    todoForm.DrawLayeredSurface(g);
+                Check(!todoForm.WidgetState.HitRegions.Any(h => h.TargetId == "td_done"),
+                    "When TodoHideCompleted is active, completed Todo items must be hidden from the list.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
+            CheckTodoSchedulesAndCalendarIntegration(dir);
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);

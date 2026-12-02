@@ -4278,7 +4278,8 @@ namespace DeskFences
                         };
                     }
                 }
-                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState);
+                IList<FenceConfig> allFences = (_manager != null && _manager.Config != null) ? _manager.Config.Fences : null;
+                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState, allFences);
             }
             else if (_isDragSurfaceActive)
             {

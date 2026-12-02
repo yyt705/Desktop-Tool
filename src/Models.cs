@@ -770,11 +770,202 @@ namespace DeskFences
         public string Text { get; set; }
         public bool Done { get; set; }
         public int Priority { get; set; } // 0=normal, 1=high, 2=urgent
+        public string StartDate { get; set; } // optional yyyy-MM-dd
+        public string StartTime { get; set; } // optional HH:mm (only meaningful with StartDate)
+        public string DueDate { get; set; }   // optional yyyy-MM-dd
+        public string DueTime { get; set; }   // optional HH:mm (only meaningful with DueDate)
 
         public TodoItemData()
         {
             Id = Guid.NewGuid().ToString("N");
             Text = "";
+        }
+
+        public static string NormalizeDateToken(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            DateTime dt;
+            if (DateTime.TryParseExact(raw.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                    System.Globalization.DateTimeStyles.None, out dt) ||
+                DateTime.TryParse(raw.Trim(), out dt))
+            {
+                return dt.Date.ToString("yyyy-MM-dd");
+            }
+            return null;
+        }
+
+        public static string NormalizeTimeToken(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            TimeSpan ts;
+            if (TimeSpan.TryParseExact(raw.Trim(), @"hh\:mm", System.Globalization.CultureInfo.InvariantCulture, out ts) ||
+                TimeSpan.TryParseExact(raw.Trim(), @"h\:mm", System.Globalization.CultureInfo.InvariantCulture, out ts))
+            {
+                if (ts.TotalHours >= 0 && ts.TotalHours < 24)
+                    return string.Format("{0:D2}:{1:D2}", ts.Hours, ts.Minutes);
+            }
+            DateTime dt;
+            if (DateTime.TryParse(raw.Trim(), out dt))
+                return dt.ToString("HH:mm");
+            return null;
+        }
+
+        public void NormalizeSchedule()
+        {
+            StartDate = NormalizeDateToken(StartDate);
+            StartTime = string.IsNullOrEmpty(StartDate) ? null : NormalizeTimeToken(StartTime);
+            DueDate = NormalizeDateToken(DueDate);
+            DueTime = string.IsNullOrEmpty(DueDate) ? null : NormalizeTimeToken(DueTime);
+        }
+
+        public bool TryGetStartDate(out DateTime date)
+        {
+            date = DateTime.MinValue;
+            return !string.IsNullOrEmpty(StartDate) &&
+                   DateTime.TryParseExact(StartDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                       System.Globalization.DateTimeStyles.None, out date);
+        }
+
+        public bool TryGetDueDate(out DateTime date)
+        {
+            date = DateTime.MinValue;
+            return !string.IsNullOrEmpty(DueDate) &&
+                   DateTime.TryParseExact(DueDate, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture,
+                       System.Globalization.DateTimeStyles.None, out date);
+        }
+
+        public bool TryGetDueDateTime(out DateTime dt, out bool hasTime)
+        {
+            dt = DateTime.MinValue;
+            hasTime = false;
+            DateTime d;
+            if (!TryGetDueDate(out d)) return false;
+            TimeSpan ts;
+            if (!string.IsNullOrEmpty(DueTime) && TimeSpan.TryParse(DueTime, out ts))
+            {
+                dt = d.Date.Add(ts);
+                hasTime = true;
+            }
+            else
+            {
+                dt = d.Date.AddDays(1).AddTicks(-1);
+                hasTime = false;
+            }
+            return true;
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool HasStartDate { get { DateTime _; return TryGetStartDate(out _); } }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool HasDueDate { get { DateTime _; return TryGetDueDate(out _); } }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool HasAnySchedule { get { return HasStartDate || HasDueDate; } }
+
+        public bool IsOverdue(DateTime now)
+        {
+            if (Done) return false;
+            DateTime dueDt;
+            bool hasTime;
+            if (!TryGetDueDateTime(out dueDt, out hasTime)) return false;
+            return hasTime ? (now > dueDt) : (now.Date > dueDt.Date);
+        }
+
+        public bool OccursOnDate(DateTime day)
+        {
+            DateTime target = day.Date;
+            DateTime sd, dd;
+            bool hasS = TryGetStartDate(out sd);
+            bool hasD = TryGetDueDate(out dd);
+            if (!hasS && !hasD) return false;
+            if (hasS && hasD)
+            {
+                DateTime lo = sd <= dd ? sd : dd;
+                DateTime hi = sd <= dd ? dd : sd;
+                return target >= lo && target <= hi;
+            }
+            return (hasS && sd == target) || (hasD && dd == target);
+        }
+
+        private static string FormatFriendlyDay(DateTime date, DateTime today)
+        {
+            int diff = (date.Date - today.Date).Days;
+            if (diff == 0) return "今天";
+            if (diff == 1) return "明天";
+            if (diff == -1) return "昨天";
+            if (date.Year == today.Year) return date.ToString("M/d");
+            return date.ToString("yy/M/d");
+        }
+
+        public string FormatScheduleBadge(DateTime now, bool compact = false)
+        {
+            DateTime sd, dd;
+            bool hasS = TryGetStartDate(out sd);
+            bool hasD = TryGetDueDate(out dd);
+            if (!hasS && !hasD) return null;
+
+            DateTime today = now.Date;
+            if (IsOverdue(now))
+            {
+                int overdueDays = (today - dd.Date).Days;
+                if (overdueDays > 0)
+                    return compact ? string.Format("逾期{0}天", overdueDays) : string.Format("已逾期 {0} 天 · {1}", overdueDays, dd.ToString("M/d"));
+                return !string.IsNullOrEmpty(DueTime) ? ("已逾期 " + DueTime) : "已逾期";
+            }
+
+            if (hasS && hasD)
+            {
+                if (sd == dd)
+                {
+                    string dayStr = FormatFriendlyDay(dd, today);
+                    if (!string.IsNullOrEmpty(StartTime) && !string.IsNullOrEmpty(DueTime))
+                        return string.Format("{0} {1}-{2}", dayStr, StartTime, DueTime);
+                    if (!string.IsNullOrEmpty(DueTime))
+                        return string.Format("{0} {1} 截止", dayStr, DueTime);
+                    if (!string.IsNullOrEmpty(StartTime))
+                        return string.Format("{0} {1} 开始", dayStr, StartTime);
+                    return dayStr;
+                }
+                string sPart = FormatFriendlyDay(sd, today) + (!compact && !string.IsNullOrEmpty(StartTime) ? (" " + StartTime) : "");
+                string dPart = FormatFriendlyDay(dd, today) + (!compact && !string.IsNullOrEmpty(DueTime) ? (" " + DueTime) : "");
+                return sPart + " → " + dPart;
+            }
+            if (hasD)
+            {
+                string dayStr = FormatFriendlyDay(dd, today);
+                if (!string.IsNullOrEmpty(DueTime))
+                    return compact ? (dayStr + " " + DueTime) : (dayStr + " " + DueTime + " 截止");
+                return compact ? (dayStr + " 止") : (dayStr + " 截止");
+            }
+            // Only StartDate
+            string stDay = FormatFriendlyDay(sd, today);
+            if (!string.IsNullOrEmpty(StartTime))
+                return compact ? (stDay + " " + StartTime) : (stDay + " " + StartTime + " 开始");
+            return compact ? (stDay + " 起") : (stDay + " 开始");
+        }
+
+        public string FormatForDateAgenda(DateTime day)
+        {
+            DateTime target = day.Date;
+            DateTime sd, dd;
+            bool hasS = TryGetStartDate(out sd);
+            bool hasD = TryGetDueDate(out dd);
+            if (hasS && hasD && sd == target && dd == target)
+            {
+                if (!string.IsNullOrEmpty(StartTime) && !string.IsNullOrEmpty(DueTime))
+                    return StartTime + "-" + DueTime;
+                if (!string.IsNullOrEmpty(DueTime)) return DueTime + " 止";
+                if (!string.IsNullOrEmpty(StartTime)) return StartTime + " 起";
+                return "全天";
+            }
+            if (hasD && dd == target)
+                return !string.IsNullOrEmpty(DueTime) ? (DueTime + " 止") : "截止";
+            if (hasS && sd == target)
+                return !string.IsNullOrEmpty(StartTime) ? (StartTime + " 起") : "开始";
+            if (hasS && hasD && target > sd && target < dd)
+                return "进行中";
+            return "";
         }
     }
 
@@ -825,6 +1016,7 @@ namespace DeskFences
             {
                 if (string.IsNullOrWhiteSpace(it.Id)) it.Id = Guid.NewGuid().ToString("N");
                 it.Priority = Math.Max(0, Math.Min(2, it.Priority));
+                it.NormalizeSchedule();
             }
             if (NoteText == null) NoteText = "";
             var normCal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -865,8 +1057,14 @@ namespace DeskFences
             switch (CardKinds.Normalize(kind))
             {
                 case CardKinds.Todo:
-                    data.TodoItems.Add(new TodoItemData { Text = "点击左侧圆圈勾选完成", Priority = 1 });
-                    data.TodoItems.Add(new TodoItemData { Text = "点击右上角「+ 添加」记录新待办", Priority = 0 });
+                    data.TodoItems.Add(new TodoItemData
+                    {
+                        Text = "点击左侧圆圈勾选完成",
+                        Priority = 1,
+                        DueDate = DateTime.Today.ToString("yyyy-MM-dd"),
+                        DueTime = "18:00"
+                    });
+                    data.TodoItems.Add(new TodoItemData { Text = "点击「+ 添加」可设开始/截止时间", Priority = 0 });
                     break;
                 case CardKinds.Note:
                     data.NoteText = "点击此处直接编辑桌面便签…\r\n支持多行速记与滚轮浏览。";
