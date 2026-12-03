@@ -2417,6 +2417,11 @@ namespace DeskFences
             }
         }
 
+        internal void StartWidgetTransitionAnimation()
+        {
+            EnsureHoverFxRunning();
+        }
+
         private void EnsureHoverFxRunning()
         {
             if (IsDisposed || !IsHandleCreated || !_desktopVisible || IsInteracting) return;
@@ -2435,8 +2440,9 @@ namespace DeskFences
                 StopHoverFx(true);
                 return;
             }
+            bool widgetAnimActive = Config != null && Config.IsWidgetCard && DesktopWidgetRenderer.StepWidgetAnimations(_widgetState);
             bool isLiquid = FenceTheme.Resolve(Config).StyleKind == CardStyleKind.LiquidGlass;
-            if (!isLiquid && _locatePulseRemainingMs <= 0.0)
+            if (!isLiquid && _locatePulseRemainingMs <= 0.0 && !widgetAnimActive)
             {
                 StopHoverFx(true);
                 return;
@@ -2458,6 +2464,7 @@ namespace DeskFences
             StepUnderdampedSpring(ref _menuPillScale, ref _menuPillVel, _menuPillTargetScale, 28.0, 0.58, dt);
 
             bool settled =
+                !widgetAnimActive &&
                 _locatePulseRemainingMs <= 0.0 &&
                 Math.Abs(targetAlpha - _hoverSheenAlpha) < 0.01 &&
                 (!_hoverHeaderActive || Math.Abs(_hoverSheenTargetX - _hoverSheenX) < 0.8) &&
@@ -2993,14 +3000,16 @@ namespace DeskFences
         private void CloseRenamePopup()
         {
             bool wasHeaderRenaming = _isHeaderRenaming;
+            bool wasNoteEditing = _widgetState != null && _widgetState.IsEditingNote;
             _isHeaderRenaming = false;
+            if (_widgetState != null) _widgetState.IsEditingNote = false;
             if (_renamePopup != null)
             {
                 var p = _renamePopup;
                 _renamePopup = null;
                 try { p.Close(); p.Dispose(); } catch { }
             }
-            if (wasHeaderRenaming && _desktopVisible && !IsDisposed && IsHandleCreated)
+            if ((wasHeaderRenaming || wasNoteEditing) && _desktopVisible && !IsDisposed && IsHandleCreated)
                 RedrawLayeredSurface();
         }
 
@@ -4279,7 +4288,8 @@ namespace DeskFences
                     }
                 }
                 IList<FenceConfig> allFences = (_manager != null && _manager.Config != null) ? _manager.Config.Fences : null;
-                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState, allFences);
+                WidgetStoreData widgetStore = (_manager != null && _manager.Config != null) ? _manager.Config.WidgetStore : null;
+                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState, allFences, widgetStore);
             }
             else if (_isDragSurfaceActive)
             {

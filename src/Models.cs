@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Web.Script.Serialization;
 
 namespace DeskFences
@@ -1019,16 +1020,44 @@ namespace DeskFences
                 it.NormalizeSchedule();
             }
             if (NoteText == null) NoteText = "";
-            var normCal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            if (CalendarNotes != null)
+            if (CalendarNotes == null)
             {
+                CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+            else if (!object.ReferenceEquals(CalendarNotes.Comparer, StringComparer.OrdinalIgnoreCase))
+            {
+                var normCal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 foreach (var kv in CalendarNotes)
                 {
                     if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
                         normCal[kv.Key.Trim()] = kv.Value.Trim();
                 }
+                CalendarNotes = normCal;
             }
-            CalendarNotes = normCal;
+            else
+            {
+                var removals = new List<string>();
+                var updates = new List<KeyValuePair<string, string>>();
+                foreach (var kv in CalendarNotes)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))
+                    {
+                        removals.Add(kv.Key);
+                    }
+                    else
+                    {
+                        string tk = kv.Key.Trim();
+                        string tv = kv.Value.Trim();
+                        if (!string.Equals(tk, kv.Key, StringComparison.Ordinal) || !string.Equals(tv, kv.Value, StringComparison.Ordinal))
+                        {
+                            removals.Add(kv.Key);
+                            updates.Add(new KeyValuePair<string, string>(tk, tv));
+                        }
+                    }
+                }
+                for (int i = 0; i < removals.Count; i++) CalendarNotes.Remove(removals[i]);
+                for (int i = 0; i < updates.Count; i++) CalendarNotes[updates[i].Key] = updates[i].Value;
+            }
             if (CountdownItems == null) CountdownItems = new List<CountdownItemData>();
             CountdownItems.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.Title));
             foreach (var it in CountdownItems)
@@ -1079,6 +1108,114 @@ namespace DeskFences
                     break;
             }
             return data;
+        }
+    }
+
+    /// <summary>
+    /// Unified persistent data store for all widget card types.
+    /// Deleting a widget card from the desktop NEVER deletes user data — re-creating that card restores everything automatically,
+    /// and Calendar stays linked to Todo items even if no Todo card is currently open on desktop.
+    /// </summary>
+    public class WidgetStoreData
+    {
+        public bool HasTodoStore { get; set; }
+        public bool HasNoteStore { get; set; }
+        public bool HasCalendarStore { get; set; }
+        public bool HasCountdownStore { get; set; }
+        public bool HasClockStore { get; set; }
+
+        public List<TodoItemData> TodoItems { get; set; }
+        public string NoteText { get; set; }
+        public Dictionary<string, string> CalendarNotes { get; set; }
+        public List<CountdownItemData> CountdownItems { get; set; }
+        public string ClockMode { get; set; }
+        public int PomodoroWorkMinutes { get; set; }
+        public int PomodoroBreakMinutes { get; set; }
+        public int PomodoroCompletedToday { get; set; }
+        public string PomodoroCompletedDate { get; set; }
+
+        public WidgetStoreData()
+        {
+            TodoItems = new List<TodoItemData>();
+            NoteText = "";
+            CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            CountdownItems = new List<CountdownItemData>();
+            ClockMode = "clock";
+            PomodoroWorkMinutes = 25;
+            PomodoroBreakMinutes = 5;
+            PomodoroCompletedToday = 0;
+            PomodoroCompletedDate = DateTime.Today.ToString("yyyy-MM-dd");
+        }
+
+        public void Normalize()
+        {
+            if (TodoItems == null) TodoItems = new List<TodoItemData>();
+            TodoItems.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.Text));
+            var seenTodoIds = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = TodoItems.Count - 1; i >= 0; i--)
+            {
+                var it = TodoItems[i];
+                if (string.IsNullOrWhiteSpace(it.Id)) it.Id = Guid.NewGuid().ToString("N");
+                if (!seenTodoIds.Add(it.Id)) { TodoItems.RemoveAt(i); continue; }
+                it.Priority = Math.Max(0, Math.Min(2, it.Priority));
+                it.NormalizeSchedule();
+            }
+            if (NoteText == null) NoteText = "";
+            if (CalendarNotes == null)
+            {
+                CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            }
+            else if (!object.ReferenceEquals(CalendarNotes.Comparer, StringComparer.OrdinalIgnoreCase))
+            {
+                var normCal = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in CalendarNotes)
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                        normCal[kv.Key.Trim()] = kv.Value.Trim();
+                CalendarNotes = normCal;
+            }
+            else
+            {
+                var removals = new List<string>();
+                var updates = new List<KeyValuePair<string, string>>();
+                foreach (var kv in CalendarNotes)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key) || string.IsNullOrWhiteSpace(kv.Value))
+                        removals.Add(kv.Key);
+                    else
+                    {
+                        string tk = kv.Key.Trim();
+                        string tv = kv.Value.Trim();
+                        if (!string.Equals(tk, kv.Key, StringComparison.Ordinal) || !string.Equals(tv, kv.Value, StringComparison.Ordinal))
+                        {
+                            removals.Add(kv.Key);
+                            updates.Add(new KeyValuePair<string, string>(tk, tv));
+                        }
+                    }
+                }
+                for (int i = 0; i < removals.Count; i++) CalendarNotes.Remove(removals[i]);
+                for (int i = 0; i < updates.Count; i++) CalendarNotes[updates[i].Key] = updates[i].Value;
+            }
+
+            if (CountdownItems == null) CountdownItems = new List<CountdownItemData>();
+            CountdownItems.RemoveAll(it => it == null || string.IsNullOrWhiteSpace(it.Title));
+            var seenCdIds = new HashSet<string>(StringComparer.Ordinal);
+            for (int i = CountdownItems.Count - 1; i >= 0; i--)
+            {
+                var it = CountdownItems[i];
+                if (string.IsNullOrWhiteSpace(it.Id)) it.Id = Guid.NewGuid().ToString("N");
+                if (!seenCdIds.Add(it.Id)) { CountdownItems.RemoveAt(i); continue; }
+                DateTime parsed;
+                it.TargetDate = (!string.IsNullOrWhiteSpace(it.TargetDate) && DateTime.TryParse(it.TargetDate, out parsed))
+                    ? parsed.ToString("yyyy-MM-dd")
+                    : DateTime.Today.ToString("yyyy-MM-dd");
+            }
+
+            ClockMode = string.Equals(ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase) ? "pomodoro" : "clock";
+            if (PomodoroWorkMinutes < 1 || PomodoroWorkMinutes > 180) PomodoroWorkMinutes = 25;
+            if (PomodoroBreakMinutes < 1 || PomodoroBreakMinutes > 60) PomodoroBreakMinutes = 5;
+            if (PomodoroCompletedToday < 0) PomodoroCompletedToday = 0;
+            if (string.IsNullOrWhiteSpace(PomodoroCompletedDate))
+                PomodoroCompletedDate = DateTime.Today.ToString("yyyy-MM-dd");
         }
     }
 
@@ -1353,6 +1490,7 @@ namespace DeskFences
         public int? GlobalOpacityPercent { get; set; }
         public bool AutoSyncStyleTransparency { get; set; }
         public bool AllowSqueezeOnCreate { get; set; }
+        public WidgetStoreData WidgetStore { get; set; }
 
         public AppConfig()
         {
@@ -1364,6 +1502,255 @@ namespace DeskFences
             GlobalOpacityPercent = null;
             AutoSyncStyleTransparency = true;
             AllowSqueezeOnCreate = true;
+            WidgetStore = new WidgetStoreData();
+        }
+
+        public WidgetStoreData EnsureWidgetStore()
+        {
+            if (WidgetStore == null) WidgetStore = new WidgetStoreData();
+            WidgetStore.Normalize();
+            return WidgetStore;
+        }
+
+        public WidgetCardData CreateOrRestoreWidgetData(string cardKind)
+        {
+            var store = EnsureWidgetStore();
+            string norm = CardKinds.Normalize(cardKind);
+            switch (norm)
+            {
+                case CardKinds.Todo:
+                    if (!store.HasTodoStore)
+                    {
+                        var starter = WidgetCardData.CreateStarterData(CardKinds.Todo);
+                        store.TodoItems.AddRange(starter.TodoItems);
+                        store.HasTodoStore = true;
+                    }
+                    return new WidgetCardData { TodoItems = store.TodoItems };
+
+                case CardKinds.Calendar:
+                    store.HasCalendarStore = true;
+                    return new WidgetCardData { CalendarNotes = store.CalendarNotes };
+
+                case CardKinds.Countdown:
+                    if (!store.HasCountdownStore)
+                    {
+                        var starter = WidgetCardData.CreateStarterData(CardKinds.Countdown);
+                        store.CountdownItems.AddRange(starter.CountdownItems);
+                        store.HasCountdownStore = true;
+                    }
+                    return new WidgetCardData { CountdownItems = store.CountdownItems };
+
+                case CardKinds.Note:
+                {
+                    bool hasExistingNote = Fences != null && Fences.Any(f => f != null && string.Equals(CardKinds.Normalize(f.CardKind), CardKinds.Note, StringComparison.OrdinalIgnoreCase));
+                    if (!hasExistingNote)
+                    {
+                        if (!store.HasNoteStore)
+                        {
+                            store.NoteText = WidgetCardData.CreateStarterData(CardKinds.Note).NoteText;
+                            store.HasNoteStore = true;
+                        }
+                        return new WidgetCardData { NoteText = store.NoteText ?? "" };
+                    }
+                    return WidgetCardData.CreateStarterData(CardKinds.Note);
+                }
+
+                case CardKinds.Clock:
+                    if (store.HasClockStore)
+                    {
+                        return new WidgetCardData
+                        {
+                            ClockMode = store.ClockMode,
+                            PomodoroWorkMinutes = store.PomodoroWorkMinutes,
+                            PomodoroBreakMinutes = store.PomodoroBreakMinutes,
+                            PomodoroCompletedToday = store.PomodoroCompletedToday,
+                            PomodoroCompletedDate = store.PomodoroCompletedDate
+                        };
+                    }
+                    store.HasClockStore = true;
+                    return WidgetCardData.CreateStarterData(CardKinds.Clock);
+
+                default:
+                    return WidgetCardData.CreateStarterData(norm);
+            }
+        }
+
+        public void CaptureFenceIntoWidgetStore(FenceConfig fc)
+        {
+            if (fc == null || !fc.IsWidgetCard) return;
+            var store = EnsureWidgetStore();
+            var data = fc.EnsureWidgetData();
+            string kind = CardKinds.Normalize(fc.CardKind);
+            switch (kind)
+            {
+                case CardKinds.Todo:
+                    store.HasTodoStore = true;
+                    if (!object.ReferenceEquals(data.TodoItems, store.TodoItems))
+                    {
+                        store.TodoItems.Clear();
+                        store.TodoItems.AddRange(data.TodoItems);
+                    }
+                    break;
+                case CardKinds.Calendar:
+                    store.HasCalendarStore = true;
+                    if (!object.ReferenceEquals(data.CalendarNotes, store.CalendarNotes))
+                    {
+                        store.CalendarNotes.Clear();
+                        foreach (var kv in data.CalendarNotes)
+                            store.CalendarNotes[kv.Key] = kv.Value;
+                    }
+                    break;
+                case CardKinds.Countdown:
+                    store.HasCountdownStore = true;
+                    if (!object.ReferenceEquals(data.CountdownItems, store.CountdownItems))
+                    {
+                        store.CountdownItems.Clear();
+                        store.CountdownItems.AddRange(data.CountdownItems);
+                    }
+                    break;
+                case CardKinds.Note:
+                    store.HasNoteStore = true;
+                    store.NoteText = data.NoteText ?? "";
+                    break;
+                case CardKinds.Clock:
+                    store.HasClockStore = true;
+                    store.ClockMode = data.ClockMode;
+                    store.PomodoroWorkMinutes = data.PomodoroWorkMinutes;
+                    store.PomodoroBreakMinutes = data.PomodoroBreakMinutes;
+                    store.PomodoroCompletedToday = data.PomodoroCompletedToday;
+                    store.PomodoroCompletedDate = data.PomodoroCompletedDate;
+                    break;
+            }
+            store.Normalize();
+        }
+
+        public void SyncWidgetStoreFromFences()
+        {
+            var store = EnsureWidgetStore();
+            if (Fences == null) return;
+            bool syncedNote = false;
+            bool syncedClock = false;
+            foreach (var f in Fences)
+            {
+                if (f == null || !f.IsWidgetCard) continue;
+                var data = f.EnsureWidgetData();
+                string kind = CardKinds.Normalize(f.CardKind);
+                if (kind == CardKinds.Todo)
+                {
+                    store.HasTodoStore = true;
+                    if (!object.ReferenceEquals(data.TodoItems, store.TodoItems))
+                    {
+                        var existingIds = new HashSet<string>(store.TodoItems.Select(x => x.Id), StringComparer.Ordinal);
+                        foreach (var it in data.TodoItems)
+                            if (existingIds.Add(it.Id)) store.TodoItems.Add(it);
+                        data.TodoItems = store.TodoItems;
+                    }
+                }
+                else if (kind == CardKinds.Calendar)
+                {
+                    store.HasCalendarStore = true;
+                    if (!object.ReferenceEquals(data.CalendarNotes, store.CalendarNotes))
+                    {
+                        foreach (var kv in data.CalendarNotes)
+                            store.CalendarNotes[kv.Key] = kv.Value;
+                        data.CalendarNotes = store.CalendarNotes;
+                    }
+                }
+                else if (kind == CardKinds.Countdown)
+                {
+                    store.HasCountdownStore = true;
+                    if (!object.ReferenceEquals(data.CountdownItems, store.CountdownItems))
+                    {
+                        var existingIds = new HashSet<string>(store.CountdownItems.Select(x => x.Id), StringComparer.Ordinal);
+                        foreach (var it in data.CountdownItems)
+                            if (existingIds.Add(it.Id)) store.CountdownItems.Add(it);
+                        data.CountdownItems = store.CountdownItems;
+                    }
+                }
+                else if (kind == CardKinds.Note && !syncedNote)
+                {
+                    store.HasNoteStore = true;
+                    store.NoteText = data.NoteText ?? "";
+                    syncedNote = true;
+                }
+                else if (kind == CardKinds.Clock && !syncedClock)
+                {
+                    store.HasClockStore = true;
+                    store.ClockMode = data.ClockMode;
+                    store.PomodoroWorkMinutes = data.PomodoroWorkMinutes;
+                    store.PomodoroBreakMinutes = data.PomodoroBreakMinutes;
+                    store.PomodoroCompletedToday = data.PomodoroCompletedToday;
+                    store.PomodoroCompletedDate = data.PomodoroCompletedDate;
+                    syncedClock = true;
+                }
+            }
+            store.Normalize();
+        }
+
+        private void MigrateAndBindWidgetStore()
+        {
+            var store = EnsureWidgetStore();
+            if (Fences == null) return;
+            foreach (var f in Fences)
+            {
+                if (f == null || !f.IsWidgetCard) continue;
+                var data = f.EnsureWidgetData();
+                string kind = CardKinds.Normalize(f.CardKind);
+                if (kind == CardKinds.Todo)
+                {
+                    if (!store.HasTodoStore)
+                    {
+                        var seen = new HashSet<string>(store.TodoItems.Select(x => x.Id), StringComparer.Ordinal);
+                        foreach (var it in data.TodoItems)
+                            if (seen.Add(it.Id)) store.TodoItems.Add(it);
+                        store.HasTodoStore = true;
+                    }
+                    else
+                    {
+                        var seen = new HashSet<string>(store.TodoItems.Select(x => x.Id), StringComparer.Ordinal);
+                        foreach (var it in data.TodoItems)
+                            if (seen.Add(it.Id)) store.TodoItems.Add(it);
+                    }
+                    data.TodoItems = store.TodoItems;
+                }
+                else if (kind == CardKinds.Calendar)
+                {
+                    foreach (var kv in data.CalendarNotes)
+                        if (!store.CalendarNotes.ContainsKey(kv.Key))
+                            store.CalendarNotes[kv.Key] = kv.Value;
+                    store.HasCalendarStore = true;
+                    data.CalendarNotes = store.CalendarNotes;
+                }
+                else if (kind == CardKinds.Countdown)
+                {
+                    var seen = new HashSet<string>(store.CountdownItems.Select(x => x.Id), StringComparer.Ordinal);
+                    foreach (var it in data.CountdownItems)
+                        if (seen.Add(it.Id)) store.CountdownItems.Add(it);
+                    store.HasCountdownStore = true;
+                    data.CountdownItems = store.CountdownItems;
+                }
+                else if (kind == CardKinds.Note)
+                {
+                    if (!store.HasNoteStore && !string.IsNullOrEmpty(data.NoteText))
+                    {
+                        store.NoteText = data.NoteText;
+                        store.HasNoteStore = true;
+                    }
+                }
+                else if (kind == CardKinds.Clock)
+                {
+                    if (!store.HasClockStore)
+                    {
+                        store.ClockMode = data.ClockMode;
+                        store.PomodoroWorkMinutes = data.PomodoroWorkMinutes;
+                        store.PomodoroBreakMinutes = data.PomodoroBreakMinutes;
+                        store.PomodoroCompletedToday = data.PomodoroCompletedToday;
+                        store.PomodoroCompletedDate = data.PomodoroCompletedDate;
+                        store.HasClockStore = true;
+                    }
+                }
+            }
+            store.Normalize();
         }
 
         public static string GetConfigPath()
@@ -1514,6 +1901,7 @@ namespace DeskFences
                     }
                 }
                 cfg.DisplayProfiles = normalizedProfiles;
+                cfg.MigrateAndBindWidgetStore();
                 return cfg;
             }
             catch (Exception ex)
@@ -1526,6 +1914,7 @@ namespace DeskFences
 
         internal void Save(string path)
         {
+            SyncWidgetStoreFromFences();
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
             try
             {

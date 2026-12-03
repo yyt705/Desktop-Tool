@@ -3307,12 +3307,12 @@ namespace DeskFences
             if (fc.HasMeaningfulUserWidgetData())
             {
                 var dr = MessageBox.Show(
-                    string.Format("「{0}」中包含您已填写的卡片内容，移除后将无法恢复。\n确定要移除此卡片吗？",
+                    string.Format("移除「{0}」后，您的卡片内容仍会统一保留，下次重新添加该卡片即可自动恢复。\n确定要移除此卡片吗？",
                         string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title),
-                    "确认移除卡片",
+                    "移除桌面卡片",
                     MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Warning,
-                    MessageBoxDefaultButton.Button2);
+                    MessageBoxIcon.Information,
+                    MessageBoxDefaultButton.Button1);
                 if (dr != DialogResult.Yes) return;
             }
             DeleteFence(fenceId);
@@ -3980,8 +3980,7 @@ namespace DeskFences
                 {
                     if (form == null || form.IsDisposed || !form.IsHandleCreated || form.Config == null)
                         continue;
-                    string kind = CardKinds.Normalize(form.Config.CardKind);
-                    if (kind == CardKinds.Calendar || kind == CardKinds.Todo)
+                    if (form.Config.IsWidgetCard)
                         form.RedrawLayeredSurface();
                 }
             }
@@ -7720,7 +7719,7 @@ namespace DeskFences
                 OuterRows = fitted.Height,
                 BackdropOpacity = 1.0,
                 HeaderOpacity = 1.0,
-                WidgetData = WidgetCardData.CreateStarterData(normKind)
+                WidgetData = Config.CreateOrRestoreWidgetData(normKind)
             };
             ApplyGlobalAppearanceToNewCard(fc);
             Config.Fences.Add(fc);
@@ -8037,7 +8036,12 @@ namespace DeskFences
         {
             if (!_exiting) PrepareFenceInteraction();
             var fc = Config.Fences.FirstOrDefault(f => f.Id == fenceId);
-            if (fc != null) Config.Fences.Remove(fc);
+            if (fc != null)
+            {
+                if (fc.IsWidgetCard)
+                    Config.CaptureFenceIntoWidgetStore(fc);
+                Config.Fences.Remove(fc);
+            }
 
             if (string.Equals(_recentRightClickFenceId, fenceId, StringComparison.Ordinal))
                 ClearRightClickFallback();

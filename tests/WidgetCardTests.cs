@@ -2747,11 +2747,173 @@ namespace DeskFences
             }
         }
 
+        private static void CheckUnifiedStoreTransitionsAndResponsiveFixes(string dir)
+        {
+            DateTime today = DateTime.Today;
+            string todayKey = today.ToString("yyyy-MM-dd");
+
+            // 1. Unified WidgetStoreData: deleting ALL widget cards & restarting MUST NOT lose ANY user data!
+            var cfg = new AppConfig();
+            var fTodo = new FenceConfig { Id = "u_todo", Title = "待办", CardKind = CardKinds.Todo, WidgetData = cfg.CreateOrRestoreWidgetData(CardKinds.Todo) };
+            fTodo.WidgetData.TodoItems.Clear();
+            fTodo.WidgetData.TodoItems.Add(new TodoItemData { Id = "keep_td", Text = "删卡也要保留的待办", Priority = 2, DueDate = todayKey, DueTime = "16:30" });
+
+            var fCal = new FenceConfig { Id = "u_cal", Title = "日历", CardKind = CardKinds.Calendar, WidgetData = cfg.CreateOrRestoreWidgetData(CardKinds.Calendar) };
+            fCal.WidgetData.CalendarNotes[todayKey] = "删卡也要保留的备忘";
+
+            var fCd = new FenceConfig { Id = "u_cd", Title = "倒数日", CardKind = CardKinds.Countdown, WidgetData = cfg.CreateOrRestoreWidgetData(CardKinds.Countdown) };
+            fCd.WidgetData.CountdownItems.Clear();
+            fCd.WidgetData.CountdownItems.Add(new CountdownItemData { Id = "keep_cd", Title = "重要里程碑", TargetDate = today.AddDays(45).ToString("yyyy-MM-dd") });
+
+            var fNote = new FenceConfig { Id = "u_note", Title = "便签", CardKind = CardKinds.Note, WidgetData = cfg.CreateOrRestoreWidgetData(CardKinds.Note) };
+            fNote.WidgetData.NoteText = "统一保存的重要便签内容";
+
+            var fClk = new FenceConfig { Id = "u_clk", Title = "时钟", CardKind = CardKinds.Clock, WidgetData = cfg.CreateOrRestoreWidgetData(CardKinds.Clock) };
+            fClk.WidgetData.ClockMode = "pomodoro";
+            fClk.WidgetData.PomodoroCompletedToday = 4;
+
+            cfg.Fences.AddRange(new[] { fTodo, fCal, fCd, fNote, fClk });
+
+            // Simulate deleting ALL 5 widget cards cleanly
+            foreach (var f in cfg.Fences.ToArray())
+            {
+                cfg.CaptureFenceIntoWidgetStore(f);
+                cfg.Fences.Remove(f);
+            }
+            Check(cfg.Fences.Count == 0, "All widget cards must be removed before persistence check.");
+
+            string storePath = Path.Combine(dir, "unified_widget_store.json");
+            cfg.Save(storePath);
+            var reloaded = AppConfig.Load(storePath);
+            Check(reloaded != null && reloaded.Fences.Count == 0 && reloaded.WidgetStore != null,
+                "Reloaded config with 0 cards must still contain unified WidgetStore.");
+
+            // Re-creating cards MUST automatically restore ALL previously entered user data!
+            var restoredTodo = reloaded.CreateOrRestoreWidgetData(CardKinds.Todo);
+            var restoredCal = reloaded.CreateOrRestoreWidgetData(CardKinds.Calendar);
+            var restoredCd = reloaded.CreateOrRestoreWidgetData(CardKinds.Countdown);
+            var restoredNote = reloaded.CreateOrRestoreWidgetData(CardKinds.Note);
+            var restoredClk = reloaded.CreateOrRestoreWidgetData(CardKinds.Clock);
+
+            Check(restoredTodo.TodoItems.Count == 1 && restoredTodo.TodoItems[0].Id == "keep_td",
+                "Recreating Todo card after deletion must restore saved Todo items from WidgetStore.");
+            Check(restoredCal.CalendarNotes.ContainsKey(todayKey) && restoredCal.CalendarNotes[todayKey] == "删卡也要保留的备忘",
+                "Recreating Calendar card after deletion must restore saved Calendar notes from WidgetStore.");
+            Check(restoredCd.CountdownItems.Count == 1 && restoredCd.CountdownItems[0].Title == "重要里程碑",
+                "Recreating Countdown card after deletion must restore saved Countdown items from WidgetStore.");
+            Check(restoredNote.NoteText == "统一保存的重要便签内容",
+                "Recreating Note card after deletion must restore saved Note text from WidgetStore.");
+            Check(restoredClk.ClockMode == "pomodoro" && restoredClk.PomodoroCompletedToday == 4,
+                "Recreating Clock card after deletion must restore saved Pomodoro mode and daily count.");
+
+            // Calendar <-> Unified Store works even with ZERO Todo cards in reloaded.Fences!
+            var calOnly = new FenceConfig { Id = "u_cal_only", Title = "日历", CardKind = CardKinds.Calendar, WidgetData = restoredCal };
+            reloaded.Fences.Add(calOnly);
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, reloaded);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase));
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+
+            var linkedWithoutTodoCard = DesktopWidgetRenderer.CollectLinkedTodosForDate(reloaded.Fences, today, reloaded.WidgetStore);
+            Check(linkedWithoutTodoCard.Count == 1 && linkedWithoutTodoCard[0].Item.Id == "keep_td",
+                "Calendar must stay linked to scheduled Todo items via unified WidgetStore even when no Todo card is on desktop.");
+
+            // 2. Calendar dynamic agenda height: empty date uses compact strip, populated date expands!
+            using (var calForm = new FenceChromeForm(mgr, calOnly))
+            {
+                calForm.Size = new Size(340, 320);
+                // Render on an empty day (+5 days has no todos & no note)
+                calForm.WidgetState.SelectedDate = today.AddDays(5);
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                int emptyAgendaH = calForm.WidgetState.CalendarAgendaRect.Height;
+                Check(emptyAgendaH > 0 && emptyAgendaH <= (int)Math.Round(40 * calForm.DpiScale),
+                    "Calendar empty date must keep a compact action strip instead of hogging bottom space! Got H=" + emptyAgendaH);
+
+                // Render on today (1 todo + 1 note = 2 items -> expanded agenda!)
+                calForm.WidgetState.SelectedDate = today;
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                int busyAgendaH = calForm.WidgetState.CalendarAgendaRect.Height;
+                Check(busyAgendaH > emptyAgendaH + 20,
+                    "Calendar populated date must expand agenda panel cleanly above compact empty-day height! empty=" + emptyAgendaH + " busy=" + busyAgendaH);
+
+                // Toggle the store-backed todo directly from Calendar (with 0 Todo cards open!)
+                var storeToggle = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|keep_td");
+                Point pt = new Point(storeToggle.Bounds.Left + storeToggle.Bounds.Width / 2, storeToggle.Bounds.Top + storeToggle.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, pt, false) &&
+                      reloaded.WidgetStore.TodoItems.Single(x => x.Id == "keep_td").Done,
+                    "Toggling a unified-store Todo directly from Calendar must update WidgetStore.TodoItems even with no Todo card open.");
+            }
+
+            // 3. Clock <-> Pomodoro smooth capsule & content slide animation
+            var clkCfg = new FenceConfig { Id = "u_clk_anim", Title = "时钟", CardKind = CardKinds.Clock, WidgetData = new WidgetCardData { ClockMode = "clock" } };
+            using (var clkForm = new FenceChromeForm(mgr, clkCfg))
+            {
+                clkForm.Size = new Size(260, 270);
+                using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    clkForm.DrawLayeredSurface(g);
+                Check(Math.Abs(clkForm.WidgetState.ClockTabAnimPos - 0f) < 0.01f, "Clock tab animation must initialize at 0.0 for clock mode.");
+
+                var pomoTab = clkForm.WidgetState.HitRegions.First(h => h.Action == "clock_mode" && h.TargetId == "pomodoro");
+                Point pt = new Point(pomoTab.Bounds.Left + pomoTab.Bounds.Width / 2, pomoTab.Bounds.Top + pomoTab.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(clkForm, mgr, clkForm.WidgetState, pt, false) &&
+                      clkForm.WidgetState.ClockTabAnimating && Math.Abs(clkForm.WidgetState.ClockTabAnimTarget - 1f) < 0.01f,
+                    "Switching to Pomodoro mode must start smooth ClockTabAnim transition toward 1.0.");
+
+                // Render mid-transition slide frame (t = 0.45) to verify simultaneous Clock + Pomodoro slide renders cleanly
+                clkForm.WidgetState.ClockTabAnimPos = 0.45f;
+                using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    clkForm.DrawLayeredSurface(g);
+            }
+
+            // 4. Note seamless in-place geometry & editing state
+            var noteCfg = new FenceConfig { Id = "u_note_edit", Title = "便签", CardKind = CardKinds.Note, WidgetData = new WidgetCardData { NoteText = "就地编辑验证" } };
+            using (var noteForm = new FenceChromeForm(mgr, noteCfg))
+            {
+                noteForm.Size = new Size(320, 260);
+                using (var bmp = new Bitmap(noteForm.Width, noteForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    noteForm.DrawLayeredSurface(g);
+                Check(noteForm.WidgetState.NoteBoxRect.Contains(noteForm.WidgetState.NoteTextRect) &&
+                      noteForm.WidgetState.NoteTextRect.Width > 80 && noteForm.WidgetState.NoteTextRect.Height > 60 &&
+                      noteForm.WidgetState.NoteFontPx >= 10.5f,
+                    "Note widget must expose exact in-place NoteTextRect nested cleanly inside NoteBoxRect.");
+
+                noteForm.WidgetState.IsEditingNote = true;
+                using (var bmp = new Bitmap(noteForm.Width, noteForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    noteForm.DrawLayeredSurface(g);
+            }
+
+            // 5. Countdown responsive rendering across compact, exact-user-bug 240x210, medium, and wide sizes
+            var cdCfg = new FenceConfig { Id = "u_cd_resp", Title = "倒数日", CardKind = CardKinds.Countdown, WidgetData = restoredCd };
+            Size[] cdSizes = { new Size(170, 170), new Size(240, 210), new Size(240, 250), new Size(360, 250) };
+            using (var cdForm = new FenceChromeForm(mgr, cdCfg))
+            {
+                foreach (Size sz in cdSizes)
+                {
+                    cdForm.Size = sz;
+                    using (var bmp = new Bitmap(sz.Width, sz.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        cdForm.DrawLayeredSurface(g);
+                    Check(cdForm.WidgetState.HitRegions.Any(h => h.Action == "cd_edit"),
+                        "Countdown at " + sz + " must render interactive hero card cleanly.");
+                }
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
             CheckTodoSchedulesAndCalendarIntegration(dir);
+            CheckUnifiedStoreTransitionsAndResponsiveFixes(dir);
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);
