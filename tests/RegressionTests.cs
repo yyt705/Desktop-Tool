@@ -69,6 +69,7 @@ namespace DeskFences
                 NativeMoveTests.Run(dir); Console.WriteLine("PASS native member positioning");
                 DragFrameTests.Run(dir); Console.WriteLine("PASS native two-fence drag, selection, clipping and outsider collisions");
                 WidgetCardTests.Run(dir); Console.WriteLine("PASS multi-function widget cards (calendar, todo, note, clock, countdown, sysmon)");
+                CompactLayoutTests.Run(dir); Console.WriteLine("PASS always-compact phone-folder layout, auto-backfill and multi-icon contiguous drag");
                 return 0;
             }
             catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }

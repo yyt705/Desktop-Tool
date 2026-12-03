@@ -23,11 +23,89 @@ namespace DeskFences
         public Point DropPoint { get { return _drop; } }
         public Point PressPoint { get { return _press; } }
         public string SingleAnchorId { get { return _origins.Count == 1 ? _anchor : null; } }
+        public string AnchorId { get { return _anchor; } }
+        public int OriginCount { get { return _origins.Count; } }
+
+        public List<string> GetOriginIds()
+        {
+            return new List<string>(_origins.Keys);
+        }
+
+        public Dictionary<string, Point> CopyOrigins()
+        {
+            return new Dictionary<string, Point>(_origins, StringComparer.OrdinalIgnoreCase);
+        }
 
         public bool TryGetOriginPosition(string identity, out Point origin)
         {
             origin = Point.Empty;
             return !string.IsNullOrEmpty(identity) && _origins.TryGetValue(identity, out origin);
+        }
+
+        public bool TryPeekGroupInsertionDrag(
+            IEnumerable<DesktopIconInfo> icons,
+            DesktopGridMetrics metrics,
+            long now,
+            out List<string> groupIds,
+            out string anchorId,
+            out Point dropPt,
+            out Dictionary<string, Point> originClientPositions,
+            out bool allMoved,
+            out bool waitingForSettle,
+            long minUnmovedSettleMs = 0)
+        {
+            groupIds = null;
+            anchorId = null;
+            dropPt = Point.Empty;
+            originClientPositions = null;
+            allMoved = false;
+            waitingForSettle = false;
+            if (_released < 0 || _origins.Count == 0 || string.IsNullOrEmpty(_anchor)) return false;
+            if (now - _released > 1200) { Cancel(); return false; }
+
+            int minDragPx = Math.Max(16, Math.Min(metrics.CellWidth, metrics.CellHeight) / 3);
+            if (Math.Abs(_delta.X) < minDragPx && Math.Abs(_delta.Y) < minDragPx)
+                return false;
+
+            bool anchorFoundAndSelected = false;
+            var matchedIds = new List<string>(_origins.Count);
+            var matchedOrigins = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+            int movedCount = 0;
+
+            foreach (var ic in icons)
+            {
+                if (string.IsNullOrEmpty(ic.Identity)) continue;
+                Point orig;
+                if (!_origins.TryGetValue(ic.Identity, out orig)) continue;
+                if (!ic.Selected)
+                {
+                    if (string.Equals(ic.Identity, _anchor, StringComparison.OrdinalIgnoreCase))
+                        return false;
+                    continue;
+                }
+                if (string.Equals(ic.Identity, _anchor, StringComparison.OrdinalIgnoreCase))
+                    anchorFoundAndSelected = true;
+                matchedIds.Add(ic.Identity);
+                matchedOrigins[ic.Identity] = orig;
+                if (ic.ClientPosition != orig)
+                    movedCount++;
+            }
+
+            if (!anchorFoundAndSelected || matchedIds.Count == 0)
+                return false;
+
+            allMoved = (movedCount == matchedIds.Count);
+            if (!allMoved && minUnmovedSettleMs > 0 && now >= _released && (now - _released) < minUnmovedSettleMs)
+            {
+                waitingForSettle = true;
+                return false;
+            }
+
+            groupIds = matchedIds;
+            anchorId = _anchor;
+            dropPt = _drop;
+            originClientPositions = matchedOrigins;
+            return true;
         }
 
         public bool TryPeekSingleInsertionDrag(
@@ -827,7 +905,7 @@ namespace DeskFences
                 _lastDesktopPressPt = point;
                 _desktopDrag.Begin(point, _inputSnapshot);
                 _desktopMarqueePending = !_desktopDrag.Pressed;
-                if (_desktopDrag.Pressed && _desktopDrag.SingleAnchorId != null)
+                if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
                     _uiInvoker.BeginInvoke((Action)StartDragInsertionPreview);
                 int sequence = _pressSequence;
                 _uiInvoker.BeginInvoke((Action)(() =>
@@ -840,7 +918,7 @@ namespace DeskFences
                     {
                         _inputSnapshot = icons;
                         _desktopDrag.Begin(point, icons);
-                        if (_desktopDrag.Pressed && _desktopDrag.SingleAnchorId != null)
+                        if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
                             StartDragInsertionPreview();
                         else
                             StopDragInsertionPreview();
@@ -1220,8 +1298,10 @@ namespace DeskFences
 
         private void OnDragPreviewTimerTick(object sender, EventArgs e)
         {
+            bool allowPreview = _desktopDrag.Pressed &&
+                (!string.IsNullOrEmpty(_desktopDrag.SingleAnchorId) || (CompactFenceIcons && _desktopDrag.OriginCount >= 1));
             if (_exiting || !DesktopReady || _isMutatingFence || _isDrawingRegion ||
-                !_desktopDrag.Pressed || string.IsNullOrEmpty(_desktopDrag.SingleAnchorId) ||
+                !allowPreview ||
                 (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) == 0)
             {
                 StopDragInsertionPreview();
@@ -1241,17 +1321,48 @@ namespace DeskFences
                 return;
             }
 
-            string anchorId = _desktopDrag.SingleAnchorId;
-            Point? originCell = null;
-            Point originKnown;
-            if (_knownIconCells.TryGetValue(anchorId, out originKnown))
-                originCell = originKnown;
-
-            InFenceInsertionPlan plan = FindInFenceInsertionPlanForDrop(Config.Fences, anchorId, cur, _inputSnapshot, _lastGridMetrics, originCell);
-            if (plan == null || plan.MovedCells.Count == 0 || plan.TargetFence == null)
+            InFenceInsertionPlan plan;
+            if (CompactFenceIcons)
             {
-                ClearAllInsertionIndicators();
-                return;
+                var dragIds = _desktopDrag.GetOriginIds();
+                var activeFences = DisplayProfileManager.GetActiveFences(Config.Fences);
+                var previewOwners = new Dictionary<string, FenceConfig>(StringComparer.OrdinalIgnoreCase);
+                foreach (var fc in activeFences)
+                {
+                    if (fc == null || fc.IsWidgetCard || fc.MemberIconIds == null) continue;
+                    foreach (string mid in fc.MemberIconIds)
+                        if (!string.IsNullOrEmpty(mid)) previewOwners[mid] = fc;
+                }
+                plan = FindCompactGroupInsertionPlanForDrop(
+                    activeFences,
+                    dragIds,
+                    cur,
+                    _inputSnapshot,
+                    _lastGridMetrics,
+                    _knownIconCells,
+                    _desktopDrag.AnchorId,
+                    FindFenceVisualBodyAt(cur),
+                    previewOwners);
+                if (plan == null || !plan.HasOrderOrSlotChange || plan.TargetFence == null)
+                {
+                    ClearAllInsertionIndicators();
+                    return;
+                }
+            }
+            else
+            {
+                string anchorId = _desktopDrag.SingleAnchorId;
+                Point? originCell = null;
+                Point originKnown;
+                if (_knownIconCells.TryGetValue(anchorId, out originKnown))
+                    originCell = originKnown;
+
+                plan = FindInFenceInsertionPlanForDrop(Config.Fences, anchorId, cur, _inputSnapshot, _lastGridMetrics, originCell);
+                if (plan == null || plan.MovedCells.Count == 0 || plan.TargetFence == null)
+                {
+                    ClearAllInsertionIndicators();
+                    return;
+                }
             }
 
             FenceChromeForm form;
@@ -1336,8 +1447,9 @@ namespace DeskFences
                     {
                         rowIconTops.Add(ic.IconBounds.Top);
                         rowIconBots.Add(ic.IconBounds.Bottom);
-                        bool isDragged = !string.IsNullOrEmpty(plan.DraggedId) &&
-                            string.Equals(ic.Identity, plan.DraggedId, StringComparison.OrdinalIgnoreCase);
+                        bool isDragged = (!string.IsNullOrEmpty(plan.DraggedId) &&
+                            string.Equals(ic.Identity, plan.DraggedId, StringComparison.OrdinalIgnoreCase)) ||
+                            (plan.DraggedIds != null && plan.DraggedIds.Contains(ic.Identity));
                         if (!isDragged)
                         {
                             if (c == seamCol - 1) leftNeighbor = ic;
@@ -1359,7 +1471,7 @@ namespace DeskFences
             {
                 screenX = (leftNeighbor.Value.IconBounds.Right + rightNeighbor.Value.IconBounds.Left) / 2;
             }
-            else if (leftNeighbor.HasValue && seamCol > innerRightCol)
+            else if (leftNeighbor.HasValue && (seamCol > innerRightCol || plan.IsCompactPlan))
             {
                 int halfGap = Math.Max(6, (m.CellWidth - leftNeighbor.Value.IconBounds.Width) / 2);
                 screenX = leftNeighbor.Value.IconBounds.Right + halfGap;
@@ -1414,11 +1526,382 @@ namespace DeskFences
         {
             public FenceConfig TargetFence;
             public string DraggedId;
+            public HashSet<string> DraggedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            public List<string> AdoptedDraggedIds = new List<string>();
+            public List<string> OverflowDraggedIds = new List<string>();
+            public List<string> FinalOrderedMemberIds = new List<string>();
             public Point InsertCell;
             public int VisualSeamCol;
             public int VisualSeamRow;
             public bool IsFullFence;
+            public bool IsCompactPlan;
+            public bool HasOrderOrSlotChange;
             public Dictionary<string, Point> MovedCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static FenceConfig FindCompactTargetFenceForDrop(
+            IEnumerable<FenceConfig> fences,
+            Point dropPt,
+            DesktopGridMetrics m,
+            FenceConfig dropBodyFence = null)
+        {
+            if (fences == null || m.CellWidth <= 0 || m.CellHeight <= 0)
+                return null;
+            if (dropBodyFence != null && !dropBodyFence.IsWidgetCard && !dropBodyFence.IsParkedOnCurrentDisplay)
+                return dropBodyFence;
+            foreach (var f in fences)
+            {
+                if (f == null || f.IsWidgetCard || f.IsParkedOnCurrentDisplay) continue;
+                int innerLeftCol = f.OuterCol + 1;
+                int innerTopRow = f.OuterRow + 1;
+                int innerCols = Math.Max(1, f.OuterCols - 2);
+                int innerRows = Math.Max(1, f.OuterRows - 2);
+                double fx = (dropPt.X - (m.OriginX + innerLeftCol * m.CellWidth)) / (double)m.CellWidth;
+                double fy = (dropPt.Y - (m.OriginY + innerTopRow * m.CellHeight)) / (double)m.CellHeight;
+                if (fx >= -0.25 && fx <= innerCols + 0.25 && fy >= -0.15 && fy <= innerRows + 0.15)
+                    return f;
+            }
+            return null;
+        }
+
+        internal static InFenceInsertionPlan FindCompactGroupInsertionPlanForDrop(
+            IEnumerable<FenceConfig> fences,
+            IList<string> draggedIds,
+            Point dropPt,
+            List<DesktopIconInfo> allIcons,
+            DesktopGridMetrics m,
+            Dictionary<string, Point> originCells = null,
+            string anchorId = null,
+            FenceConfig dropBodyFence = null,
+            Dictionary<string, FenceConfig> ownerMap = null)
+        {
+            if (fences == null || draggedIds == null || draggedIds.Count == 0 ||
+                allIcons == null || m.CellWidth <= 0 || m.CellHeight <= 0)
+                return null;
+            FenceConfig target = FindCompactTargetFenceForDrop(fences, dropPt, m, dropBodyFence);
+            if (target == null) return null;
+            return TryComputeCompactGroupInsertion(target, draggedIds, dropPt, allIcons, m, originCells, anchorId, dropBodyFence, ownerMap);
+        }
+
+        private sealed class CompactStationaryEntry
+        {
+            public DesktopIconInfo Icon;
+            public int SlotIdx;
+            public int Row;
+            public int Col;
+            public int MemberIndex;
+        }
+
+        /// <summary>
+        /// Phone-folder always-compact single/multi-icon insertion & group reorder planner:
+        /// Treats all dragged icons (1 or multiple selected icons) as ONE ordered contiguous block
+        /// (preserving pre-drag row-major reading order), closes all vacated gaps in the fence,
+        /// and inserts the entire block contiguously at the cursor's target insertion index.
+        /// Works for intra-fence reorder (even 100% full fences), empty-fence drop, append-at-end,
+        /// and multi-icon drag-in from loose desktop or another fence.
+        /// </summary>
+        internal static InFenceInsertionPlan TryComputeCompactGroupInsertion(
+            FenceConfig fence,
+            IList<string> draggedIds,
+            Point dropPt,
+            List<DesktopIconInfo> allIcons,
+            DesktopGridMetrics m,
+            Dictionary<string, Point> originCells = null,
+            string anchorId = null,
+            FenceConfig dropBodyFence = null,
+            Dictionary<string, FenceConfig> ownerMap = null)
+        {
+            if (fence == null || fence.IsWidgetCard || fence.IsParkedOnCurrentDisplay ||
+                draggedIds == null || draggedIds.Count == 0 || allIcons == null ||
+                m.CellWidth <= 0 || m.CellHeight <= 0)
+                return null;
+
+            int innerLeftCol = fence.OuterCol + 1;
+            int innerTopRow = fence.OuterRow + 1;
+            int innerCols = Math.Max(1, fence.OuterCols - 2);
+            int innerRows = Math.Max(1, fence.OuterRows - 2);
+            int cap = innerCols * innerRows;
+            if (cap < 1) return null;
+
+            double fx = (dropPt.X - (m.OriginX + innerLeftCol * m.CellWidth)) / (double)m.CellWidth;
+            double fy = (dropPt.Y - (m.OriginY + innerTopRow * m.CellHeight)) / (double)m.CellHeight;
+            bool inBody = (dropBodyFence != null && string.Equals(dropBodyFence.Id, fence.Id, StringComparison.Ordinal));
+            bool inMargin = (fx >= -0.25 && fx <= innerCols + 0.25 && fy >= -0.15 && fy <= innerRows + 0.15);
+            if (!inBody && !inMargin) return null;
+
+            int relRow = Math.Max(0, Math.Min(innerRows - 1, (int)Math.Floor(fy)));
+            double clampedFx = Math.Max(0.0, Math.Min(innerCols - 0.0001, fx));
+            int rawCol = Math.Max(0, Math.Min(innerCols - 1, (int)Math.Floor(clampedFx)));
+            double frac = clampedFx - rawCol;
+
+            var draggedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string id in draggedIds)
+            {
+                if (!string.IsNullOrEmpty(id))
+                    draggedSet.Add(id);
+            }
+            if (draggedSet.Count == 0) return null;
+
+            // Member list reading order tie-breaker
+            var memberIndexMap = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (fence.MemberIconIds != null)
+            {
+                for (int i = 0; i < fence.MemberIconIds.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(fence.MemberIconIds[i]) && !memberIndexMap.ContainsKey(fence.MemberIconIds[i]))
+                        memberIndexMap[fence.MemberIconIds[i]] = i;
+                }
+            }
+
+            var draggedIcons = new List<DesktopIconInfo>(draggedSet.Count);
+            var stationaryList = new List<CompactStationaryEntry>();
+            var slotVisuallyOccupied = new bool[cap];
+            int lastVisOccIdx = -1;
+
+            foreach (var ic in allIcons)
+            {
+                if (string.IsNullOrEmpty(ic.Identity)) continue;
+                if (draggedSet.Contains(ic.Identity))
+                {
+                    draggedIcons.Add(ic);
+                    Point preCell;
+                    int pc, pr;
+                    if (originCells != null && originCells.TryGetValue(ic.Identity, out preCell))
+                    {
+                        pc = preCell.X;
+                        pr = preCell.Y;
+                    }
+                    else
+                    {
+                        pc = ic.GridCol(m);
+                        pr = ic.GridRow(m);
+                    }
+                    int drc = pc - innerLeftCol;
+                    int drr = pr - innerTopRow;
+                    if (drc >= 0 && drc < innerCols && drr >= 0 && drr < innerRows)
+                    {
+                        int preIdx = drr * innerCols + drc;
+                        slotVisuallyOccupied[preIdx] = true;
+                        if (preIdx > lastVisOccIdx) lastVisOccIdx = preIdx;
+                    }
+                    continue;
+                }
+
+                bool belongsToFence;
+                int c = ic.GridCol(m);
+                int r = ic.GridRow(m);
+                int rc = c - innerLeftCol;
+                int rr = r - innerTopRow;
+                bool inInner = (rc >= 0 && rc < innerCols && rr >= 0 && rr < innerRows);
+                if (ownerMap != null)
+                {
+                    FenceConfig ow;
+                    belongsToFence = ownerMap.TryGetValue(ic.Identity, out ow) && ow == fence;
+                }
+                else
+                {
+                    belongsToFence = inInner;
+                }
+                if (!belongsToFence) continue;
+
+                int slotIdx = inInner ? (rr * innerCols + rc) : cap;
+                if (inInner)
+                {
+                    slotVisuallyOccupied[slotIdx] = true;
+                    if (slotIdx > lastVisOccIdx) lastVisOccIdx = slotIdx;
+                }
+                int mIdx;
+                if (!memberIndexMap.TryGetValue(ic.Identity, out mIdx)) mIdx = int.MaxValue;
+                stationaryList.Add(new CompactStationaryEntry
+                {
+                    Icon = ic,
+                    SlotIdx = slotIdx,
+                    Row = r,
+                    Col = c,
+                    MemberIndex = mIdx
+                });
+            }
+
+            if (draggedIcons.Count == 0) return null;
+
+            stationaryList.Sort((a, b) =>
+            {
+                int cmp = a.SlotIdx.CompareTo(b.SlotIdx);
+                if (cmp != 0) return cmp;
+                cmp = a.Row.CompareTo(b.Row);
+                if (cmp != 0) return cmp;
+                cmp = a.Col.CompareTo(b.Col);
+                if (cmp != 0) return cmp;
+                cmp = a.MemberIndex.CompareTo(b.MemberIndex);
+                if (cmp != 0) return cmp;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Icon.Identity, b.Icon.Identity);
+            });
+
+            // Sort dragged group in exact pre-drag row-major reading order (top-to-bottom, left-to-right)
+            Func<DesktopIconInfo, Point> getPreCell = ic =>
+            {
+                Point oc;
+                if (originCells != null && originCells.TryGetValue(ic.Identity, out oc))
+                    return oc;
+                return new Point(ic.GridCol(m), ic.GridRow(m));
+            };
+            draggedIcons.Sort((a, b) =>
+            {
+                Point pa = getPreCell(a);
+                Point pb = getPreCell(b);
+                int cmp = pa.Y.CompareTo(pb.Y);
+                if (cmp != 0) return cmp;
+                cmp = pa.X.CompareTo(pb.X);
+                if (cmp != 0) return cmp;
+                cmp = a.ClientPosition.Y.CompareTo(b.ClientPosition.Y);
+                if (cmp != 0) return cmp;
+                cmp = a.ClientPosition.X.CompareTo(b.ClientPosition.X);
+                if (cmp != 0) return cmp;
+                return StringComparer.OrdinalIgnoreCase.Compare(a.Identity, b.Identity);
+            });
+
+            // Enforce fence inner capacity: existing stationary members are never evicted
+            int fitCount = Math.Max(0, cap - stationaryList.Count);
+            if (fitCount == 0) return null;
+
+            List<DesktopIconInfo> adoptedGroup;
+            var overflowIds = new List<string>();
+            if (draggedIcons.Count <= fitCount)
+            {
+                adoptedGroup = draggedIcons;
+            }
+            else
+            {
+                // Prioritize the anchor icon the user grabbed, plus earliest reading-order peers up to fitCount,
+                // then keep the adopted subset in strict reading order.
+                var chosenSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (!string.IsNullOrEmpty(anchorId) &&
+                    draggedIcons.Any(x => string.Equals(x.Identity, anchorId, StringComparison.OrdinalIgnoreCase)))
+                {
+                    chosenSet.Add(anchorId);
+                }
+                for (int i = 0; i < draggedIcons.Count && chosenSet.Count < fitCount; i++)
+                    chosenSet.Add(draggedIcons[i].Identity);
+
+                adoptedGroup = new List<DesktopIconInfo>(fitCount);
+                for (int i = 0; i < draggedIcons.Count; i++)
+                {
+                    if (chosenSet.Contains(draggedIcons[i].Identity))
+                        adoptedGroup.Add(draggedIcons[i]);
+                    else
+                        overflowIds.Add(draggedIcons[i].Identity);
+                }
+            }
+
+            // Determine raw insertion index & crisp visual seam position from cursor location
+            int curIdx = relRow * innerCols + rawCol;
+            int rawInsertBeforeIdx;
+            int seamCol;
+            int seamRow;
+            if (slotVisuallyOccupied[curIdx])
+            {
+                if (frac < 0.50)
+                {
+                    rawInsertBeforeIdx = curIdx;
+                    seamCol = innerLeftCol + rawCol;
+                    seamRow = innerTopRow + relRow;
+                }
+                else
+                {
+                    rawInsertBeforeIdx = curIdx + 1;
+                    seamCol = innerLeftCol + rawCol + 1;
+                    seamRow = innerTopRow + relRow;
+                }
+            }
+            else
+            {
+                rawInsertBeforeIdx = curIdx;
+                if (curIdx > lastVisOccIdx)
+                {
+                    if (lastVisOccIdx < 0)
+                    {
+                        seamCol = innerLeftCol;
+                        seamRow = innerTopRow;
+                    }
+                    else if (lastVisOccIdx + 1 < cap)
+                    {
+                        int appendIdx = lastVisOccIdx + 1;
+                        seamCol = innerLeftCol + (appendIdx % innerCols);
+                        seamRow = innerTopRow + (appendIdx / innerCols);
+                    }
+                    else
+                    {
+                        seamCol = innerLeftCol + innerCols;
+                        seamRow = innerTopRow + innerRows - 1;
+                    }
+                }
+                else
+                {
+                    seamCol = innerLeftCol + rawCol;
+                    seamRow = innerTopRow + relRow;
+                }
+            }
+
+            // Count stationary members strictly before rawInsertBeforeIdx -> exact compact insertion index!
+            int compactInsertIdx = 0;
+            for (int i = 0; i < stationaryList.Count; i++)
+            {
+                if (stationaryList[i].SlotIdx < rawInsertBeforeIdx)
+                    compactInsertIdx++;
+            }
+            compactInsertIdx = Math.Max(0, Math.Min(stationaryList.Count, compactInsertIdx));
+
+            // Assemble final compacted reading-order sequence with the entire adopted group contiguous!
+            var finalOrder = new List<DesktopIconInfo>(stationaryList.Count + adoptedGroup.Count);
+            for (int i = 0; i < compactInsertIdx; i++)
+                finalOrder.Add(stationaryList[i].Icon);
+            for (int i = 0; i < adoptedGroup.Count; i++)
+                finalOrder.Add(adoptedGroup[i]);
+            for (int i = compactInsertIdx; i < stationaryList.Count; i++)
+                finalOrder.Add(stationaryList[i].Icon);
+
+            string effectiveAnchor = !string.IsNullOrEmpty(anchorId) &&
+                adoptedGroup.Any(x => string.Equals(x.Identity, anchorId, StringComparison.OrdinalIgnoreCase))
+                ? anchorId
+                : adoptedGroup[0].Identity;
+
+            int firstAdoptedSlot = Math.Min(cap - 1, compactInsertIdx);
+            var plan = new InFenceInsertionPlan
+            {
+                TargetFence = fence,
+                DraggedId = effectiveAnchor,
+                InsertCell = new Point(innerLeftCol + (firstAdoptedSlot % innerCols), innerTopRow + (firstAdoptedSlot / innerCols)),
+                VisualSeamCol = seamCol,
+                VisualSeamRow = seamRow,
+                IsFullFence = (stationaryList.Count + adoptedGroup.Count >= cap),
+                IsCompactPlan = true
+            };
+            foreach (var ic in adoptedGroup)
+            {
+                plan.DraggedIds.Add(ic.Identity);
+                plan.AdoptedDraggedIds.Add(ic.Identity);
+            }
+            plan.OverflowDraggedIds.AddRange(overflowIds);
+
+            bool hasChange = false;
+            var adoptedSet = new HashSet<string>(plan.AdoptedDraggedIds, StringComparer.OrdinalIgnoreCase);
+            for (int k = 0; k < Math.Min(finalOrder.Count, cap); k++)
+            {
+                var ic = finalOrder[k];
+                Point dest = new Point(innerLeftCol + (k % innerCols), innerTopRow + (k / innerCols));
+                plan.FinalOrderedMemberIds.Add(ic.Identity);
+
+                Point preCell = adoptedSet.Contains(ic.Identity) ? getPreCell(ic) : new Point(ic.GridCol(m), ic.GridRow(m));
+                if (!fence.IsInInnerRect(preCell.X, preCell.Y) || preCell.X != dest.X || preCell.Y != dest.Y)
+                    hasChange = true;
+
+                // Always include adopted dragged icons in MovedCells so off-grid drops snap cleanly onto the exact grid,
+                // and include every stationary icon whose slot shifted.
+                if (adoptedSet.Contains(ic.Identity) || ic.GridCol(m) != dest.X || ic.GridRow(m) != dest.Y)
+                    plan.MovedCells[ic.Identity] = dest;
+            }
+            plan.HasOrderOrSlotChange = hasChange;
+            return plan;
         }
 
         internal static InFenceInsertionPlan FindInFenceInsertionPlanForDrop(
@@ -1681,6 +2164,110 @@ namespace DeskFences
                 plan.MovedCells[draggedId] = plan.InsertCell;
             }
             return plan;
+        }
+
+        public static bool FindFirstFreeInnerCellRowMajor(
+            FenceConfig fence,
+            HashSet<long> occupied,
+            out Point bestCell)
+        {
+            bestCell = Point.Empty;
+            if (fence == null) return false;
+            Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
+            for (int r = fence.OuterRow + 1; r < fence.OuterRow + fence.OuterRows - 1; r++)
+            {
+                for (int c = fence.OuterCol + 1; c < fence.OuterCol + fence.OuterCols - 1; c++)
+                {
+                    if (occupied != null && occupied.Contains(keyOf(c, r))) continue;
+                    bestCell = new Point(c, r);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool SyncFenceMemberOrder(FenceConfig fence, IList<string> orderedPresentIds)
+        {
+            if (fence == null || orderedPresentIds == null) return false;
+            if (fence.MemberIconIds == null) fence.MemberIconIds = new List<string>();
+            var newList = new List<string>(Math.Max(orderedPresentIds.Count, fence.MemberIconIds.Count));
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < orderedPresentIds.Count; i++)
+            {
+                string id = orderedPresentIds[i];
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                    newList.Add(id);
+            }
+            // Preserve any absent/transiently-missing member IDs still protected by DesktopMembership
+            for (int i = 0; i < fence.MemberIconIds.Count; i++)
+            {
+                string id = fence.MemberIconIds[i];
+                if (!string.IsNullOrEmpty(id) && seen.Add(id))
+                    newList.Add(id);
+            }
+            if (newList.Count == fence.MemberIconIds.Count)
+            {
+                bool same = true;
+                for (int i = 0; i < newList.Count; i++)
+                {
+                    if (!string.Equals(newList[i], fence.MemberIconIds[i], StringComparison.OrdinalIgnoreCase))
+                    {
+                        same = false;
+                        break;
+                    }
+                }
+                if (same) return false;
+            }
+            fence.MemberIconIds.Clear();
+            fence.MemberIconIds.AddRange(newList);
+            return true;
+        }
+
+        private static void UpsertCompactedIconTrack(
+            List<IconSlideTrack> immediateTracks,
+            List<IconSlideTrack> animTracks,
+            DesktopIconInfo ic,
+            Point destCell,
+            DesktopGridMetrics m)
+        {
+            int curCol = ic.GridCol(m);
+            int curRow = ic.GridRow(m);
+            Point targetPos = new Point(
+                ic.ClientPosition.X + (destCell.X - curCol) * m.CellWidth,
+                ic.ClientPosition.Y + (destCell.Y - curRow) * m.CellHeight);
+
+            for (int i = 0; i < immediateTracks.Count; i++)
+            {
+                if (string.Equals(immediateTracks[i].IconInfo.Identity, ic.Identity, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetPos == immediateTracks[i].StartPos)
+                        immediateTracks.RemoveAt(i);
+                    else
+                        immediateTracks[i].TargetPos = targetPos;
+                    return;
+                }
+            }
+            for (int i = 0; i < animTracks.Count; i++)
+            {
+                if (string.Equals(animTracks[i].IconInfo.Identity, ic.Identity, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (targetPos == animTracks[i].StartPos)
+                        animTracks.RemoveAt(i);
+                    else
+                        animTracks[i].TargetPos = targetPos;
+                    return;
+                }
+            }
+            if (destCell.X != curCol || destCell.Y != curRow)
+            {
+                animTracks.Add(new IconSlideTrack
+                {
+                    IconInfo = ic,
+                    StartPos = ic.ClientPosition,
+                    TargetPos = targetPos,
+                    LastSentPos = ic.ClientPosition
+                });
+            }
         }
 
         public static bool FindNearestFreeInnerCell(
@@ -3724,6 +4311,7 @@ namespace DeskFences
         internal bool IsHiddenByUser { get { return _fencesHiddenByUser; } }
         internal bool AutoSyncStyleTransparency { get { return Config == null || Config.AutoSyncStyleTransparency; } }
         internal bool AllowSqueezeOnCreate { get { return Config == null || Config.AllowSqueezeOnCreate; } }
+        internal bool CompactFenceIcons { get { return Config != null && Config.CompactFenceIcons; } }
         internal bool IsStartupEnabledPublic() { return IsStartupEnabled(); }
         internal void OpenConfigFolderPublic() { OpenConfigFolder(); }
 
@@ -3762,6 +4350,19 @@ namespace DeskFences
             Config.AllowSqueezeOnCreate = enabled;
             if (!_exiting) SaveConfig();
             RefreshSettingsWindowIfOpen();
+        }
+
+        internal void SetCompactFenceIcons(bool enabled)
+        {
+            if (Config == null) return;
+            if (Config.CompactFenceIcons == enabled) return;
+            Config.CompactFenceIcons = enabled;
+            if (!_exiting) SaveConfig();
+            RefreshSettingsWindowIfOpen();
+            if (enabled && DesktopReady && !_isMutatingFence && !_isEnforcing)
+            {
+                EnforceAllRules(false, true);
+            }
         }
 
         internal bool SetStartupEnabled(bool enabled)
@@ -5884,40 +6485,139 @@ namespace DeskFences
                 var dragged = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 var dragDropPoints = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
                 var dragOriginPositions = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                InFenceInsertionPlan activeInsertionPlan = null;
+                var compactMovedGroups = new List<Tuple<List<string>, string, Point>>();
+                var waitingCompactGestures = new HashSet<DesktopDragGesture>();
+
                 if (allowManualMembershipChange)
                 {
+                    long minUnmovedSettleMs = _controller.IsOutOfProcessHost() ? 90 : 0;
+
+                    // When always-compact mode is ON and a pending drag drop targets an icon fence,
+                    // consume the entire selected icon group atomically BEFORE MovedItems so that
+                    // even if Explorer bounces 1 or all items in a multi-icon drag, the entire group
+                    // moves together contiguously in exact reading order!
+                    if (Config.CompactFenceIcons)
+                    {
+                        Func<DesktopDragGesture, bool> tryConsumeCompactGroup = g =>
+                        {
+                            if (g == null || !g.HasPendingRelease || activeInsertionPlan != null) return false;
+                            FenceConfig targetFence = FindCompactTargetFenceForDrop(activeFences, g.DropPoint, m, FindFenceVisualBodyAt(g.DropPoint));
+                            if (targetFence == null) return false;
+
+                            List<string> gIds;
+                            string gAnchor;
+                            Point gDrop;
+                            Dictionary<string, Point> gOrigins;
+                            bool gAllMoved;
+                            bool gWaiting;
+                            if (!g.TryPeekGroupInsertionDrag(icons, m, nowMs, out gIds, out gAnchor, out gDrop, out gOrigins, out gAllMoved, out gWaiting, minUnmovedSettleMs))
+                            {
+                                if (gWaiting) waitingCompactGestures.Add(g);
+                                return false;
+                            }
+
+                            var originCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                            foreach (string id in gIds)
+                            {
+                                Point knownCell;
+                                if (_knownIconCells.TryGetValue(id, out knownCell))
+                                {
+                                    originCells[id] = knownCell;
+                                }
+                                else
+                                {
+                                    Point origClient;
+                                    var draggedIc = icons.FirstOrDefault(x => string.Equals(x.Identity, id, StringComparison.OrdinalIgnoreCase));
+                                    if (!string.IsNullOrEmpty(draggedIc.Identity) && gOrigins != null && gOrigins.TryGetValue(id, out origClient))
+                                    {
+                                        int ddx = origClient.X - draggedIc.ClientPosition.X;
+                                        int ddy = origClient.Y - draggedIc.ClientPosition.Y;
+                                        var origMock = draggedIc;
+                                        origMock.ScreenBounds.Offset(ddx, ddy);
+                                        originCells[id] = new Point(origMock.GridCol(m), origMock.GridRow(m));
+                                    }
+                                }
+                            }
+
+                            var probePlan = TryComputeCompactGroupInsertion(
+                                targetFence, gIds, gDrop, icons, m, originCells, gAnchor, FindFenceVisualBodyAt(gDrop), ownerMap);
+                            if (probePlan == null) return false;
+
+                            g.Cancel();
+                            foreach (string id in gIds)
+                            {
+                                dragged.Add(id);
+                                dragDropPoints[id] = gDrop;
+                                Point oc;
+                                if (gOrigins != null && gOrigins.TryGetValue(id, out oc))
+                                    dragOriginPositions[id] = oc;
+                            }
+                            activeInsertionPlan = probePlan;
+                            return true;
+                        };
+
+                        if (_pendingCompletedDrags != null && _pendingCompletedDrags.Count > 0)
+                        {
+                            for (int gi = _pendingCompletedDrags.Count - 1; gi >= 0 && activeInsertionPlan == null; gi--)
+                            {
+                                var g = _pendingCompletedDrags[gi];
+                                tryConsumeCompactGroup(g);
+                                if (!g.HasPendingRelease)
+                                    _pendingCompletedDrags.RemoveAt(gi);
+                            }
+                        }
+                        if (activeInsertionPlan == null && _desktopDrag != null)
+                            tryConsumeCompactGroup(_desktopDrag);
+                    }
+
                     if (_pendingCompletedDrags != null && _pendingCompletedDrags.Count > 0)
                     {
                         for (int gi = _pendingCompletedDrags.Count - 1; gi >= 0; gi--)
                         {
                             var g = _pendingCompletedDrags[gi];
+                            if (waitingCompactGestures.Contains(g)) continue;
                             Point gp = g.DropPoint;
-                            string singleBefore = g.SingleAnchorId;
-                            Point singleOrigin = Point.Empty;
-                            bool hasSingleOrigin = singleBefore != null && g.TryGetOriginPosition(singleBefore, out singleOrigin);
-                            foreach (string id in g.MovedItems(icons, m, nowMs))
+                            string gAnchorBefore = g.AnchorId;
+                            var gOriginsBefore = g.CopyOrigins();
+                            var movedHere = g.MovedItems(icons, m, nowMs);
+                            if (movedHere.Count > 0)
                             {
-                                dragged.Add(id);
-                                dragDropPoints[id] = gp;
-                                if (hasSingleOrigin && string.Equals(id, singleBefore, StringComparison.OrdinalIgnoreCase))
-                                    dragOriginPositions[id] = singleOrigin;
+                                var groupList = new List<string>(movedHere.Count);
+                                foreach (string id in movedHere)
+                                {
+                                    dragged.Add(id);
+                                    dragDropPoints[id] = gp;
+                                    groupList.Add(id);
+                                    Point origPos;
+                                    if (gOriginsBefore.TryGetValue(id, out origPos))
+                                        dragOriginPositions[id] = origPos;
+                                }
+                                compactMovedGroups.Add(Tuple.Create(groupList, gAnchorBefore, gp));
                             }
                             if (!g.HasPendingRelease)
                                 _pendingCompletedDrags.RemoveAt(gi);
                         }
                     }
-                    if (_desktopDrag != null)
+                    if (_desktopDrag != null && !waitingCompactGestures.Contains(_desktopDrag))
                     {
                         Point curDropPt = _desktopDrag.DropPoint;
-                        string singleBefore = _desktopDrag.SingleAnchorId;
-                        Point singleOrigin = Point.Empty;
-                        bool hasSingleOrigin = singleBefore != null && _desktopDrag.TryGetOriginPosition(singleBefore, out singleOrigin);
-                        foreach (string id in _desktopDrag.MovedItems(icons, m, nowMs))
+                        string gAnchorBefore = _desktopDrag.AnchorId;
+                        var gOriginsBefore = _desktopDrag.CopyOrigins();
+                        var movedHere = _desktopDrag.MovedItems(icons, m, nowMs);
+                        if (movedHere.Count > 0)
                         {
-                            dragged.Add(id);
-                            dragDropPoints[id] = curDropPt;
-                            if (hasSingleOrigin && string.Equals(id, singleBefore, StringComparison.OrdinalIgnoreCase))
-                                dragOriginPositions[id] = singleOrigin;
+                            var groupList = new List<string>(movedHere.Count);
+                            foreach (string id in movedHere)
+                            {
+                                dragged.Add(id);
+                                dragDropPoints[id] = curDropPt;
+                                groupList.Add(id);
+                                Point origPos;
+                                if (gOriginsBefore.TryGetValue(id, out origPos))
+                                    dragOriginPositions[id] = origPos;
+                            }
+                            compactMovedGroups.Add(Tuple.Create(groupList, gAnchorBefore, curDropPt));
                         }
                     }
 
@@ -5926,9 +6626,8 @@ namespace DeskFences
                     // detect and honor the in-fence insertion cleanly!
                     // On real out-of-process Explorer, wait 90ms before treating an UNMOVED icon as bounced so we NEVER
                     // fire reflow at t=1ms BEFORE Explorer's OLE DoDragDrop commits and kicks the icon outside the fence!
-                    if (dragged.Count == 0)
+                    if (!Config.CompactFenceIcons && dragged.Count == 0)
                     {
-                        long minUnmovedSettleMs = _controller.IsOutOfProcessHost() ? 90 : 0;
                         Action<DesktopDragGesture> tryConsumeBounced = g =>
                         {
                             if (g == null || dragged.Count > 0) return;
@@ -5963,9 +6662,56 @@ namespace DeskFences
                     }
                 }
 
-                // Phone-style single-icon insertion & reflow inside a fence (e.g. dropping between two adjacent icons)
-                InFenceInsertionPlan activeInsertionPlan = null;
-                if (allowManualMembershipChange && dragged.Count == 1)
+                // Compact mode fallback for short drags (< minDragPx) that Explorer still moved into a compact fence
+                if (allowManualMembershipChange && Config.CompactFenceIcons && activeInsertionPlan == null && compactMovedGroups.Count > 0)
+                {
+                    foreach (var grp in compactMovedGroups)
+                    {
+                        var originCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                        foreach (string id in grp.Item1)
+                        {
+                            Point knownCell;
+                            if (_knownIconCells.TryGetValue(id, out knownCell))
+                                originCells[id] = knownCell;
+                        }
+                        var plan = FindCompactGroupInsertionPlanForDrop(
+                            activeFences, grp.Item1, grp.Item3, icons, m, originCells, grp.Item2, FindFenceVisualBodyAt(grp.Item3), ownerMap);
+                        if (plan != null)
+                        {
+                            activeInsertionPlan = plan;
+                            break;
+                        }
+                    }
+                }
+
+                // Apply membership & exact reading-order updates for an active compact group insertion plan
+                if (activeInsertionPlan != null && activeInsertionPlan.IsCompactPlan && activeInsertionPlan.TargetFence != null)
+                {
+                    foreach (string adoptedId in activeInsertionPlan.AdoptedDraggedIds)
+                    {
+                        FenceConfig parkedPrev;
+                        if (parkedOwnerMap.TryGetValue(adoptedId, out parkedPrev) && parkedPrev != activeInsertionPlan.TargetFence)
+                        {
+                            parkedPrev.MemberIconIds.RemoveAll(n => string.Equals(n, adoptedId, StringComparison.OrdinalIgnoreCase));
+                            parkedOwnerMap.Remove(adoptedId);
+                            configDirty = true;
+                        }
+                        FenceConfig prevOwner;
+                        ownerMap.TryGetValue(adoptedId, out prevOwner);
+                        if (prevOwner != activeInsertionPlan.TargetFence)
+                        {
+                            if (prevOwner != null)
+                                prevOwner.MemberIconIds.RemoveAll(n => string.Equals(n, adoptedId, StringComparison.OrdinalIgnoreCase));
+                            ownerMap[adoptedId] = activeInsertionPlan.TargetFence;
+                            configDirty = true;
+                        }
+                    }
+                    if (SyncFenceMemberOrder(activeInsertionPlan.TargetFence, activeInsertionPlan.FinalOrderedMemberIds))
+                        configDirty = true;
+                }
+
+                // Free-grid mode: phone-style single-icon insertion & reflow inside a fence (e.g. dropping between two adjacent icons)
+                if (allowManualMembershipChange && !Config.CompactFenceIcons && activeInsertionPlan == null && dragged.Count == 1)
                 {
                     string singleId = dragged.First();
                     Point singleDrop;
@@ -6114,6 +6860,24 @@ namespace DeskFences
 
                     int col = ic.GridCol(m);
                     int row = ic.GridRow(m);
+
+                    // Capacity overflow icon from a multi-icon compact drag: keep cleanly outside all fences
+                    // without stealing ownership or displacing existing members.
+                    if (activeInsertionPlan != null && activeInsertionPlan.IsCompactPlan &&
+                        activeInsertionPlan.OverflowDraggedIds != null &&
+                        activeInsertionPlan.OverflowDraggedIds.Any(id => string.Equals(id, ic.Identity, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        FenceConfig ovOwner;
+                        if (ownerMap.TryGetValue(ic.Identity, out ovOwner) && ovOwner != null)
+                        {
+                            ovOwner.MemberIconIds.RemoveAll(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase));
+                            ownerMap.Remove(ic.Identity);
+                            configDirty = true;
+                        }
+                        if (activeFences.Any(f => f.IsInRequiredFootprint(col, row)))
+                            toExpel.Add(ic);
+                        continue;
+                    }
 
                     bool wasKnown = _knownIconCells.ContainsKey(ic.Identity);
                     bool userMoved = wasKnown && (_knownIconCells[ic.Identity].X != col || _knownIconCells[ic.Identity].Y != row);
@@ -6323,7 +7087,7 @@ namespace DeskFences
                 foreach (var ic in icons)
                     finalCells[ic.Identity] = new Point(ic.GridCol(m), ic.GridRow(m));
 
-                if (activeInsertionPlan != null || toKeepInside.Count > 0 || toAdoptDragIn.Count > 0 || toPlaceInContextZone.Count > 0 || toRestoreRecentContext.Count > 0 || toExpel.Count > 0)
+                if (activeInsertionPlan != null || toKeepInside.Count > 0 || toAdoptDragIn.Count > 0 || toPlaceInContextZone.Count > 0 || toRestoreRecentContext.Count > 0 || toExpel.Count > 0 || Config.CompactFenceIcons)
                 {
                     var occupied = new HashSet<long>();
                     Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;
@@ -6335,7 +7099,7 @@ namespace DeskFences
                     var immediateTracks = new List<IconSlideTrack>();
                     var animTracks = new List<IconSlideTrack>();
 
-                    // 0. Phone-style in-fence insertion & contiguous sibling reflow
+                    // 0. Phone-style in-fence insertion & contiguous sibling reflow (single or compact multi-icon group)
                     if (activeInsertionPlan != null && activeInsertionPlan.MovedCells.Count > 0)
                     {
                         var iconById = new Dictionary<string, DesktopIconInfo>(StringComparer.OrdinalIgnoreCase);
@@ -6343,8 +7107,10 @@ namespace DeskFences
                         foreach (var ic in icons)
                         {
                             if (!string.IsNullOrEmpty(ic.Identity)) iconById[ic.Identity] = ic;
-                            if (!gridRefIcon.HasValue &&
-                                !string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase))
+                            bool isPlanDragged = (!string.IsNullOrEmpty(activeInsertionPlan.DraggedId) &&
+                                string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase)) ||
+                                (activeInsertionPlan.DraggedIds != null && activeInsertionPlan.DraggedIds.Contains(ic.Identity));
+                            if (!gridRefIcon.HasValue && !isPlanDragged)
                             {
                                 gridRefIcon = ic;
                             }
@@ -6367,7 +7133,9 @@ namespace DeskFences
                             occupied.Add(keyOf(destCell.X, destCell.Y));
                             finalCells[ic.Identity] = destCell;
 
-                            bool isDragged = string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase);
+                            bool isDragged = (!string.IsNullOrEmpty(activeInsertionPlan.DraggedId) &&
+                                string.Equals(ic.Identity, activeInsertionPlan.DraggedId, StringComparison.OrdinalIgnoreCase)) ||
+                                (activeInsertionPlan.DraggedIds != null && activeInsertionPlan.DraggedIds.Contains(ic.Identity));
                             int targetClientX = ic.ClientPosition.X + (destCell.X - curCol) * m.CellWidth;
                             int targetClientY = ic.ClientPosition.Y + (destCell.Y - curRow) * m.CellHeight;
                             if (isDragged)
@@ -6533,7 +7301,9 @@ namespace DeskFences
                         occupied.Remove(keyOf(curCol, curRow));
 
                         Point destCell;
-                        bool placedInside = FindNearestFreeInnerCell(targetFence, contextClick, m, occupied, out destCell);
+                        bool placedInside = Config.CompactFenceIcons
+                            ? FindFirstFreeInnerCellRowMajor(targetFence, occupied, out destCell)
+                            : FindNearestFreeInnerCell(targetFence, contextClick, m, occupied, out destCell);
                         if (placedInside)
                         {
                             if (!targetFence.MemberIconIds.Any(n => string.Equals(n, ic.Identity, StringComparison.OrdinalIgnoreCase)))
@@ -6644,6 +7414,107 @@ namespace DeskFences
                                 TargetPos = new Point(targetClientX, targetClientY),
                                 LastSentPos = ic.ClientPosition
                             });
+                        }
+                    }
+
+                    // 2b. Phone-folder always-compact enforcement: whenever CompactFenceIcons is enabled,
+                    //     keep every active icon fence tightly packed in row-major reading order with ZERO empty holes
+                    //     (auto-backfills on drag-out, deletion, cross-fence transfer, toggle-on, or new file creation).
+                    if (Config.CompactFenceIcons && waitingCompactGestures.Count == 0)
+                    {
+                        var iconLookup = new Dictionary<string, DesktopIconInfo>(icons.Count, StringComparer.OrdinalIgnoreCase);
+                        foreach (var ic in icons)
+                            if (!string.IsNullOrEmpty(ic.Identity)) iconLookup[ic.Identity] = ic;
+
+                        foreach (var fc in activeFences)
+                        {
+                            if (fc == null || fc.IsWidgetCard || fc.IsParkedOnCurrentDisplay) continue;
+                            if (activeInsertionPlan != null && activeInsertionPlan.IsCompactPlan && activeInsertionPlan.TargetFence == fc)
+                                continue;
+                            if (anyDragPending && fc.MemberIconIds.Any(id => isWaitingForDragItem(id)))
+                                continue;
+
+                            int innerCols = Math.Max(1, fc.OuterCols - 2);
+                            int innerRows = Math.Max(1, fc.OuterRows - 2);
+                            int cap = innerCols * innerRows;
+                            if (cap < 1) continue;
+
+                            var memberOrder = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                            for (int i = 0; i < fc.MemberIconIds.Count; i++)
+                            {
+                                if (!string.IsNullOrEmpty(fc.MemberIconIds[i]) && !memberOrder.ContainsKey(fc.MemberIconIds[i]))
+                                    memberOrder[fc.MemberIconIds[i]] = i;
+                            }
+
+                            var innerMembers = new List<DesktopIconInfo>();
+                            foreach (var kv in ownerMap)
+                            {
+                                if (kv.Value != fc) continue;
+                                DesktopIconInfo ic;
+                                Point fcCell;
+                                if (!iconLookup.TryGetValue(kv.Key, out ic) || !finalCells.TryGetValue(kv.Key, out fcCell))
+                                    continue;
+                                if (fc.IsInInnerRect(fcCell.X, fcCell.Y))
+                                    innerMembers.Add(ic);
+                            }
+
+                            if (innerMembers.Count == 0) continue;
+
+                            innerMembers.Sort((a, b) =>
+                            {
+                                Point pa = finalCells[a.Identity];
+                                Point pb = finalCells[b.Identity];
+                                int cmp = pa.Y.CompareTo(pb.Y);
+                                if (cmp != 0) return cmp;
+                                cmp = pa.X.CompareTo(pb.X);
+                                if (cmp != 0) return cmp;
+                                int oa, ob;
+                                if (!memberOrder.TryGetValue(a.Identity, out oa)) oa = int.MaxValue;
+                                if (!memberOrder.TryGetValue(b.Identity, out ob)) ob = int.MaxValue;
+                                cmp = oa.CompareTo(ob);
+                                if (cmp != 0) return cmp;
+                                return StringComparer.OrdinalIgnoreCase.Compare(a.Identity, b.Identity);
+                            });
+
+                            // Release all inner member cells first so forward/backward shifts never collide with themselves
+                            foreach (var ic in innerMembers)
+                            {
+                                Point curCell = finalCells[ic.Identity];
+                                occupied.Remove(keyOf(curCell.X, curCell.Y));
+                            }
+
+                            var compactedOrderIds = new List<string>(innerMembers.Count);
+                            int nextSlot = 0;
+                            foreach (var ic in innerMembers)
+                            {
+                                Point curCell = finalCells[ic.Identity];
+                                Point destCell = curCell;
+                                while (nextSlot < cap)
+                                {
+                                    int c = fc.OuterCol + 1 + (nextSlot % innerCols);
+                                    int r = fc.OuterRow + 1 + (nextSlot / innerCols);
+                                    nextSlot++;
+                                    if (!occupied.Contains(keyOf(c, r)))
+                                    {
+                                        destCell = new Point(c, r);
+                                        break;
+                                    }
+                                }
+                                occupied.Add(keyOf(destCell.X, destCell.Y));
+                                finalCells[ic.Identity] = destCell;
+                                compactedOrderIds.Add(ic.Identity);
+
+                                if (destCell != curCell)
+                                {
+                                    UpsertCompactedIconTrack(immediateTracks, animTracks, ic, destCell, m);
+                                    RecentContextPlacement rec;
+                                    if (_recentContextPlacements.TryGetValue(ic.Identity, out rec) && rec != null)
+                                        rec.TargetCell = destCell;
+                                }
+                            }
+
+                            if (SyncFenceMemberOrder(fc, compactedOrderIds))
+                                configDirty = true;
                         }
                     }
 
@@ -6774,10 +7645,26 @@ namespace DeskFences
 
                 RestoreInsertionPreviewSnapIfIdle();
 
-                // Update known icon positions snapshot
+                // Update known icon positions snapshot, preserving pre-drag origin cells for icons
+                // whose pending drag gesture is still settling across staggered Explorer updates.
+                Dictionary<string, Point> preservedWaitingCells = null;
+                if (anyDragPending)
+                {
+                    preservedWaitingCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var kv in _knownIconCells)
+                    {
+                        if (isWaitingForDragItem(kv.Key))
+                            preservedWaitingCells[kv.Key] = kv.Value;
+                    }
+                }
                 _knownIconCells.Clear();
                 foreach (var kv in finalCells)
                     _knownIconCells[kv.Key] = kv.Value;
+                if (preservedWaitingCells != null)
+                {
+                    foreach (var kv in preservedWaitingCells)
+                        _knownIconCells[kv.Key] = kv.Value;
+                }
 
                 // Adapt every fence's left/right border immediately whenever icons move in/out of side columns!
                 SyncAllFenceAdaptiveBounds(m, animateMoves);
@@ -7819,24 +8706,57 @@ namespace DeskFences
                     if (!string.IsNullOrEmpty(ic.Identity))
                         shiftedFinalCells[ic.Identity] = new Point(ic.GridCol(m), ic.GridRow(m));
             }
-            if ((plan.ShiftCol != 0 || plan.ShiftRow != 0) && !m.AutoArrangeEnabled)
+            bool compactNewFence = Config.CompactFenceIcons;
+            if ((plan.ShiftCol != 0 || plan.ShiftRow != 0 || compactNewFence) && !m.AutoArrangeEnabled)
             {
                 var shiftTracks = new List<IconSlideTrack>(plan.WrappedIcons.Count);
-                int dx = plan.ShiftCol * m.CellWidth;
-                int dy = plan.ShiftRow * m.CellHeight;
-                foreach (var ic in plan.WrappedIcons)
+                if (compactNewFence)
                 {
-                    int dstCol = ic.GridCol(m) + plan.ShiftCol;
-                    int dstRow = ic.GridRow(m) + plan.ShiftRow;
-                    shiftedFinalCells[ic.Identity] = new Point(dstCol, dstRow);
-                    _knownIconCells[ic.Identity] = new Point(dstCol, dstRow);
-                    shiftTracks.Add(new IconSlideTrack
+                    var orderedWrapped = ComputeSortedMemberOrder(plan.WrappedIcons, m, FenceSortMode.CompactOrder);
+                    SyncFenceMemberOrder(fc, orderedWrapped.Select(x => x.Identity).ToList());
+                    int innerCols = Math.Max(1, fc.OuterCols - 2);
+                    int maxSlots = innerCols * Math.Max(1, fc.OuterRows - 2);
+                    for (int i = 0; i < Math.Min(orderedWrapped.Count, maxSlots); i++)
                     {
-                        IconInfo = ic,
-                        StartPos = ic.ClientPosition,
-                        TargetPos = new Point(ic.ClientPosition.X + dx, ic.ClientPosition.Y + dy),
-                        LastSentPos = ic.ClientPosition
-                    });
+                        var ic = orderedWrapped[i];
+                        int curCol = ic.GridCol(m);
+                        int curRow = ic.GridRow(m);
+                        int dstCol = fc.OuterCol + 1 + (i % innerCols);
+                        int dstRow = fc.OuterRow + 1 + (i / innerCols);
+                        shiftedFinalCells[ic.Identity] = new Point(dstCol, dstRow);
+                        _knownIconCells[ic.Identity] = new Point(dstCol, dstRow);
+                        if (dstCol != curCol || dstRow != curRow)
+                        {
+                            shiftTracks.Add(new IconSlideTrack
+                            {
+                                IconInfo = ic,
+                                StartPos = ic.ClientPosition,
+                                TargetPos = new Point(
+                                    ic.ClientPosition.X + (dstCol - curCol) * m.CellWidth,
+                                    ic.ClientPosition.Y + (dstRow - curRow) * m.CellHeight),
+                                LastSentPos = ic.ClientPosition
+                            });
+                        }
+                    }
+                }
+                else
+                {
+                    int dx = plan.ShiftCol * m.CellWidth;
+                    int dy = plan.ShiftRow * m.CellHeight;
+                    foreach (var ic in plan.WrappedIcons)
+                    {
+                        int dstCol = ic.GridCol(m) + plan.ShiftCol;
+                        int dstRow = ic.GridRow(m) + plan.ShiftRow;
+                        shiftedFinalCells[ic.Identity] = new Point(dstCol, dstRow);
+                        _knownIconCells[ic.Identity] = new Point(dstCol, dstRow);
+                        shiftTracks.Add(new IconSlideTrack
+                        {
+                            IconInfo = ic,
+                            StartPos = ic.ClientPosition,
+                            TargetPos = new Point(ic.ClientPosition.X + dx, ic.ClientPosition.Y + dy),
+                            LastSentPos = ic.ClientPosition
+                        });
+                    }
                 }
                 if (shiftTracks.Count > 0)
                 {
@@ -7924,10 +8844,15 @@ namespace DeskFences
             }
             if (tracks.Count > 0)
             {
+                SyncFenceMemberOrder(fence, sorted.Select(ic => ic.Identity).ToList());
                 ClearPostSwitchGuard();
                 SyncActiveProfileFromFinalCells(icons, _knownIconCells, m, true);
                 SaveConfig();
                 StartIconSlideAnimation(tracks, m.SnapToGridEnabled);
+            }
+            else if (SyncFenceMemberOrder(fence, sorted.Select(ic => ic.Identity).ToList()))
+            {
+                SaveConfig();
             }
         }
 

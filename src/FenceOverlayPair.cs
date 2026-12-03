@@ -2243,6 +2243,8 @@ namespace DeskFences
         {
             public int Index;
             public string Identity;
+            public int StartCol;
+            public int StartRow;
             public int Col;
             public int Row;
             public Point StartClientPos;
@@ -5344,12 +5346,16 @@ namespace DeskFences
             _resizeTracks = new List<ResizeMemberTrack>(members.Count);
             foreach (var ic in members)
             {
+                int sc = ic.GridCol(_resizeMetrics);
+                int sr = ic.GridRow(_resizeMetrics);
                 _resizeTracks.Add(new ResizeMemberTrack
                 {
                     Index = ic.Index,
                     Identity = ic.Identity,
-                    Col = ic.GridCol(_resizeMetrics),
-                    Row = ic.GridRow(_resizeMetrics),
+                    StartCol = sc,
+                    StartRow = sr,
+                    Col = sc,
+                    Row = sr,
                     StartClientPos = ic.ClientPosition,
                     CurrentClientPos = ic.ClientPosition,
                     AnimTargetClientPos = ic.ClientPosition,
@@ -5358,6 +5364,17 @@ namespace DeskFences
                     VelX = 0,
                     VelY = 0,
                     EverMoved = false
+                });
+            }
+            if (_manager != null && _manager.CompactFenceIcons && _resizeTracks.Count > 1)
+            {
+                _resizeTracks.Sort((a, b) =>
+                {
+                    int cmp = a.StartRow.CompareTo(b.StartRow);
+                    if (cmp != 0) return cmp;
+                    cmp = a.StartCol.CompareTo(b.StartCol);
+                    if (cmp != 0) return cmp;
+                    return StringComparer.OrdinalIgnoreCase.Compare(a.Identity, b.Identity);
                 });
             }
             CaptureOrFinish();
@@ -5788,6 +5805,30 @@ namespace DeskFences
         private bool PlanResizeMemberTargets()
         {
             if (_resizeTracks == null || _resizeTracks.Count == 0) return false;
+
+            if (_manager != null && _manager.CompactFenceIcons)
+            {
+                int innerCols = Math.Max(1, Config.OuterCols - 2);
+                int innerRows = Math.Max(1, Config.OuterRows - 2);
+                int cap = innerCols * innerRows;
+                bool movedCompact = false;
+                for (int i = 0; i < Math.Min(_resizeTracks.Count, cap); i++)
+                {
+                    var tr = _resizeTracks[i];
+                    int dstCol = Config.OuterCol + 1 + (i % innerCols);
+                    int dstRow = Config.OuterRow + 1 + (i / innerCols);
+                    if (tr.Col != dstCol || tr.Row != dstRow)
+                    {
+                        tr.Col = dstCol;
+                        tr.Row = dstRow;
+                        tr.AnimTargetClientPos = new Point(
+                            tr.StartClientPos.X + (dstCol - tr.StartCol) * _resizeMetrics.CellWidth,
+                            tr.StartClientPos.Y + (dstRow - tr.StartRow) * _resizeMetrics.CellHeight);
+                        movedCompact = true;
+                    }
+                }
+                return movedCompact;
+            }
 
             var occupied = new HashSet<long>();
             Func<int, int, long> keyOf = (c, r) => (((long)c) << 32) | (uint)r;

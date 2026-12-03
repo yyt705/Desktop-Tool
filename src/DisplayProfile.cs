@@ -1066,6 +1066,12 @@ namespace DeskFences
                 }
 
                 // Deterministic order: members with saved slots first (by row, col), then newly added members
+                var memberIndex = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                for (int mi = 0; mi < fc.MemberIconIds.Count; mi++)
+                {
+                    if (!string.IsNullOrEmpty(fc.MemberIconIds[mi]) && !memberIndex.ContainsKey(fc.MemberIconIds[mi]))
+                        memberIndex[fc.MemberIconIds[mi]] = mi;
+                }
                 membersPresent.Sort((a, b) =>
                 {
                     CellOffset sa = null, sb = null;
@@ -1077,6 +1083,13 @@ namespace DeskFences
                         if (sa.Row != sb.Row) return sa.Row.CompareTo(sb.Row);
                         if (sa.Col != sb.Col) return sa.Col.CompareTo(sb.Col);
                     }
+                    if (config.CompactFenceIcons)
+                    {
+                        int ia, ib;
+                        if (!memberIndex.TryGetValue(a.Identity, out ia)) ia = int.MaxValue;
+                        if (!memberIndex.TryGetValue(b.Identity, out ib)) ib = int.MaxValue;
+                        if (ia != ib) return ia.CompareTo(ib);
+                    }
                     return StringComparer.OrdinalIgnoreCase.Compare(a.Identity, b.Identity);
                 });
 
@@ -1086,7 +1099,7 @@ namespace DeskFences
                     bool placed = false;
 
                     CellOffset slot;
-                    if (savedSlots != null && savedSlots.TryGetValue(ic.Identity, out slot) && slot != null)
+                    if (!config.CompactFenceIcons && savedSlots != null && savedSlots.TryGetValue(ic.Identity, out slot) && slot != null)
                     {
                         int absCol = fc.OuterCol + 1 + slot.Col;
                         int absRow = fc.OuterRow + 1 + slot.Row;

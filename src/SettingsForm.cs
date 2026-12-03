@@ -669,6 +669,13 @@ namespace DeskFences
                 () => _manager.SetHiddenByUser(!_manager.IsHiddenByUser),
                 pal);
 
+            y = DrawToggleCard(g, x, y, w, "tgl_compact", "\uE80A", false,
+                "分区内图标始终紧凑排列",
+                "类似手机文件夹，移走图标后自动补位；多选拖动时成组一起移至新位置",
+                _manager.CompactFenceIcons,
+                () => _manager.SetCompactFenceIcons(!_manager.CompactFenceIcons),
+                pal);
+
             y = DrawToggleCard(g, x, y, w, "tgl_squeeze", "\uE8A9", false,
                 "新建卡片空间不足时允许挤压邻近卡片",
                 "优先寻找完整空位放置新卡片；仅桌面放不下时才自动缩窄邻近边缘",

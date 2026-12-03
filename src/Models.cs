@@ -1490,6 +1490,7 @@ namespace DeskFences
         public int? GlobalOpacityPercent { get; set; }
         public bool AutoSyncStyleTransparency { get; set; }
         public bool AllowSqueezeOnCreate { get; set; }
+        public bool CompactFenceIcons { get; set; }
         public WidgetStoreData WidgetStore { get; set; }
 
         public AppConfig()
@@ -1502,6 +1503,7 @@ namespace DeskFences
             GlobalOpacityPercent = null;
             AutoSyncStyleTransparency = true;
             AllowSqueezeOnCreate = true;
+            CompactFenceIcons = false;
             WidgetStore = new WidgetStoreData();
         }
 
