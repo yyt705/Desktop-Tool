@@ -140,6 +140,9 @@ namespace DeskFences
         public const int WM_XBUTTONDOWN = 0x020B;
         public const int WM_ACTIVATEAPP = 0x001C;
         public const int WM_CANCELMODE = 0x001F;
+        public const int WM_KEYDOWN = 0x0100;
+        public const int WM_KEYUP = 0x0101;
+        public const int VK_ESCAPE = 0x1B;
         public const uint GA_ROOT = 2;
         public const uint EVENT_SYSTEM_MENUEND = 0x0005;
         public const int LVM_GETNEXTITEM = LVM_FIRST + 12;
@@ -374,6 +377,9 @@ namespace DeskFences
 
         [DllImport("user32.dll")]
         public static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool PostMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
 
         [DllImport("user32.dll", SetLastError = true)]
         public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, IntPtr wParam, IntPtr lParam, uint fuFlags, uint uTimeout, out IntPtr lpdwResult);

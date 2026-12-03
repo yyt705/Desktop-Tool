@@ -1001,6 +1001,111 @@ namespace DeskFences
             reader.Start();
         }
 
+        internal static bool IsExplorerContextMenuClass(string className)
+        {
+            if (string.IsNullOrEmpty(className)) return false;
+            if (className == "#32768") return true;
+            if (className.IndexOf("Xaml", StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (className.StartsWith("Microsoft.UI.", StringComparison.OrdinalIgnoreCase)) return true;
+            if (className == "Windows.UI.Core.CoreWindow" || className == "PopupHost") return true;
+            return false;
+        }
+
+        private static bool IsExplorerContextMenuWindow(IntPtr hwnd, uint desktopPid)
+        {
+            if (hwnd == IntPtr.Zero || desktopPid == 0 || !NativeMethods.IsWindow(hwnd) || !NativeMethods.IsWindowVisible(hwnd))
+                return false;
+            NativeMethods.RECT rc;
+            if (!NativeMethods.GetWindowRect(hwnd, out rc) || (rc.Right - rc.Left) <= 20 || (rc.Bottom - rc.Top) <= 20)
+                return false;
+            uint pid;
+            NativeMethods.GetWindowThreadProcessId(hwnd, out pid);
+            if (pid != desktopPid) return false;
+            var sb = new System.Text.StringBuilder(128);
+            NativeMethods.GetClassName(hwnd, sb, sb.Capacity);
+            return IsExplorerContextMenuClass(sb.ToString());
+        }
+
+        /// <summary>
+        /// Cleanly dismisses any open Windows Explorer desktop right-click menu (both modern Win11 XAML
+        /// XamlExplorerHostIslandWindow and classic #32768 menus), any open DeskFences Win11 context menu,
+        /// and any sibling card's active inline editor whenever the user clicks a non-activating FenceChromeForm.
+        /// </summary>
+        internal bool DismissOpenContextMenus(FenceChromeForm activeForm, bool closeActiveFormMenu = true)
+        {
+            bool dismissedAny = false;
+
+            // 1. Close DeskFences tray menu & any open card context menus / sibling inline popups
+            if (_trayMenu != null && !_trayMenu.IsDisposed && _trayMenu.Visible)
+            {
+                try { _trayMenu.Close(ToolStripDropDownCloseReason.AppClicked); dismissedAny = true; } catch { }
+            }
+            if (_forms != null)
+            {
+                foreach (var form in _forms.Values.ToArray())
+                {
+                    if (form == null || form.IsDisposed) continue;
+                    bool isSelf = ReferenceEquals(form, activeForm);
+                    if (!isSelf || closeActiveFormMenu)
+                    {
+                        if (form.DismissActiveContextMenu())
+                            dismissedAny = true;
+                    }
+                    if (!isSelf && form.HasActiveInlinePopup)
+                    {
+                        form.CloseActiveInlinePopup();
+                        dismissedAny = true;
+                    }
+                }
+            }
+
+            // 2. Dismiss Windows Explorer's native desktop right-click menu (Win11 XAML & classic #32768)
+            if (DesktopReady && _controller != null && _controller.ListView != IntPtr.Zero)
+            {
+                uint desktopPid = 0;
+                NativeMethods.GetWindowThreadProcessId(_controller.ListView, out desktopPid);
+                if (desktopPid != 0)
+                {
+                    IntPtr fg = NativeMethods.GetForegroundWindow();
+                    bool fgIsMenu = IsExplorerContextMenuWindow(fg, desktopPid);
+                    var menuWindows = new List<IntPtr>();
+                    if (fgIsMenu) menuWindows.Add(fg);
+
+                    IntPtr classicMenu = NativeMethods.FindWindow("#32768", null);
+                    if (classicMenu != IntPtr.Zero && IsExplorerContextMenuWindow(classicMenu, desktopPid) && !menuWindows.Contains(classicMenu))
+                        menuWindows.Add(classicMenu);
+
+                    NativeMethods.EnumWindows((h, lp) =>
+                    {
+                        if (h != IntPtr.Zero && !menuWindows.Contains(h) && IsExplorerContextMenuWindow(h, desktopPid))
+                            menuWindows.Add(h);
+                        return true;
+                    }, IntPtr.Zero);
+
+                    if (menuWindows.Count > 0 || _desktopMenu.FenceId != null)
+                    {
+                        foreach (IntPtr mh in menuWindows)
+                        {
+                            NativeMethods.PostMessage(mh, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+                            NativeMethods.PostMessage(mh, NativeMethods.WM_KEYDOWN, (IntPtr)NativeMethods.VK_ESCAPE, IntPtr.Zero);
+                            NativeMethods.PostMessage(mh, NativeMethods.WM_KEYUP, (IntPtr)NativeMethods.VK_ESCAPE, IntPtr.Zero);
+                        }
+                        if (_controller.ListView != IntPtr.Zero)
+                            NativeMethods.PostMessage(_controller.ListView, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+                        if (_controller.DefView != IntPtr.Zero)
+                            NativeMethods.PostMessage(_controller.DefView, NativeMethods.WM_CANCELMODE, IntPtr.Zero, IntPtr.Zero);
+                        if ((fgIsMenu || menuWindows.Count > 0) && _controller.DesktopOwner != IntPtr.Zero && NativeMethods.IsWindow(_controller.DesktopOwner))
+                            NativeMethods.SetForegroundWindow(_controller.DesktopOwner);
+
+                        ResetDesktopInput();
+                        dismissedAny = true;
+                    }
+                }
+            }
+
+            return dismissedAny;
+        }
+
         private bool TrackPopupInput(int message, NativeMethods.POINT nativePoint, Point point)
         {
             IntPtr hwnd = NativeMethods.WindowFromPoint(nativePoint);
@@ -3899,14 +4004,39 @@ namespace DeskFences
                 string starter = (WidgetCardData.CreateStarterData(CardKinds.Note).NoteText ?? "").Trim();
                 if (!string.IsNullOrEmpty(txt) && !string.Equals(txt, starter, StringComparison.Ordinal))
                 {
-                    var dr = MessageBox.Show(
-                        string.Format("「{0}」为独立便签卡片，移除后其中的便签内容将被清除。\n确定要移除此便签吗？",
-                            string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title),
-                        "确认移除便签",
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning,
-                        MessageBoxDefaultButton.Button2);
-                    if (dr != DialogResult.Yes) return;
+                    string cardTitle = string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title;
+                    Rectangle? anchorRect = null;
+                    float dpi = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
+                    IWin32Window dialogOwner = null;
+                    if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible)
+                    {
+                        dialogOwner = _settingsForm;
+                        anchorRect = _settingsForm.Bounds;
+                        dpi = NativeMethods.GetWindowDpiScale(_settingsForm.Handle);
+                    }
+                    else
+                    {
+                        FenceChromeForm noteForm;
+                        if (_forms != null && _forms.TryGetValue(fenceId, out noteForm) && noteForm != null && !noteForm.IsDisposed && noteForm.IsHandleCreated)
+                        {
+                            anchorRect = noteForm.Bounds;
+                            dpi = noteForm.DpiScale;
+                        }
+                    }
+
+                    bool confirmed = FluentWidgetDialogs.ShowConfirmDialog(
+                        dialogOwner,
+                        anchorRect,
+                        GetGlobalAccentColor(),
+                        dpi,
+                        "移除便签卡片",
+                        string.Format("「{0}」为独立便签卡片，移除后其中的文字内容将被永久清除，无法恢复。", cardTitle),
+                        "确认移除",
+                        "取消",
+                        true,
+                        CardKinds.Note,
+                        txt);
+                    if (!confirmed) return;
                 }
             }
             DeleteFence(fenceId);

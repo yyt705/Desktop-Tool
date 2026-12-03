@@ -50,6 +50,65 @@ namespace DeskFences
         private string _statusToast;
         private readonly Timer _toastTimer;
 
+        // Unified 60 FPS WinUI 3 Fluent 2 motion engine for toggles, nav indicator, segmented selectors, and slider
+        private sealed class ScalarAnim
+        {
+            public float Current;
+            public float From;
+            public float Target;
+            public long StartTicks;
+            public double DurationMs;
+            public bool Active;
+            public bool Initialized;
+
+            public float Sample(float target, double durationMs, bool snapNow, Action ensureTimer)
+            {
+                if (!Initialized || snapNow)
+                {
+                    Initialized = true;
+                    Current = From = Target = target;
+                    Active = false;
+                    return Current;
+                }
+                if (Math.Abs(Target - target) > 0.001f)
+                {
+                    From = Current;
+                    Target = target;
+                    StartTicks = Stopwatch.GetTimestamp();
+                    DurationMs = durationMs;
+                    Active = true;
+                    if (ensureTimer != null) ensureTimer();
+                }
+                return Current;
+            }
+
+            public bool Step(long nowTicks)
+            {
+                if (!Active) return false;
+                double elapsedMs = (nowTicks - StartTicks) * 1000.0 / Stopwatch.Frequency;
+                if (elapsedMs >= DurationMs)
+                {
+                    Current = Target;
+                    Active = false;
+                    return false;
+                }
+                double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / DurationMs));
+                double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                Current = (float)(From + (Target - From) * ease);
+                return true;
+            }
+        }
+
+        private readonly Timer _uiAnimTimer;
+        private readonly Dictionary<string, ScalarAnim> _toggleAnims = new Dictionary<string, ScalarAnim>(StringComparer.Ordinal);
+        private readonly ScalarAnim _navIndYAnim = new ScalarAnim();
+        private readonly ScalarAnim _catPillXAnim = new ScalarAnim();
+        private readonly ScalarAnim _catPillWAnim = new ScalarAnim();
+        private readonly ScalarAnim _tpPillXAnim = new ScalarAnim();
+        private readonly ScalarAnim _tpPillWAnim = new ScalarAnim();
+        private readonly ScalarAnim _sliderValAnim = new ScalarAnim();
+        private bool _snapLayoutAnimsNextPaint;
+
         // Active inline card-rename popup (Tab 2)
         private InlineTextPopupForm _renamePopup;
 
@@ -87,6 +146,42 @@ namespace DeskFences
         internal bool MicaActive { get { return _micaActive; } }
         internal Color ActiveAccentColor { get { return GetAccent(); } }
         internal int RegisteredHitCount { get { return _hits.Count; } }
+        internal bool HasActiveUiAnimation
+        {
+            get
+            {
+                if (_navIndYAnim.Active || _catPillXAnim.Active || _catPillWAnim.Active ||
+                    _tpPillXAnim.Active || _tpPillWAnim.Active || _sliderValAnim.Active)
+                    return true;
+                foreach (var kv in _toggleAnims)
+                    if (kv.Value.Active) return true;
+                return false;
+            }
+        }
+
+        private void EnsureUiAnimRunning()
+        {
+            if (!IsDisposed && _uiAnimTimer != null && !_uiAnimTimer.Enabled)
+                _uiAnimTimer.Start();
+        }
+
+        private void StepUiAnimations()
+        {
+            long now = Stopwatch.GetTimestamp();
+            bool any = false;
+            any |= _navIndYAnim.Step(now);
+            any |= _catPillXAnim.Step(now);
+            any |= _catPillWAnim.Step(now);
+            any |= _tpPillXAnim.Step(now);
+            any |= _tpPillWAnim.Step(now);
+            any |= _sliderValAnim.Step(now);
+            foreach (var kv in _toggleAnims)
+                any |= kv.Value.Step(now);
+            if (!any && _uiAnimTimer != null && _uiAnimTimer.Enabled)
+                _uiAnimTimer.Stop();
+            if (!IsDisposed && IsHandleCreated)
+                Invalidate();
+        }
 
         public SettingsForm(FenceManager manager, int initialTab = 0)
         {
@@ -134,6 +229,9 @@ namespace DeskFences
                 _statusToast = null;
                 Invalidate();
             };
+
+            _uiAnimTimer = new Timer { Interval = 15 };
+            _uiAnimTimer.Tick += (s, e) => StepUiAnimations();
         }
 
         private int S(float dip)
@@ -318,6 +416,11 @@ namespace DeskFences
                     RebuildFonts();
                     MinimumSize = new Size(S(780), S(540));
                     InvalidatePreviewCache();
+                    _snapLayoutAnimsNextPaint = true;
+                    _catPillXAnim.Initialized = false;
+                    _catPillWAnim.Initialized = false;
+                    _tpPillXAnim.Initialized = false;
+                    _tpPillWAnim.Initialized = false;
                     if (m.LParam != IntPtr.Zero)
                     {
                         var rc = (NativeMethods.RECT)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.RECT));
@@ -342,6 +445,16 @@ namespace DeskFences
                 return;
             }
             base.WndProc(ref m);
+        }
+
+        protected override void OnResize(EventArgs e)
+        {
+            base.OnResize(e);
+            _snapLayoutAnimsNextPaint = true;
+            _catPillXAnim.Initialized = false;
+            _catPillWAnim.Initialized = false;
+            _tpPillXAnim.Initialized = false;
+            _tpPillWAnim.Initialized = false;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -558,9 +671,11 @@ namespace DeskFences
 
             int itemH = S(38);
             int itemW = navRect.Width - pad * 2;
+            int activeNavY = y;
             foreach (var t in topTabs)
             {
                 Rectangle r = new Rectangle(pad, y, itemW, itemH);
+                if (_selectedTab == t.Item1) activeNavY = r.Y;
                 DrawNavItem(g, r, t.Item1, t.Item2, t.Item3, pal);
                 y += itemH + S(4);
             }
@@ -569,7 +684,18 @@ namespace DeskFences
             int aboutY = navRect.Bottom - itemH - S(12);
             using (Pen sep = new Pen(pal.Divider, 1f))
                 g.DrawLine(sep, pad + S(8), aboutY - S(8), navRect.Right - pad - S(8), aboutY - S(8));
+            if (_selectedTab == 4) activeNavY = aboutY;
             DrawNavItem(g, new Rectangle(pad, aboutY, itemW, itemH), 4, "\uE946", "关于", pal);
+
+            // Authentic WinUI 3 connected 3px vertical accent indicator pill gliding smoothly between tabs
+            int indH = S(16);
+            float targetIndY = activeNavY + (itemH - indH) * 0.5f;
+            float animIndY = _navIndYAnim.Sample(targetIndY, 220.0, _snapLayoutAnimsNextPaint, EnsureUiAnimRunning);
+            Rectangle ind = new Rectangle(pad, (int)Math.Round(animIndY), S(3), indH);
+            using (GraphicsPath ip = AppleCornerGeometry.CreateContinuousRoundRectPath(ind, S(2)))
+            using (Brush ib = new SolidBrush(pal.Accent))
+                g.FillPath(ib, ip);
+            _snapLayoutAnimsNextPaint = false;
         }
 
         private void DrawBrandTileIcon(Graphics g, Rectangle r, Color accent)
@@ -616,15 +742,6 @@ namespace DeskFences
                 using (GraphicsPath p = AppleCornerGeometry.CreateContinuousRoundRectPath(r, S(6)))
                 using (Brush br = new SolidBrush(active ? pal.NavActiveBg : pal.NavHoverBg))
                     g.FillPath(br, p);
-            }
-            if (active)
-            {
-                // Authentic WinUI 3 3px vertical accent indicator pill
-                int indH = S(16);
-                Rectangle ind = new Rectangle(r.X, r.Y + (r.Height - indH) / 2, S(3), indH);
-                using (GraphicsPath ip = AppleCornerGeometry.CreateContinuousRoundRectPath(ind, S(2)))
-                using (Brush ib = new SolidBrush(pal.Accent))
-                    g.FillPath(ib, ip);
             }
 
             using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
@@ -722,16 +839,17 @@ namespace DeskFences
             DrawAppearancePreviewBanner(g, bannerR, pal);
             y += bannerH + S(10);
 
-            // 2. Category segmented filter strip
+            // 2. Category segmented filter strip (with smooth 60 FPS sliding accent capsule)
             string[] catLabels = new[] { "全部 (16)", "液态玻璃 (6)", "磨砂亚克力 (3)", "实体材质 (3)", "平面设计 (4)" };
             int segX = x;
             int segH = S(28);
+            Rectangle[] segRects = new Rectangle[catLabels.Length];
             for (int ci = 0; ci < catLabels.Length; ci++)
             {
                 int idx = ci;
                 int segW = MeasureTextWidth(g, catLabels[ci], _fSmall) + S(22);
                 Rectangle sr = new Rectangle(segX, y, segW, segH);
-                bool active = _styleCategoryFilter == idx;
+                segRects[ci] = sr;
                 string hid = "cat_" + idx;
                 bool hov = _hoverId == hid;
                 AddHit(hid, sr, () =>
@@ -743,14 +861,32 @@ namespace DeskFences
                     }
                 });
                 using (GraphicsPath sp = AppleCornerGeometry.CreateContinuousRoundRectPath(sr, S(6)))
-                using (Brush sb = new SolidBrush(active
-                    ? pal.Accent
-                    : (hov ? pal.NavActiveBg : (pal.Light ? Color.FromArgb(14, 0, 0, 0) : Color.FromArgb(18, 255, 255, 255)))))
+                using (Brush sb = new SolidBrush(hov ? pal.NavActiveBg : (pal.Light ? Color.FromArgb(14, 0, 0, 0) : Color.FromArgb(18, 255, 255, 255))))
                     g.FillPath(sb, sp);
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                using (Brush tb = new SolidBrush(active ? pal.AccentFg : pal.TextSecondary))
-                    g.DrawString(catLabels[ci], active ? _fSmall : _fSmall, tb, sr, sf);
                 segX += segW + S(6);
+            }
+            int activeCatIdx = Math.Max(0, Math.Min(catLabels.Length - 1, _styleCategoryFilter));
+            Rectangle targetCatR = segRects[activeCatIdx];
+            float animCatX = _catPillXAnim.Sample(targetCatR.X, 210.0, false, EnsureUiAnimRunning);
+            float animCatW = _catPillWAnim.Sample(targetCatR.Width, 210.0, false, EnsureUiAnimRunning);
+            Rectangle animCatR = new Rectangle((int)Math.Round(animCatX), y, Math.Max(S(24), (int)Math.Round(animCatW)), segH);
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                using (Brush tb = new SolidBrush(pal.TextSecondary))
+                    for (int ci = 0; ci < catLabels.Length; ci++)
+                        g.DrawString(catLabels[ci], _fSmall, tb, segRects[ci], sf);
+
+                using (GraphicsPath cp = AppleCornerGeometry.CreateContinuousRoundRectPath(animCatR, S(6)))
+                using (Brush cb = new SolidBrush(pal.Accent))
+                using (Brush ab = new SolidBrush(pal.AccentFg))
+                {
+                    g.FillPath(cb, cp);
+                    var clipState = g.Save();
+                    g.SetClip(cp, CombineMode.Intersect);
+                    for (int ci = 0; ci < catLabels.Length; ci++)
+                        g.DrawString(catLabels[ci], _fSmall, ab, segRects[ci], sf);
+                    g.Restore(clipState);
+                }
             }
             y += segH + S(10);
 
@@ -884,11 +1020,15 @@ namespace DeskFences
             int pillsX = trCard.Right - S(14) - pillsTotalW;
             int pillH = S(24);
             int px = pillsX;
+            Rectangle[] pillRects = new Rectangle[presetVals.Length];
+            int activePresetIdx = -1;
             for (int i = 0; i < presetVals.Length; i++)
             {
                 int targetPct = presetVals[i].Item2;
                 bool activeP = (i == 0 && curTransp == recTransp) || (i > 0 && curTransp == targetPct && !(targetPct == recTransp));
+                if (activeP && activePresetIdx < 0) activePresetIdx = i;
                 Rectangle pr = new Rectangle(px, topMidY - pillH / 2, pillWidths[i], pillH);
+                pillRects[i] = pr;
                 string pid = "tp_" + i;
                 AddHit(pid, pr, () =>
                 {
@@ -896,14 +1036,39 @@ namespace DeskFences
                     _manager.ApplyTransparencyPercentToAll(targetPct, true);
                 });
                 using (GraphicsPath pp = AppleCornerGeometry.CreateContinuousRoundRectPath(pr, S(5)))
-                using (Brush pb = new SolidBrush(activeP
-                    ? pal.Accent
-                    : (_hoverId == pid ? pal.NavActiveBg : (pal.Light ? Color.FromArgb(14, 0, 0, 0) : Color.FromArgb(20, 255, 255, 255)))))
+                using (Brush pb = new SolidBrush(_hoverId == pid ? pal.NavActiveBg : (pal.Light ? Color.FromArgb(14, 0, 0, 0) : Color.FromArgb(20, 255, 255, 255))))
                     g.FillPath(pb, pp);
-                using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                using (Brush tb = new SolidBrush(activeP ? pal.AccentFg : pal.TextSecondary))
-                    g.DrawString(presetVals[i].Item1, _fTiny, tb, pr, sf);
                 px += pillWidths[i] + pGap;
+            }
+            using (var sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                using (Brush tb = new SolidBrush(pal.TextSecondary))
+                    for (int i = 0; i < presetVals.Length; i++)
+                        g.DrawString(presetVals[i].Item1, _fTiny, tb, pillRects[i], sf);
+
+                if (activePresetIdx >= 0)
+                {
+                    Rectangle tpTarget = pillRects[activePresetIdx];
+                    float animTpX = _tpPillXAnim.Sample(tpTarget.X, 195.0, false, EnsureUiAnimRunning);
+                    float animTpW = _tpPillWAnim.Sample(tpTarget.Width, 195.0, false, EnsureUiAnimRunning);
+                    Rectangle animTpR = new Rectangle((int)Math.Round(animTpX), topMidY - pillH / 2, Math.Max(S(18), (int)Math.Round(animTpW)), pillH);
+                    using (GraphicsPath ap = AppleCornerGeometry.CreateContinuousRoundRectPath(animTpR, S(5)))
+                    using (Brush ab = new SolidBrush(pal.Accent))
+                    using (Brush fg = new SolidBrush(pal.AccentFg))
+                    {
+                        g.FillPath(ab, ap);
+                        var clipState = g.Save();
+                        g.SetClip(ap, CombineMode.Intersect);
+                        for (int i = 0; i < presetVals.Length; i++)
+                            g.DrawString(presetVals[i].Item1, _fTiny, fg, pillRects[i], sf);
+                        g.Restore(clipState);
+                    }
+                }
+                else
+                {
+                    _tpPillXAnim.Initialized = false;
+                    _tpPillWAnim.Initialized = false;
+                }
             }
 
             // Inline editable numeric percentage box right left of pills
@@ -963,7 +1128,8 @@ namespace DeskFences
             using (Brush trkB = new SolidBrush(pal.Light ? Color.FromArgb(42, 0, 0, 0) : Color.FromArgb(56, 255, 255, 255)))
                 g.FillPath(trkB, trkP);
 
-            int fillW = (int)Math.Round(_sliderTrackRect.Width * (curTransp / 100.0));
+            float dispTransp = _sliderValAnim.Sample(curTransp, 200.0, _draggingSlider, EnsureUiAnimRunning);
+            int fillW = (int)Math.Round(_sliderTrackRect.Width * (Math.Max(0f, Math.Min(100f, dispTransp)) / 100.0));
             if (fillW > 1)
             {
                 Rectangle fillR = new Rectangle(_sliderTrackRect.X, _sliderTrackRect.Y, Math.Max(trackH, fillW), trackH);
@@ -2048,7 +2214,7 @@ namespace DeskFences
             using (Brush sb = new SolidBrush(pal.TextSecondary))
                 g.DrawString(isOn ? "开启" : "关闭", _fBody, sb, new RectangleF(swR.Left - S(10) - stateW, r.Y, stateW, h), sfR);
 
-            DrawToggleVisual(g, swR, isOn, pal);
+            DrawToggleVisual(g, swR, id, isOn, pal);
 
             int tx = icoR.Right + S(14);
             int tw = Math.Max(S(100), swR.Left - S(48) - tx);
@@ -2065,30 +2231,63 @@ namespace DeskFences
         private void DrawToggleSwitch(Graphics g, Rectangle swR, string id, bool isOn, Action onToggle, UiPalette pal)
         {
             AddHit(id, Rectangle.Inflate(swR, S(4), S(4)), onToggle);
-            DrawToggleVisual(g, swR, isOn, pal);
+            DrawToggleVisual(g, swR, id, isOn, pal);
         }
 
-        private void DrawToggleVisual(Graphics g, Rectangle swR, bool isOn, UiPalette pal)
+        private void DrawToggleVisual(Graphics g, Rectangle swR, string id, bool isOn, UiPalette pal)
         {
+            ScalarAnim anim;
+            if (!_toggleAnims.TryGetValue(id ?? "", out anim))
+            {
+                anim = new ScalarAnim();
+                _toggleAnims[id ?? ""] = anim;
+            }
+            float t = Math.Max(0f, Math.Min(1f, anim.Sample(isOn ? 1f : 0f, 185.0, false, EnsureUiAnimRunning)));
+
+            Color offFill = pal.Light ? Color.FromArgb(10, 0, 0, 0) : Color.FromArgb(14, 255, 255, 255);
+            Color trackFill = BlendColor(offFill, pal.Accent, t);
             using (GraphicsPath tp = AppleCornerGeometry.CreateContinuousRoundRectPath(swR, swR.Height / 2))
             {
-                if (isOn)
+                using (Brush fb = new SolidBrush(trackFill))
+                    g.FillPath(fb, tp);
+                if (t < 0.99f)
                 {
-                    using (Brush fb = new SolidBrush(pal.Accent))
-                        g.FillPath(fb, tp);
-                    int knob = swR.Height - S(6);
-                    using (Brush kb = new SolidBrush(pal.AccentFg))
-                        g.FillEllipse(kb, swR.Right - knob - S(3), swR.Y + S(3), knob, knob);
+                    Color offBorder = pal.Light ? Color.FromArgb(128, 80, 88, 100) : Color.FromArgb(145, 190, 198, 212);
+                    int bAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(offBorder.A * (1f - t))));
+                    if (bAlpha > 0)
+                    {
+                        using (Pen bp = new Pen(Color.FromArgb(bAlpha, offBorder), Sf(1.3f)))
+                            g.DrawPath(bp, tp);
+                    }
+                }
+            }
+
+            // Authentic WinUI 3 ToggleSwitch knob: smooth glide + gentle mid-travel horizontal pill stretch + color crossfade
+            float offDiam = Math.Max(8f, swR.Height - S(8));
+            float onDiam = Math.Max(10f, swR.Height - S(6));
+            float knobH = offDiam + (onDiam - offDiam) * t;
+            float stretch = (float)Math.Sin(Math.PI * t) * Math.Max(2f, Sf(3.6f));
+            float knobW = knobH + stretch;
+            float offX = swR.X + S(4);
+            float onX = swR.Right - onDiam - S(3);
+            float centerX = (offX + offDiam * 0.5f) + ((onX + onDiam * 0.5f) - (offX + offDiam * 0.5f)) * t;
+            float knobX = Math.Max(swR.X + S(2), Math.Min(swR.Right - knobW - S(2), centerX - knobW * 0.5f));
+            float knobY = swR.Y + (swR.Height - knobH) * 0.5f;
+
+            Color offKnob = pal.Light ? Color.FromArgb(92, 100, 114) : Color.FromArgb(204, 210, 222);
+            Color knobCol = BlendColor(offKnob, pal.AccentFg, t);
+            RectangleF kr = new RectangleF(knobX, knobY, knobW, knobH);
+            using (Brush kb = new SolidBrush(knobCol))
+            {
+                if (stretch > 0.35f)
+                {
+                    Rectangle rInt = Rectangle.Round(kr);
+                    using (GraphicsPath kp = AppleCornerGeometry.CreateContinuousRoundRectPath(rInt, Math.Max(2, rInt.Height / 2)))
+                        g.FillPath(kb, kp);
                 }
                 else
                 {
-                    using (Brush fb = new SolidBrush(pal.Light ? Color.FromArgb(10, 0, 0, 0) : Color.FromArgb(14, 255, 255, 255)))
-                        g.FillPath(fb, tp);
-                    using (Pen bp = new Pen(pal.Light ? Color.FromArgb(128, 80, 88, 100) : Color.FromArgb(145, 190, 198, 212), Sf(1.3f)))
-                        g.DrawPath(bp, tp);
-                    int knob = swR.Height - S(8);
-                    using (Brush kb = new SolidBrush(pal.Light ? Color.FromArgb(92, 100, 114) : Color.FromArgb(204, 210, 222)))
-                        g.FillEllipse(kb, swR.X + S(4), swR.Y + (swR.Height - knob) / 2, knob, knob);
+                    g.FillEllipse(kb, kr);
                 }
             }
         }
@@ -2286,14 +2485,19 @@ namespace DeskFences
             })
             {
                 if (dlg.ShowDialog(this) != DialogResult.OK) return;
-                var confirm = MessageBox.Show(
+                bool confirmed = FluentWidgetDialogs.ShowConfirmDialog(
                     this,
-                    "导入所选配置将替换当前的桌面分区布局与卡片内容（原配置会自动保留滚动备份）。\n确定继续导入吗？",
+                    Bounds,
+                    GetAccent(),
+                    _dpi,
                     "确认导入配置",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question,
-                    MessageBoxDefaultButton.Button2);
-                if (confirm != DialogResult.Yes) return;
+                    "导入所选配置将替换当前的桌面分区布局与卡片内容（原配置会自动保留滚动备份）。",
+                    "继续导入",
+                    "取消",
+                    false,
+                    CardKinds.Icons,
+                    Path.GetFileName(dlg.FileName));
+                if (!confirmed) return;
                 string err;
                 if (_manager.ImportConfigFromFile(dlg.FileName, out err))
                     ShowStatusToast("配置导入成功，已同步桌面布局");
@@ -2476,6 +2680,7 @@ namespace DeskFences
             if (disposing)
             {
                 CloseInlineRename();
+                if (_uiAnimTimer != null) { _uiAnimTimer.Stop(); _uiAnimTimer.Dispose(); }
                 if (_caretTimer != null) { _caretTimer.Stop(); _caretTimer.Dispose(); }
                 if (_toastTimer != null) { _toastTimer.Stop(); _toastTimer.Dispose(); }
                 InvalidatePreviewCache();

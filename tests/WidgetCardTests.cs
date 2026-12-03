@@ -2945,12 +2945,179 @@ namespace DeskFences
             }
         }
 
+        private static void CheckNoteZOrderMenuDismissConfirmAndAnimations(string dir)
+        {
+            const BindingFlags Inst = BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public;
+
+            // 1. Real Win32 Desktop Z-order regression test: Note editor must stay strictly ABOVE hostCard
+            //    and strictly BELOW normal application windows (NEVER TopMost, NEVER covering overlapping apps!).
+            PrivateDesktopView.OnPrivateDesktop(delegate
+            {
+                using (var hostCard = new Form
+                {
+                    FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(120, 100, 300, 260), ShowInTaskbar = false, TopMost = false
+                })
+                using (var normalApp = new Form
+                {
+                    FormBorderStyle = FormBorderStyle.Sizable, StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(40, 80, 260, 280), ShowInTaskbar = false, TopMost = false, Text = "NormalApp"
+                })
+                {
+                    hostCard.Show();
+                    normalApp.Show();
+                    normalApp.Activate();
+                    // Place hostCard strictly below normalApp (simulating desktop layer)
+                    NativeMethods.SetWindowPos(hostCard.Handle, normalApp.Handle, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    Application.DoEvents();
+
+                    using (var noteEd = new DesktopWidgetRenderer.DesktopAnchoredNoteEditorForm(
+                        hostCard.Handle, new Rectangle(140, 150, 240, 140), Color.Ivory, Color.Black))
+                    {
+                        noteEd.Show();
+                        noteEd.Activate();
+                        noteEd.AnchorAboveHostCard();
+                        Application.DoEvents();
+
+                        int exStyle = NativeMethods.GetWindowLong(noteEd.Handle, NativeMethods.GWL_EXSTYLE);
+                        Check(!noteEd.TopMost && (exStyle & NativeMethods.WS_EX_TOPMOST) == 0,
+                            "DesktopAnchoredNoteEditorForm must NEVER have TopMost / WS_EX_TOPMOST.");
+
+                        // Measure real Win32 Z-order ranks (lower rank = closer to viewer / higher on screen)
+                        int rankNormal = -1, rankEditor = -1, rankHost = -1, idx = 0;
+                        for (IntPtr cur = NativeMethods.GetWindow(normalApp.Handle, 0 /* GW_HWNDFIRST */);
+                             cur != IntPtr.Zero && idx < 512;
+                             cur = NativeMethods.GetWindow(cur, NativeMethods.GW_HWNDNEXT), idx++)
+                        {
+                            if (cur == normalApp.Handle && rankNormal < 0) rankNormal = idx;
+                            if (cur == noteEd.Handle && rankEditor < 0) rankEditor = idx;
+                            if (cur == hostCard.Handle && rankHost < 0) rankHost = idx;
+                        }
+                        Check(rankNormal >= 0 && rankEditor >= 0 && rankHost >= 0 &&
+                              rankNormal < rankEditor && rankEditor < rankHost,
+                            string.Format("Note editor must stay strictly BELOW normal app window and strictly ABOVE host card! ranks: normal={0} editor={1} host={2}",
+                                rankNormal, rankEditor, rankHost));
+                    }
+                }
+            });
+
+            // 2. Explorer context-menu class classifier + cross-card menu dismissal
+            Check(FenceManager.IsExplorerContextMenuClass("#32768") &&
+                  FenceManager.IsExplorerContextMenuClass("XamlExplorerHostIslandWindow") &&
+                  FenceManager.IsExplorerContextMenuClass("Microsoft.UI.Content.PopupWindowSiteBridge") &&
+                  FenceManager.IsExplorerContextMenuClass("Windows.UI.Core.CoreWindow") &&
+                  !FenceManager.IsExplorerContextMenuClass("CabinetWClass") &&
+                  !FenceManager.IsExplorerContextMenuClass("Progman") &&
+                  !FenceManager.IsExplorerContextMenuClass("Shell_TrayWnd"),
+                "Explorer context menu class filter must match Win11 XAML & classic #32768 menus without matching Explorer folders or Taskbar.");
+
+            // 3. Redesigned Win11 Fluent 2 Note Delete ContentDialog (Light & Dark, with & without preview excerpt)
+            foreach (bool isLight in new[] { true, false })
+            {
+                bool confirmed = false, canceled = false;
+                using (var dNote = FluentWidgetDialogs.BuildConfirmDialog(
+                    new Rectangle(0, 0, 396, 244), Color.FromArgb(0, 120, 212), 1f,
+                    "移除便签卡片", "「便签」移除后其中的文字内容将被永久清除。", "确认移除", "取消",
+                    true, CardKinds.Note, "测试便签正文内容", () => confirmed = true, () => canceled = true, isLight))
+                {
+                    Check(dNote.Controls.Count == 4, "Win11 Note ConfirmDialog with excerpt must include message, preview card, cancel and confirm buttons.");
+                    var buttons = dNote.Controls.OfType<FluentRoundButton>().ToList();
+                    Check(buttons.Count == 2, "ConfirmDialog must have exactly 2 FluentRoundButtons.");
+                    buttons.Single(b => b.Text == "确认移除").PerformClick();
+                    Check(confirmed && !canceled, "Clicking Confirm CTA must invoke onConfirm.");
+                    buttons.Single(b => b.Text == "取消").PerformClick();
+                    Check(canceled, "Clicking Cancel CTA must invoke onCancel.");
+                }
+            }
+
+            // 4. 60 FPS Transition Animations for Switches & Selectors (Dialogs, SettingsForm, Pomodoro, Calendar)
+            var pal = FluentDialogPalette.Resolve(Color.FromArgb(0, 120, 212), true);
+            using (var sw = new FluentToggleSwitch(pal, 1f, false) { Size = new Size(40, 22) })
+            {
+                Check(!sw.IsAnimating && Math.Abs(sw.AnimProgress - 0f) < 0.01f, "Toggle switch must start settled at 0.");
+                sw.Checked = true;
+                Check(sw.IsAnimating, "Toggling FluentToggleSwitch must start smooth 60 FPS transition animation.");
+            }
+            using (var fSmall = new Font("Microsoft YaHei UI", 11f, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (var pp = new FluentPriorityPicker(pal, 1f, fSmall, 0) { Size = new Size(260, 32) })
+            {
+                Check(!pp.IsAnimating && Math.Abs(pp.AnimPos - 0f) < 0.01f, "Priority picker must start settled at index 0.");
+                pp.SelectedIndex = 2;
+                Check(pp.IsAnimating, "Changing FluentPriorityPicker segment must start smooth sliding transition.");
+            }
+
+            var cfg = new AppConfig { CompactFenceIcons = false };
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Inst).SetValue(mgr, cfg);
+            typeof(FenceManager).GetField("_exiting", Inst).SetValue(mgr, true);
+
+            // SettingsForm switch + tab indicator + category pill animations
+            using (var sf = new SettingsForm(mgr, 0))
+            {
+                using (var bmp = new Bitmap(920, 668, PixelFormat.Format32bppArgb))
+                {
+                    sf.RenderToBitmap(bmp);
+                    Check(!sf.HasActiveUiAnimation, "Initial SettingsForm paint must settle without initial jump animation.");
+                    sf.SimulateClickById("tgl_compact");
+                    sf.RenderToBitmap(bmp);
+                    Check(sf.HasActiveUiAnimation, "Toggling a SettingsForm switch must trigger smooth toggle animation.");
+                    sf.SelectTab(1);
+                    sf.RenderToBitmap(bmp);
+                    Check(sf.HasActiveUiAnimation, "Switching SettingsForm tabs must trigger smooth navigation indicator glide.");
+                    sf.SimulateClickById("cat_2");
+                    sf.RenderToBitmap(bmp);
+                    Check(sf.HasActiveUiAnimation, "Selecting a different Appearance category must trigger smooth sliding pill animation.");
+                }
+            }
+
+            // Pomodoro duration preset sliding capsule animation + Calendar date selection highlight glide
+            var clkCfg = new FenceConfig { Id = "anim_pomo", Title = "时钟", CardKind = CardKinds.Clock, WidgetData = new WidgetCardData { ClockMode = "pomodoro" } };
+            using (var clkForm = new FenceChromeForm(mgr, clkCfg))
+            {
+                clkForm.Size = new Size(340, 360);
+                clkForm.WidgetState.ClockTabAnimInitialized = true;
+                clkForm.WidgetState.ClockTabAnimPos = 1f;
+                using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    clkForm.DrawLayeredSurface(g);
+
+                var p5Hit = clkForm.WidgetState.HitRegions.First(h => h.Action == "pomo_preset" && h.TargetId == "5");
+                Point p5Pt = new Point(p5Hit.Bounds.Left + p5Hit.Bounds.Width / 2, p5Hit.Bounds.Top + p5Hit.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(clkForm, mgr, clkForm.WidgetState, p5Pt, false) &&
+                      clkForm.WidgetState.PomoPresetAnimating && Math.Abs(clkForm.WidgetState.PomoPresetAnimTarget - 1f) < 0.01f,
+                    "Clicking Pomodoro 5m preset must trigger smooth sliding capsule animation toward index 1.");
+            }
+
+            var calCfg = new FenceConfig { Id = "anim_cal", Title = "日历", CardKind = CardKinds.Calendar, WidgetData = new WidgetCardData() };
+            using (var calForm = new FenceChromeForm(mgr, calCfg))
+            {
+                calForm.Size = new Size(360, 320);
+                calForm.WidgetState.CalendarYear = 2026;
+                calForm.WidgetState.CalendarMonth = 12;
+                calForm.WidgetState.SelectedDate = new DateTime(2026, 12, 3);
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+
+                var day15Hit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-12-15");
+                Point d15Pt = new Point(day15Hit.Bounds.Left + day15Hit.Bounds.Width / 2, day15Hit.Bounds.Top + day15Hit.Bounds.Height / 2);
+                DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, d15Pt, false);
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                Check(calForm.WidgetState.CalSelAnimating,
+                    "Selecting a different date in the same Calendar month must initiate smooth CalSelAnimating highlight glide.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
             CheckRenderingAndInteractions();
             CheckTodoSchedulesAndCalendarIntegration(dir);
             CheckUnifiedStoreTransitionsAndResponsiveFixes(dir);
+            CheckNoteZOrderMenuDismissConfirmAndAnimations(dir);
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);

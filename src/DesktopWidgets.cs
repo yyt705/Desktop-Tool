@@ -59,6 +59,26 @@ namespace DeskFences
         public long CalendarAgendaStartTicks;
         public bool CalendarAgendaAnimating;
 
+        // Smooth Calendar selected-date highlight glide within the visible month grid
+        public bool CalSelAnimInitialized;
+        public int CalSelMonthKey;
+        public float CalSelCurCol;
+        public float CalSelCurRow;
+        public float CalSelFromCol;
+        public float CalSelFromRow;
+        public float CalSelTargetCol;
+        public float CalSelTargetRow;
+        public long CalSelStartTicks;
+        public bool CalSelAnimating;
+
+        // Smooth Pomodoro duration preset segmented capsule slide (0=25m, 1=5m, 2=15m)
+        public bool PomoPresetAnimInitialized;
+        public float PomoPresetAnimPos;
+        public float PomoPresetAnimFrom;
+        public float PomoPresetAnimTarget;
+        public long PomoPresetStartTicks;
+        public bool PomoPresetAnimating;
+
         // Exact rendered Note geometry for truly seamless in-place editing
         public Rectangle NoteBoxRect;
         public Rectangle NoteTextRect;
@@ -108,6 +128,45 @@ namespace DeskFences
             CalendarAgendaAnimating = Math.Abs(CalendarAgendaTargetH - CalendarAgendaFromH) >= 1.5f;
             if (!CalendarAgendaAnimating)
                 CalendarAgendaCurH = targetH;
+        }
+
+        public void StartCalendarSelectionAnimation(int monthKey, float targetCol, float targetRow, bool animate)
+        {
+            if (!CalSelAnimInitialized || CalSelMonthKey != monthKey || !animate)
+            {
+                CalSelAnimInitialized = true;
+                CalSelMonthKey = monthKey;
+                CalSelCurCol = CalSelFromCol = CalSelTargetCol = targetCol;
+                CalSelCurRow = CalSelFromRow = CalSelTargetRow = targetRow;
+                CalSelAnimating = false;
+                return;
+            }
+            if (Math.Abs(CalSelTargetCol - targetCol) < 0.01f && Math.Abs(CalSelTargetRow - targetRow) < 0.01f)
+                return;
+            CalSelFromCol = CalSelCurCol;
+            CalSelFromRow = CalSelCurRow;
+            CalSelTargetCol = targetCol;
+            CalSelTargetRow = targetRow;
+            CalSelStartTicks = Stopwatch.GetTimestamp();
+            CalSelAnimating = true;
+        }
+
+        public void StartPomoPresetAnimation(float targetIdx)
+        {
+            float clamped = Math.Max(0f, Math.Min(2f, targetIdx));
+            if (!PomoPresetAnimInitialized)
+            {
+                PomoPresetAnimInitialized = true;
+                PomoPresetAnimPos = PomoPresetAnimFrom = PomoPresetAnimTarget = clamped;
+                PomoPresetAnimating = false;
+                return;
+            }
+            PomoPresetAnimFrom = PomoPresetAnimPos;
+            PomoPresetAnimTarget = clamped;
+            PomoPresetStartTicks = Stopwatch.GetTimestamp();
+            PomoPresetAnimating = Math.Abs(PomoPresetAnimTarget - PomoPresetAnimFrom) > 0.001f;
+            if (!PomoPresetAnimating)
+                PomoPresetAnimPos = clamped;
         }
 
         public void EnsurePomodoroInitialized(WidgetCardData data)
@@ -454,6 +513,44 @@ namespace DeskFences
                     double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / calDurationMs));
                     double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
                     state.CalendarAgendaCurH = (float)(state.CalendarAgendaFromH + (state.CalendarAgendaTargetH - state.CalendarAgendaFromH) * ease);
+                    anyActive = true;
+                }
+            }
+
+            if (state.CalSelAnimating)
+            {
+                const double selDurMs = 200.0;
+                double elapsedMs = (nowTicks - state.CalSelStartTicks) * 1000.0 / Stopwatch.Frequency;
+                if (elapsedMs >= selDurMs)
+                {
+                    state.CalSelCurCol = state.CalSelTargetCol;
+                    state.CalSelCurRow = state.CalSelTargetRow;
+                    state.CalSelAnimating = false;
+                }
+                else
+                {
+                    double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / selDurMs));
+                    double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    state.CalSelCurCol = (float)(state.CalSelFromCol + (state.CalSelTargetCol - state.CalSelFromCol) * ease);
+                    state.CalSelCurRow = (float)(state.CalSelFromRow + (state.CalSelTargetRow - state.CalSelFromRow) * ease);
+                    anyActive = true;
+                }
+            }
+
+            if (state.PomoPresetAnimating)
+            {
+                const double presetDurMs = 210.0;
+                double elapsedMs = (nowTicks - state.PomoPresetStartTicks) * 1000.0 / Stopwatch.Frequency;
+                if (elapsedMs >= presetDurMs)
+                {
+                    state.PomoPresetAnimPos = state.PomoPresetAnimTarget;
+                    state.PomoPresetAnimating = false;
+                }
+                else
+                {
+                    double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / presetDurMs));
+                    double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    state.PomoPresetAnimPos = (float)(state.PomoPresetAnimFrom + (state.PomoPresetAnimTarget - state.PomoPresetAnimFrom) * ease);
                     anyActive = true;
                 }
             }
@@ -1060,6 +1157,42 @@ namespace DeskFences
             DateTime gridStart = firstOfMonth.AddDays(-startDow);
             var monthTodoMap = BuildMonthTodoIndex(allFences, gridStart, 42, widgetStore);
 
+            // Smooth 60 FPS gliding selection highlight inside the visible month grid
+            int monthKey = state.CalendarYear * 100 + state.CalendarMonth;
+            int selOffsetDays = (int)(state.SelectedDate.Date - gridStart.Date).TotalDays;
+            bool hasVisibleSel = selOffsetDays >= 0 && selOffsetDays < 42;
+            if (hasVisibleSel)
+            {
+                int selCol = selOffsetDays % 7;
+                int selRow = selOffsetDays / 7;
+                if (!state.CalSelAnimInitialized || state.CalSelMonthKey != monthKey)
+                {
+                    state.StartCalendarSelectionAnimation(monthKey, selCol, selRow, false);
+                }
+                else if (!state.CalSelAnimating &&
+                         (Math.Abs(state.CalSelCurCol - selCol) > 0.01f || Math.Abs(state.CalSelCurRow - selRow) > 0.01f))
+                {
+                    state.StartCalendarSelectionAnimation(monthKey, selCol, selRow, true);
+                }
+            }
+
+            if (hasVisibleSel && (state.SelectedDate.Date != today || state.CalSelAnimating))
+            {
+                Rectangle animSelR = new Rectangle(
+                    calArea.X + (int)Math.Round(state.CalSelCurCol * colW) + 1,
+                    gridTop + weekH + (int)Math.Round(state.CalSelCurRow * rowH) + 1,
+                    Math.Max(8, (int)Math.Floor(colW) - 2),
+                    Math.Max(8, (int)Math.Floor(rowH) - 2));
+                int selRad = Math.Max(4, Math.Min(animSelR.Width, animSelR.Height) / 3);
+                using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(animSelR, selRad))
+                using (Brush hb = new SolidBrush(AccentSoftTint(theme, 34, 52)))
+                using (Pen borderPen = new Pen(Color.FromArgb(215, ReadableAccent(theme.AccentColor, theme)), Math.Max(1.3f, 1.4f * dpi)))
+                {
+                    g.FillPath(hb, sp);
+                    g.DrawPath(borderPen, sp);
+                }
+            }
+
             DateTime cursor = gridStart;
             bool showHoliday = rowH >= 32f * dpi && colW >= 32f * dpi;
             // Ensure day font leaves dedicated vertical headroom above the event-dot track even on compact 6-row grids!
@@ -1100,18 +1233,11 @@ namespace DeskFences
                             using (Brush ab = new SolidBrush(Color.FromArgb(232, theme.AccentColor)))
                                 g.FillPath(ab, p);
                         }
-                        else if (isSelected || hov)
+                        else if (hov && !isSelected)
                         {
                             using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(cellR, rad))
-                            using (Brush hb = new SolidBrush(isSelected ? AccentSoftTint(theme, 34, 52) : SoftPillFill(theme, true)))
-                            {
+                            using (Brush hb = new SolidBrush(SoftPillFill(theme, true)))
                                 g.FillPath(hb, p);
-                                if (isSelected)
-                                {
-                                    using (Pen sp = new Pen(Color.FromArgb(215, ReadableAccent(theme.AccentColor, theme)), Math.Max(1.3f, 1.4f * dpi)))
-                                        g.DrawPath(sp, p);
-                                }
-                            }
                         }
 
                         Color fg = isToday
@@ -2323,23 +2449,78 @@ namespace DeskFences
                     }
                     else
                     {
-                        int pw = Math.Max(34, Math.Min((body.Width - gapStd * 2) / 3, (int)(58 * dpi)));
-                        int pTotal = pw * 3 + gapStd * 2;
+                        // Unified segmented capsule track with 60 FPS sliding accent selector (25分 / 5分 / 15分)
+                        int segInset = Math.Max(2, (int)Math.Round(2f * dpi));
+                        int pw = Math.Max(34, Math.Min((body.Width - segInset * 2) / 3, (int)(58 * dpi)));
+                        int pTotal = pw * 3 + segInset * 2;
                         int px = body.X + (body.Width - pTotal) / 2;
-                        Rectangle p25 = new Rectangle(px, py, pw, presetH);
-                        Rectangle p5 = new Rectangle(p25.Right + gapStd, py, pw, presetH);
-                        Rectangle p15 = new Rectangle(p5.Right + gapStd, py, pw, presetH);
+                        Rectangle trackR = new Rectangle(px, py, pTotal, presetH);
+                        DrawSurfaceTile(g, trackR, theme, dpi, false, presetH / 2);
+
+                        int innerH = Math.Max(14, presetH - segInset * 2);
+                        Rectangle p25 = new Rectangle(px + segInset, py + segInset, pw, innerH);
+                        Rectangle p5 = new Rectangle(p25.Right, py + segInset, pw, innerH);
+                        Rectangle p15 = new Rectangle(p5.Right, py + segInset, pw, innerH);
                         if (registerHits)
                         {
                             AddHit(state, p25, "pomo_preset", "25");
                             AddHit(state, p5, "pomo_preset", "5");
                             AddHit(state, p15, "pomo_preset", "15");
                         }
-                        bool shortPreset = pw < (int)Math.Round(46 * dpi);
+
                         int curMins = state.PomodoroTotalSec / 60;
-                        DrawPillButton(g, p25, shortPreset ? "25m" : "25分", fPreset, theme, curMins == 25, IsHovered(state, "pomo_preset", "25"), dpi);
-                        DrawPillButton(g, p5, shortPreset ? "5m" : "5分", fPreset, theme, curMins == 5, IsHovered(state, "pomo_preset", "5"), dpi);
-                        DrawPillButton(g, p15, shortPreset ? "15m" : "15分", fPreset, theme, curMins == 15, IsHovered(state, "pomo_preset", "15"), dpi);
+                        int targetPresetIdx = curMins == 5 ? 1 : (curMins == 15 ? 2 : 0);
+                        if (!state.PomoPresetAnimInitialized)
+                        {
+                            state.PomoPresetAnimInitialized = true;
+                            state.PomoPresetAnimPos = state.PomoPresetAnimTarget = targetPresetIdx;
+                        }
+                        else if (!state.PomoPresetAnimating && Math.Abs(state.PomoPresetAnimPos - targetPresetIdx) > 0.001f)
+                        {
+                            state.PomoPresetAnimPos = state.PomoPresetAnimTarget = targetPresetIdx;
+                        }
+
+                        float animP = Math.Max(0f, Math.Min(2f, state.PomoPresetAnimPos));
+                        int slideX = (int)Math.Round(p25.X + animP * pw);
+                        Rectangle slideR = new Rectangle(slideX, p25.Y, pw, innerH);
+
+                        bool shortPreset = pw < (int)Math.Round(46 * dpi);
+                        string[] pLabels = { shortPreset ? "25m" : "25分", shortPreset ? "5m" : "5分", shortPreset ? "15m" : "15分" };
+                        string[] pKeys = { "25", "5", "15" };
+                        Rectangle[] pRects = { p25, p5, p15 };
+                        Color activeOn = AccentOnText(theme.AccentColor);
+                        Color idleInk = BodyInk(theme);
+
+                        for (int i = 0; i < 3; i++)
+                        {
+                            bool hov = IsHovered(state, "pomo_preset", pKeys[i]);
+                            if (hov && Math.Abs(animP - i) > 0.35f)
+                            {
+                                using (GraphicsPath hp = FenceChromeForm.CreateRoundRectPath(pRects[i], innerH / 2))
+                                using (Brush hb = new SolidBrush(SoftPillFill(theme, true)))
+                                    g.FillPath(hb, hp);
+                            }
+                        }
+
+                        // Pass 1: crisp idle labels across full track
+                        using (Brush idleBr = new SolidBrush(idleInk))
+                        {
+                            for (int i = 0; i < 3; i++)
+                                g.DrawString(pLabels[i], fPreset, idleBr, pRects[i], sfC);
+                        }
+
+                        // Pass 2: sliding accent capsule + clipped crisp white labels strictly inside the capsule
+                        using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(slideR, innerH / 2))
+                        using (Brush sb = new SolidBrush(Color.FromArgb(236, theme.AccentColor)))
+                        using (Brush actBr = new SolidBrush(activeOn))
+                        {
+                            g.FillPath(sb, sp);
+                            var clipState = g.Save();
+                            g.SetClip(sp, CombineMode.Intersect);
+                            for (int i = 0; i < 3; i++)
+                                g.DrawString(pLabels[i], fPreset, actBr, pRects[i], sfC);
+                            g.Restore(clipState);
+                        }
                     }
                 }
             }
@@ -3127,7 +3308,7 @@ namespace DeskFences
                     state.CalendarAgendaScrollPx = 0;
                     state.CalendarAgendaAnimateNext = true;
                     form.RedrawLayeredSurface();
-                    if (state.CalendarAgendaAnimating) form.StartWidgetTransitionAnimation();
+                    if (state.CalendarAgendaAnimating || state.CalSelAnimating) form.StartWidgetTransitionAnimation();
                     return true;
                 }
                 case "cal_day":
@@ -3141,7 +3322,7 @@ namespace DeskFences
                         state.CalendarAgendaScrollPx = 0;
                         state.CalendarAgendaAnimateNext = true;
                         form.RedrawLayeredSurface();
-                        if (state.CalendarAgendaAnimating) form.StartWidgetTransitionAnimation();
+                        if (state.CalendarAgendaAnimating || state.CalSelAnimating) form.StartWidgetTransitionAnimation();
                         if (isDoubleClick)
                             OpenCalendarNoteEditor(form, manager, state, parsed.ToString("yyyy-MM-dd"));
                     }
@@ -3287,7 +3468,10 @@ namespace DeskFences
                     state.PomodoroIsBreak = false;
                     state.PomodoroTotalSec = Math.Max(1, data.PomodoroWorkMinutes) * 60;
                     state.PomodoroRemainingSec = state.PomodoroTotalSec;
+                    int resetIdx = (state.PomodoroTotalSec / 60) == 5 ? 1 : ((state.PomodoroTotalSec / 60) == 15 ? 2 : 0);
+                    state.StartPomoPresetAnimation(resetIdx);
                     form.RedrawLayeredSurface();
+                    if (state.PomoPresetAnimating) form.StartWidgetTransitionAnimation();
                     return true;
                 }
                 case "pomo_preset":
@@ -3300,7 +3484,10 @@ namespace DeskFences
                         state.PomodoroTotalSec = mins * 60;
                         state.PomodoroRemainingSec = state.PomodoroTotalSec;
                         state.PomodoroInitialized = true;
+                        int pIdx = mins == 5 ? 1 : (mins == 15 ? 2 : 0);
+                        state.StartPomoPresetAnimation(pIdx);
                         form.RedrawLayeredSurface();
+                        if (state.PomoPresetAnimating) form.StartWidgetTransitionAnimation();
                     }
                     return true;
                 }
@@ -3629,18 +3816,7 @@ namespace DeskFences
             Color fgCol = BodyInk(theme);
             Font boxFont = new Font("Microsoft YaHei UI", Math.Max(10.5f, state.NoteFontPx), FontStyle.Regular, GraphicsUnit.Pixel);
 
-            var popup = new Form
-            {
-                FormBorderStyle = FormBorderStyle.None,
-                AutoScaleMode = AutoScaleMode.None,
-                ControlBox = false,
-                ShowInTaskbar = false,
-                TopMost = true,
-                StartPosition = FormStartPosition.Manual,
-                BackColor = bgCol,
-                ForeColor = fgCol,
-                Bounds = screenView
-            };
+            var popup = new DesktopAnchoredNoteEditorForm(form.Handle, screenView, bgCol, fgCol);
 
             var box = new TextBox
             {
@@ -3703,8 +3879,118 @@ namespace DeskFences
             form.AttachInlinePopup(popup, preserveNoteEditing: true);
             popup.Show();
             popup.Activate();
+            popup.AnchorAboveHostCard();
             box.Focus();
             box.SelectionStart = box.TextLength;
+        }
+
+        /// <summary>
+        /// Computes the exact Win32 Z-order hwndInsertAfter that places an inline editor strictly
+        /// IMMEDIATELY above <paramref name="hostCardHwnd"/> on the desktop layer while remaining
+        /// strictly BELOW all normal application windows (never floating on top of other windows!).
+        /// </summary>
+        internal static IntPtr ComputeInsertAfterForDesktopCard(IntPtr popupHwnd, IntPtr hostCardHwnd)
+        {
+            if (hostCardHwnd == IntPtr.Zero || !NativeMethods.IsWindow(hostCardHwnd))
+                return NativeMethods.HWND_BOTTOM;
+
+            IntPtr prev = NativeMethods.GetWindow(hostCardHwnd, NativeMethods.GW_HWNDPREV);
+            int guard = 0;
+            while (prev != IntPtr.Zero && prev == popupHwnd && guard++ < 16)
+                prev = NativeMethods.GetWindow(prev, NativeMethods.GW_HWNDPREV);
+
+            if (prev == IntPtr.Zero)
+                return NativeMethods.HWND_TOP;
+
+            int prevEx = NativeMethods.GetWindowLong(prev, NativeMethods.GWL_EXSTYLE);
+            if ((prevEx & NativeMethods.WS_EX_TOPMOST) != 0)
+                return NativeMethods.HWND_TOP;
+
+            return prev;
+        }
+
+        internal sealed class DesktopAnchoredNoteEditorForm : Form
+        {
+            private readonly IntPtr _hostCardHwnd;
+
+            public DesktopAnchoredNoteEditorForm(IntPtr hostCardHwnd, Rectangle bounds, Color backColor, Color foreColor)
+            {
+                _hostCardHwnd = hostCardHwnd;
+                FormBorderStyle = FormBorderStyle.None;
+                AutoScaleMode = AutoScaleMode.None;
+                ControlBox = false;
+                MinimizeBox = false;
+                MaximizeBox = false;
+                ShowIcon = false;
+                ShowInTaskbar = false;
+                TopMost = false;
+                StartPosition = FormStartPosition.Manual;
+                BackColor = backColor;
+                ForeColor = foreColor;
+                Bounds = bounds;
+            }
+
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    CreateParams cp = base.CreateParams;
+                    cp.ExStyle |= NativeMethods.WS_EX_TOOLWINDOW;
+                    cp.ExStyle &= ~NativeMethods.WS_EX_TOPMOST;
+                    return cp;
+                }
+            }
+
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                BindHostOwner();
+            }
+
+            protected override void SetVisibleCore(bool value)
+            {
+                base.SetVisibleCore(value);
+                if (value && IsHandleCreated && !Disposing && !IsDisposed)
+                {
+                    BindHostOwner();
+                    AnchorAboveHostCard();
+                }
+            }
+
+            private void BindHostOwner()
+            {
+                if (IsHandleCreated && _hostCardHwnd != IntPtr.Zero && NativeMethods.IsWindow(_hostCardHwnd))
+                {
+                    if (NativeMethods.GetWindow(Handle, NativeMethods.GW_OWNER) != _hostCardHwnd)
+                        NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWLP_HWNDPARENT, _hostCardHwnd);
+                }
+            }
+
+            internal void AnchorAboveHostCard()
+            {
+                if (!IsHandleCreated || Disposing || IsDisposed || _hostCardHwnd == IntPtr.Zero) return;
+                IntPtr after = ComputeInsertAfterForDesktopCard(Handle, _hostCardHwnd);
+                NativeMethods.SetWindowPos(
+                    Handle,
+                    after,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING && _hostCardHwnd != IntPtr.Zero && m.LParam != IntPtr.Zero)
+                {
+                    var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                    if ((wp.flags & NativeMethods.SWP_NOZORDER) == 0)
+                    {
+                        wp.hwndInsertAfter = ComputeInsertAfterForDesktopCard(Handle, _hostCardHwnd);
+                        wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
+                        Marshal.StructureToPtr(wp, m.LParam, false);
+                    }
+                }
+                base.WndProc(ref m);
+            }
         }
 
         /// <summary>

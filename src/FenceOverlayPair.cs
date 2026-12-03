@@ -2456,11 +2456,15 @@ namespace DeskFences
                 StopHoverFx(true);
                 return;
             }
+            bool hadWidgetAnim = Config != null && Config.IsWidgetCard && _widgetState != null &&
+                (_widgetState.ClockTabAnimating || _widgetState.CalendarAgendaAnimating || _widgetState.CalSelAnimating || _widgetState.PomoPresetAnimating);
             bool widgetAnimActive = Config != null && Config.IsWidgetCard && DesktopWidgetRenderer.StepWidgetAnimations(_widgetState);
             bool isLiquid = FenceTheme.Resolve(Config).StyleKind == CardStyleKind.LiquidGlass;
             if (!isLiquid && _locatePulseRemainingMs <= 0.0 && !widgetAnimActive)
             {
                 StopHoverFx(true);
+                if (hadWidgetAnim)
+                    RedrawLayeredSurface();
                 return;
             }
             double nowMs = _hoverFxWatch.Elapsed.TotalMilliseconds;
@@ -5232,11 +5236,29 @@ namespace DeskFences
             }
         }
 
+        internal bool HasActiveInlinePopup
+        {
+            get { return _renamePopup != null && !_renamePopup.IsDisposed; }
+        }
+
+        internal bool DismissActiveContextMenu()
+        {
+            if (_activeContextMenu != null && !_activeContextMenu.IsDisposed && _activeContextMenu.Visible)
+            {
+                try { _activeContextMenu.Close(ToolStripDropDownCloseReason.AppClicked); } catch { }
+                return true;
+            }
+            return false;
+        }
+
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
             if ((e.Button != MouseButtons.Left && e.Button != MouseButtons.Right) || !_manager.PrepareFenceInteraction())
                 return;
+
+            bool hitOwnMenuBtn = (e.Button == MouseButtons.Left && GetMenuButtonRect().Contains(e.Location));
+            _manager.DismissOpenContextMenus(this, !hitOwnMenuBtn);
 
             if (e.Button == MouseButtons.Right)
             {
@@ -6321,7 +6343,9 @@ namespace DeskFences
                 _titleFont,
                 theme,
                 DpiScale,
-                multiline: false);
+                multiline: false,
+                useSmallRadius: false,
+                desktopAnchorCardHwnd: Handle);
             TextBox box = popup.InputBox;
 
             bool committed = false;
@@ -6358,6 +6382,7 @@ namespace DeskFences
             RedrawLayeredSurface();
             popup.Show();
             popup.Activate();
+            popup.AnchorAboveHostCard();
             box.Focus();
             box.SelectAll();
         }
@@ -6656,6 +6681,7 @@ namespace DeskFences
         private readonly bool _multiline;
         private readonly int _padX;
         private readonly int _padY;
+        private readonly IntPtr _desktopAnchorCardHwnd;
         private bool _dwmRounded;
 
         public TextBox InputBox { get; private set; }
@@ -6667,11 +6693,13 @@ namespace DeskFences
             FenceTheme theme,
             float dpi,
             bool multiline = false,
-            bool useSmallRadius = false)
+            bool useSmallRadius = false,
+            IntPtr desktopAnchorCardHwnd = default(IntPtr))
         {
             _requestedBounds = bounds;
             _dpi = Math.Max(1f, dpi);
             _multiline = multiline;
+            _desktopAnchorCardHwnd = desktopAnchorCardHwnd;
             _padX = Math.Max(8, (int)Math.Round((multiline ? 10 : 8) * _dpi));
             _padY = Math.Max(4, (int)Math.Round((multiline ? 8 : 4) * _dpi));
 
@@ -6695,7 +6723,7 @@ namespace DeskFences
             ShowIcon = false;
             Text = string.Empty;
             ShowInTaskbar = false;
-            TopMost = true;
+            TopMost = (_desktopAnchorCardHwnd == IntPtr.Zero);
             StartPosition = FormStartPosition.Manual;
             MinimumSize = new Size(1, 1);
             BackColor = _fillColor;
@@ -6735,8 +6763,41 @@ namespace DeskFences
             return Math.Min(ceiling, Math.Max((int)Math.Round(26 * d), desired));
         }
 
+        internal void AnchorAboveHostCard()
+        {
+            if (_desktopAnchorCardHwnd == IntPtr.Zero || !IsHandleCreated || Disposing || IsDisposed) return;
+            if (NativeMethods.IsWindow(_desktopAnchorCardHwnd))
+            {
+                if (NativeMethods.GetWindow(Handle, NativeMethods.GW_OWNER) != _desktopAnchorCardHwnd)
+                    NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWLP_HWNDPARENT, _desktopAnchorCardHwnd);
+                IntPtr after = DesktopWidgetRenderer.ComputeInsertAfterForDesktopCard(Handle, _desktopAnchorCardHwnd);
+                NativeMethods.SetWindowPos(
+                    Handle,
+                    after,
+                    0, 0, 0, 0,
+                    NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+            }
+        }
+
+        protected override void SetVisibleCore(bool value)
+        {
+            base.SetVisibleCore(value);
+            if (value && _desktopAnchorCardHwnd != IntPtr.Zero && IsHandleCreated && !Disposing && !IsDisposed)
+                AnchorAboveHostCard();
+        }
+
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING && _desktopAnchorCardHwnd != IntPtr.Zero && m.LParam != IntPtr.Zero)
+            {
+                var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                if ((wp.flags & NativeMethods.SWP_NOZORDER) == 0)
+                {
+                    wp.hwndInsertAfter = DesktopWidgetRenderer.ComputeInsertAfterForDesktopCard(Handle, _desktopAnchorCardHwnd);
+                    wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
+                    Marshal.StructureToPtr(wp, m.LParam, false);
+                }
+            }
             base.WndProc(ref m);
             if (m.Msg == NativeMethods.WM_GETMINMAXINFO && m.LParam != IntPtr.Zero)
             {

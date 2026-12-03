@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
@@ -71,6 +72,7 @@ namespace DeskFences
         Primary,
         Secondary,
         Danger,
+        DangerSolid,
         Ghost
     }
 
@@ -98,6 +100,7 @@ namespace DeskFences
         protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
         protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
         protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+        internal void PerformClick() { OnClick(EventArgs.Empty); }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -119,6 +122,12 @@ namespace DeskFences
                     fill = _down ? _pal.DangerHoverBg : (_hover ? _pal.DangerHoverBg : _pal.DangerBg);
                     fg = _pal.DangerFg;
                     border = Color.FromArgb(_pal.IsLight ? 60 : 85, _pal.DangerFg);
+                    break;
+                case FluentButtonKind.DangerSolid:
+                    fill = _pal.IsLight
+                        ? (_down ? Color.FromArgb(164, 34, 24) : (_hover ? Color.FromArgb(182, 40, 28) : Color.FromArgb(196, 43, 28)))
+                        : (_down ? Color.FromArgb(188, 56, 52) : (_hover ? Color.FromArgb(228, 86, 80) : Color.FromArgb(212, 68, 62)));
+                    fg = Color.White;
                     break;
                 case FluentButtonKind.Ghost:
                     fill = _down ? _pal.HoverBg : (_hover ? _pal.SubtleBg : Color.Transparent);
@@ -155,9 +164,18 @@ namespace DeskFences
     {
         private readonly FluentDialogPalette _pal;
         private readonly float _dpi;
+        private readonly Timer _animTimer;
         private bool _checked;
         private bool _hover;
+        private float _animT;
+        private float _animFrom;
+        private float _animTarget;
+        private long _animStartTicks;
+        private bool _animating;
         public event EventHandler CheckedChanged;
+
+        internal float AnimProgress { get { return _animT; } }
+        internal bool IsAnimating { get { return _animating; } }
 
         public bool Checked
         {
@@ -166,6 +184,12 @@ namespace DeskFences
             {
                 if (_checked == value) return;
                 _checked = value;
+                _animFrom = _animT;
+                _animTarget = _checked ? 1f : 0f;
+                _animStartTicks = Stopwatch.GetTimestamp();
+                _animating = true;
+                if (!IsDisposed && _animTimer != null && !_animTimer.Enabled)
+                    _animTimer.Start();
                 Invalidate();
                 if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
             }
@@ -176,9 +200,52 @@ namespace DeskFences
             _pal = pal;
             _dpi = Math.Max(1f, dpi);
             _checked = initial;
+            _animT = _animFrom = _animTarget = initial ? 1f : 0f;
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
+            _animTimer = new Timer { Interval = 15 };
+            _animTimer.Tick += (s, e) => StepAnim();
+        }
+
+        private void StepAnim()
+        {
+            if (!_animating) { _animTimer.Stop(); return; }
+            const double durMs = 180.0;
+            double elapsedMs = (Stopwatch.GetTimestamp() - _animStartTicks) * 1000.0 / Stopwatch.Frequency;
+            if (elapsedMs >= durMs)
+            {
+                _animT = _animTarget;
+                _animating = false;
+                _animTimer.Stop();
+            }
+            else
+            {
+                double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / durMs));
+                double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                _animT = (float)(_animFrom + (_animTarget - _animFrom) * ease);
+            }
+            if (!IsDisposed) Invalidate();
+        }
+
+        private static Color Blend(Color a, Color b, float t)
+        {
+            t = Math.Max(0f, Math.Min(1f, t));
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _animTimer != null)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
@@ -193,30 +260,52 @@ namespace DeskFences
             int h = Math.Max(16, Math.Min(Height - 2, (int)Math.Round(18 * _dpi)));
             int w = Math.Max(32, Math.Min(Width - 2, (int)Math.Round(36 * _dpi)));
             Rectangle track = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
+            float t = Math.Max(0f, Math.Min(1f, _animT));
+
+            Color offBg = _hover ? _pal.HoverBg : _pal.SubtleBg;
+            Color onBg = _hover ? ControlPaint.Light(_pal.Accent, 0.08f) : _pal.Accent;
+            Color trackFill = Blend(offBg, onBg, t);
 
             using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(track, h / 2))
             {
-                if (_checked)
+                using (Brush bg = new SolidBrush(trackFill))
+                    g.FillPath(bg, tp);
+                if (t < 0.99f)
                 {
-                    using (Brush ab = new SolidBrush(_hover ? ControlPaint.Light(_pal.Accent, 0.08f) : _pal.Accent))
-                        g.FillPath(ab, tp);
-                }
-                else
-                {
-                    using (Brush bg = new SolidBrush(_hover ? _pal.HoverBg : _pal.SubtleBg))
-                        g.FillPath(bg, tp);
-                    using (Pen bp = new Pen(_pal.Border, 1.2f))
-                        g.DrawPath(bp, tp);
+                    int bAlpha = Math.Max(0, Math.Min(255, (int)Math.Round(255 * (1f - t))));
+                    if (bAlpha > 0)
+                    {
+                        using (Pen bp = new Pen(Color.FromArgb(bAlpha, _pal.Border), 1.2f))
+                            g.DrawPath(bp, tp);
+                    }
                 }
             }
 
-            int knobPad = Math.Max(3, (int)Math.Round(3 * _dpi));
-            int knobD = Math.Max(10, h - knobPad * 2);
-            int knobX = _checked ? (track.Right - knobPad - knobD) : (track.Left + knobPad);
-            int knobY = track.Top + (h - knobD) / 2;
-            Color knobCol = _checked ? _pal.AccentText : (_pal.IsLight ? Color.FromArgb(118, 126, 142) : Color.FromArgb(178, 186, 202));
+            float knobPad = Math.Max(3f, 3f * _dpi);
+            float knobH = Math.Max(10f, h - knobPad * 2f);
+            float stretch = (float)Math.Sin(Math.PI * t) * Math.Max(2f, 3.2f * _dpi);
+            float knobW = knobH + stretch;
+            float offCx = track.Left + knobPad + knobH * 0.5f;
+            float onCx = track.Right - knobPad - knobH * 0.5f;
+            float cx = offCx + (onCx - offCx) * t;
+            float knobX = Math.Max(track.Left + 2f, Math.Min(track.Right - knobW - 2f, cx - knobW * 0.5f));
+            float knobY = track.Top + (h - knobH) * 0.5f;
+            Color offKnob = _pal.IsLight ? Color.FromArgb(118, 126, 142) : Color.FromArgb(178, 186, 202);
+            Color knobCol = Blend(offKnob, _pal.AccentText, t);
+
             using (Brush kb = new SolidBrush(knobCol))
-                g.FillEllipse(kb, knobX, knobY, knobD, knobD);
+            {
+                if (stretch > 0.35f)
+                {
+                    Rectangle kr = Rectangle.Round(new RectangleF(knobX, knobY, knobW, knobH));
+                    using (GraphicsPath kp = FenceChromeForm.CreateRoundRectPath(kr, Math.Max(2, kr.Height / 2)))
+                        g.FillPath(kb, kp);
+                }
+                else
+                {
+                    g.FillEllipse(kb, knobX, knobY, knobW, knobH);
+                }
+            }
         }
     }
 
@@ -311,9 +400,18 @@ namespace DeskFences
         private readonly float _dpi;
         private readonly string[] _labels = { "普通", "重要", "紧急" };
         private readonly Color[] _dots;
+        private readonly Timer _animTimer;
         private int _selected;
         private int _hoverIdx = -1;
+        private float _animPos;
+        private float _animFrom;
+        private float _animTarget;
+        private long _animStartTicks;
+        private bool _animating;
         public event EventHandler SelectedChanged;
+
+        internal float AnimPos { get { return _animPos; } }
+        internal bool IsAnimating { get { return _animating; } }
 
         public int SelectedIndex
         {
@@ -323,6 +421,12 @@ namespace DeskFences
                 int v = Math.Max(0, Math.Min(2, value));
                 if (_selected == v) return;
                 _selected = v;
+                _animFrom = _animPos;
+                _animTarget = v;
+                _animStartTicks = Stopwatch.GetTimestamp();
+                _animating = true;
+                if (!IsDisposed && _animTimer != null && !_animTimer.Enabled)
+                    _animTimer.Start();
                 Invalidate();
                 if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
             }
@@ -334,10 +438,53 @@ namespace DeskFences
             _dpi = Math.Max(1f, dpi);
             Font = font;
             _selected = Math.Max(0, Math.Min(2, initial));
+            _animPos = _animFrom = _animTarget = _selected;
             _dots = new[] { pal.ReadableAccent(), Color.FromArgb(234, 154, 28), Color.FromArgb(232, 78, 68) };
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
+            _animTimer = new Timer { Interval = 15 };
+            _animTimer.Tick += (s, e) => StepAnim();
+        }
+
+        private void StepAnim()
+        {
+            if (!_animating) { _animTimer.Stop(); return; }
+            const double durMs = 200.0;
+            double elapsedMs = (Stopwatch.GetTimestamp() - _animStartTicks) * 1000.0 / Stopwatch.Frequency;
+            if (elapsedMs >= durMs)
+            {
+                _animPos = _animTarget;
+                _animating = false;
+                _animTimer.Stop();
+            }
+            else
+            {
+                double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / durMs));
+                double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                _animPos = (float)(_animFrom + (_animTarget - _animFrom) * ease);
+            }
+            if (!IsDisposed) Invalidate();
+        }
+
+        private static Color Blend(Color a, Color b, float t)
+        {
+            t = Math.Max(0f, Math.Min(1f, t));
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && _animTimer != null)
+            {
+                _animTimer.Stop();
+                _animTimer.Dispose();
+            }
+            base.Dispose(disposing);
         }
 
         private Rectangle GetSegRect(int idx)
@@ -387,27 +534,46 @@ namespace DeskFences
                 g.DrawPath(bp, tp);
             }
 
+            Rectangle[] segs = { GetSegRect(0), GetSegRect(1), GetSegRect(2) };
+            int segRad = Math.Max(4, (int)Math.Round(5 * _dpi));
+
+            // Hover pill for non-selected segment
+            if (_hoverIdx >= 0 && _hoverIdx < 3 && _hoverIdx != _selected)
+            {
+                using (GraphicsPath hp = FenceChromeForm.CreateRoundRectPath(segs[_hoverIdx], segRad))
+                using (Brush hb = new SolidBrush(_pal.HoverBg))
+                    g.FillPath(hb, hp);
+            }
+
+            // Smooth 60 FPS sliding active selector capsule + interpolated border tint
+            float pos = Math.Max(0f, Math.Min(2f, _animPos));
+            int i0 = Math.Min(1, (int)Math.Floor(pos));
+            int i1 = Math.Min(2, i0 + 1);
+            float frac = Math.Max(0f, Math.Min(1f, pos - i0));
+            Rectangle r0 = segs[i0];
+            Rectangle r1 = segs[i1];
+            Rectangle pillR = new Rectangle(
+                (int)Math.Round(r0.X + (r1.X - r0.X) * frac),
+                r0.Y,
+                Math.Max(20, (int)Math.Round(r0.Width + (r1.Width - r0.Width) * frac)),
+                r0.Height);
+            Color borderDot = Blend(_dots[i0], _dots[i1], frac);
+            using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(pillR, segRad))
+            using (Brush sb = new SolidBrush(_pal.CardBg))
+            using (Pen ap = new Pen(Color.FromArgb(_pal.IsLight ? 120 : 165, borderDot), 1.2f))
+            {
+                g.FillPath(sb, sp);
+                g.DrawPath(ap, sp);
+            }
+
             int dotD = Math.Max(6, (int)Math.Round(7 * _dpi));
             using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
             {
                 for (int i = 0; i < 3; i++)
                 {
-                    Rectangle sr = GetSegRect(i);
-                    bool act = i == _selected;
-                    bool hov = i == _hoverIdx;
-                    if (act || hov)
-                    {
-                        using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(sr, Math.Max(4, (int)Math.Round(5 * _dpi))))
-                        using (Brush sb = new SolidBrush(act ? _pal.CardBg : _pal.HoverBg))
-                        {
-                            g.FillPath(sb, sp);
-                            if (act)
-                            {
-                                using (Pen ap = new Pen(Color.FromArgb(_pal.IsLight ? 120 : 165, _dots[i]), 1.2f))
-                                    g.DrawPath(ap, sp);
-                            }
-                        }
-                    }
+                    Rectangle sr = segs[i];
+                    float closeness = Math.Max(0f, 1f - Math.Abs(pos - i));
+                    Color txtCol = Blend(_pal.TextMuted, _pal.TextPrimary, closeness);
 
                     SizeF txtSz = g.MeasureString(_labels[i], Font);
                     int gap = Math.Max(5, (int)Math.Round(5 * _dpi));
@@ -415,7 +581,7 @@ namespace DeskFences
                     int sx = sr.X + (sr.Width - totW) / 2;
                     using (Brush db = new SolidBrush(_dots[i]))
                         g.FillEllipse(db, sx, sr.Y + (sr.Height - dotD) / 2, dotD, dotD);
-                    using (Brush tb = new SolidBrush(act ? _pal.TextPrimary : _pal.TextMuted))
+                    using (Brush tb = new SolidBrush(txtCol))
                         g.DrawString(_labels[i], Font, tb, new RectangleF(sx + dotD + gap, sr.Y, txtSz.Width + 6, sr.Height), sf);
                 }
             }
@@ -1612,6 +1778,209 @@ namespace DeskFences
             };
             dlg.Shown += (s, e) => { noteInput.InnerBox.Focus(); noteInput.InnerBox.SelectionStart = noteInput.InnerBox.TextLength; };
             return dlg;
+        }
+
+        /// <summary>
+        /// Builds a native Win11 Fluent 2 ContentDialog for destructive or high-impact confirmations
+        /// (such as removing a card-bound Sticky Note), complete with elevated surface hierarchy,
+        /// optional content excerpt preview card, hairline two-tone footer shelf, and semantic danger CTA.
+        /// </summary>
+        public static FluentWidgetDialogForm BuildConfirmDialog(
+            Rectangle bounds,
+            Color accentColor,
+            float dpi,
+            string title,
+            string message,
+            string confirmText,
+            string cancelText,
+            bool destructive,
+            string cardKindIcon = CardKinds.Note,
+            string previewExcerpt = null,
+            Action onConfirm = null,
+            Action onCancel = null,
+            bool? forceLight = null)
+        {
+            float d = Math.Max(1f, dpi);
+            var pal = FluentDialogPalette.Resolve(accentColor, forceLight);
+            bool hasPreview = !string.IsNullOrWhiteSpace(previewExcerpt);
+
+            int w = Math.Max((int)Math.Round(376 * d), bounds.Width);
+            int pad = (int)Math.Round(18 * d);
+            int headerH = (int)Math.Round(46 * d);
+            int footerH = (int)Math.Round(56 * d);
+            int msgH = (int)Math.Round(44 * d);
+            int prevH = hasPreview ? (int)Math.Round(56 * d) : 0;
+            int gapPrev = hasPreview ? (int)Math.Round(10 * d) : 0;
+            int bodyPadTop = (int)Math.Round(14 * d);
+            int bodyPadBot = (int)Math.Round(16 * d);
+            int totalH = headerH + bodyPadTop + msgH + gapPrev + prevH + bodyPadBot + footerH;
+            Rectangle finalBounds = new Rectangle(bounds.X, bounds.Y, w, Math.Max(totalH, bounds.Height));
+
+            var dlg = new FluentWidgetDialogForm(title ?? "确认操作", cardKindIcon ?? CardKinds.Note, pal, d, finalBounds);
+
+            Font fMsg = new Font("Microsoft YaHei UI", 12.2f * d, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fPrev = new Font("Microsoft YaHei UI", 11.4f * d, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fBtn = new Font("Microsoft YaHei UI", 11.5f * d, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fBtnB = new Font("Microsoft YaHei UI", 11.5f * d, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fMsg.Dispose(); fPrev.Dispose(); fBtn.Dispose(); fBtnB.Dispose(); };
+
+            int y = dlg.HeaderHeightPx + bodyPadTop;
+            int badgeSz = (int)Math.Round(34 * d);
+            var msgPanel = new Panel
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, msgH),
+                BackColor = Color.Transparent
+            };
+            msgPanel.Paint += (s, ev) =>
+            {
+                Graphics g = ev.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+                Rectangle badgeR = new Rectangle(0, Math.Max(0, (msgPanel.Height - badgeSz) / 2), badgeSz, badgeSz);
+                Color badgeBg = destructive ? pal.DangerBg : pal.AccentSoftBg;
+                Color badgeFg = destructive ? pal.DangerFg : pal.ReadableAccent();
+                using (Brush bb = new SolidBrush(badgeBg))
+                    g.FillEllipse(bb, badgeR);
+                using (Pen bp = new Pen(Color.FromArgb(pal.IsLight ? 52 : 76, badgeFg), 1f))
+                    g.DrawEllipse(bp, badgeR);
+
+                using (Font fGlyph = new Font("Segoe Fluent Icons", 14.5f * d, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Brush gb = new SolidBrush(badgeFg))
+                using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString(destructive ? "\uE7BA" : "\uE946", fGlyph, gb, badgeR, sfC);
+
+                Rectangle textR = new Rectangle(badgeR.Right + (int)Math.Round(12 * d), 0, Math.Max(60, msgPanel.Width - badgeR.Right - (int)Math.Round(12 * d)), msgPanel.Height);
+                using (Brush tb = new SolidBrush(pal.TextPrimary))
+                using (StringFormat sfL = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
+                    g.DrawString(message ?? "", fMsg, tb, textR, sfL);
+            };
+            dlg.Controls.Add(msgPanel);
+            y += msgH;
+
+            if (hasPreview)
+            {
+                y += gapPrev;
+                string cleanedPreview = previewExcerpt.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
+                var prevCard = CreateGroupedCard(pal, d, new Rectangle(pad, y, w - pad * 2, prevH));
+                prevCard.Paint += (s, ev) =>
+                {
+                    Graphics g = ev.Graphics;
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+                    int barW = Math.Max(3, (int)Math.Round(3f * d));
+                    int barPad = Math.Max(8, (int)Math.Round(9 * d));
+                    Rectangle barR = new Rectangle((int)Math.Round(10 * d), barPad, barW, Math.Max(12, prevCard.Height - barPad * 2));
+                    using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(barR, barW / 2))
+                    using (Brush bb = new SolidBrush(destructive ? Color.FromArgb(190, pal.DangerFg) : pal.Accent))
+                        g.FillPath(bb, bp);
+
+                    int tx = barR.Right + (int)Math.Round(10 * d);
+                    Rectangle tr = new Rectangle(tx, (int)Math.Round(7 * d), Math.Max(40, prevCard.Width - tx - (int)Math.Round(12 * d)), prevCard.Height - (int)Math.Round(14 * d));
+                    using (Brush tb = new SolidBrush(pal.TextMuted))
+                    using (StringFormat sfP = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, Trimming = StringTrimming.EllipsisCharacter })
+                        g.DrawString(cleanedPreview, fPrev, tb, tr, sfP);
+                };
+                dlg.Controls.Add(prevCard);
+            }
+
+            int btnH = (int)Math.Round(32 * d);
+            int btnY = dlg.Height - dlg.FooterHeightPx + (dlg.FooterHeightPx - btnH) / 2;
+            int gapBtn = (int)Math.Round(8 * d);
+            int confirmW = (int)Math.Round(92 * d);
+            int cancelW = (int)Math.Round(82 * d);
+
+            var confirmBtn = new FluentRoundButton(confirmText ?? "确定", pal, destructive ? FluentButtonKind.DangerSolid : FluentButtonKind.Primary, d, fBtnB)
+            {
+                Bounds = new Rectangle(w - pad - confirmW, btnY, confirmW, btnH)
+            };
+            var cancelBtn = new FluentRoundButton(cancelText ?? "取消", pal, FluentButtonKind.Secondary, d, fBtn)
+            {
+                Bounds = new Rectangle(confirmBtn.Left - gapBtn - cancelW, btnY, cancelW, btnH)
+            };
+
+            confirmBtn.Click += (s, e) =>
+            {
+                if (onConfirm != null) onConfirm();
+                else { dlg.DialogResult = DialogResult.Yes; dlg.Close(); }
+            };
+            cancelBtn.Click += (s, e) =>
+            {
+                if (onCancel != null) onCancel();
+                else { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); }
+            };
+            dlg.CloseRequested += () =>
+            {
+                if (onCancel != null) onCancel();
+                else { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); }
+            };
+            dlg.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Escape)
+                {
+                    ev.SuppressKeyPress = true;
+                    if (onCancel != null) onCancel();
+                    else { dlg.DialogResult = DialogResult.Cancel; dlg.Close(); }
+                }
+            };
+
+            dlg.Controls.Add(cancelBtn);
+            dlg.Controls.Add(confirmBtn);
+            dlg.Shown += (s, e) => cancelBtn.Focus();
+            return dlg;
+        }
+
+        public static bool ShowConfirmDialog(
+            IWin32Window owner,
+            Rectangle? anchorScreenRect,
+            Color accentColor,
+            float dpi,
+            string title,
+            string message,
+            string confirmText,
+            string cancelText,
+            bool destructive,
+            string cardKindIcon = CardKinds.Note,
+            string previewExcerpt = null)
+        {
+            float d = Math.Max(1f, dpi);
+            int dlgW = (int)Math.Round(396 * d);
+            int dlgH = (int)Math.Round((string.IsNullOrWhiteSpace(previewExcerpt) ? 178 : 244) * d);
+
+            Rectangle work = anchorScreenRect.HasValue
+                ? Screen.FromRectangle(anchorScreenRect.Value).WorkingArea
+                : Screen.FromPoint(Cursor.Position).WorkingArea;
+
+            int x, y;
+            if (anchorScreenRect.HasValue)
+            {
+                Rectangle ar = anchorScreenRect.Value;
+                x = ar.Left + (ar.Width - dlgW) / 2;
+                y = ar.Top + (ar.Height - dlgH) / 2;
+            }
+            else
+            {
+                x = work.Left + (work.Width - dlgW) / 2;
+                y = work.Top + (work.Height - dlgH) / 2;
+            }
+            x = Math.Max(work.Left + 12, Math.Min(work.Right - dlgW - 12, x));
+            y = Math.Max(work.Top + 12, Math.Min(work.Bottom - dlgH - 12, y));
+
+            using (var dlg = BuildConfirmDialog(
+                new Rectangle(x, y, dlgW, dlgH),
+                accentColor,
+                d,
+                title,
+                message,
+                confirmText,
+                cancelText,
+                destructive,
+                cardKindIcon,
+                previewExcerpt))
+            {
+                DialogResult dr = owner != null ? dlg.ShowDialog(owner) : dlg.ShowDialog();
+                return dr == DialogResult.Yes;
+            }
         }
     }
 }
