@@ -3304,16 +3304,23 @@ namespace DeskFences
         {
             var fc = Config != null ? Config.Fences.FirstOrDefault(f => string.Equals(f.Id, fenceId, StringComparison.Ordinal)) : null;
             if (fc == null) return;
-            if (fc.HasMeaningfulUserWidgetData())
+            // Todo/Calendar/Countdown/Clock data is automatically persisted in unified WidgetStore -> remove directly without nagging!
+            // Sticky Notes are bound directly to their individual card -> confirm ONLY if the user wrote content!
+            if (string.Equals(CardKinds.Normalize(fc.CardKind), CardKinds.Note, StringComparison.OrdinalIgnoreCase))
             {
-                var dr = MessageBox.Show(
-                    string.Format("移除「{0}」后，您的卡片内容仍会统一保留，下次重新添加该卡片即可自动恢复。\n确定要移除此卡片吗？",
-                        string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title),
-                    "移除桌面卡片",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Information,
-                    MessageBoxDefaultButton.Button1);
-                if (dr != DialogResult.Yes) return;
+                string txt = fc.WidgetData != null ? (fc.WidgetData.NoteText ?? "").Trim() : "";
+                string starter = (WidgetCardData.CreateStarterData(CardKinds.Note).NoteText ?? "").Trim();
+                if (!string.IsNullOrEmpty(txt) && !string.Equals(txt, starter, StringComparison.Ordinal))
+                {
+                    var dr = MessageBox.Show(
+                        string.Format("「{0}」为独立便签卡片，移除后其中的便签内容将被清除。\n确定要移除此便签吗？",
+                            string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title),
+                        "确认移除便签",
+                        MessageBoxButtons.YesNo,
+                        MessageBoxIcon.Warning,
+                        MessageBoxDefaultButton.Button2);
+                    if (dr != DialogResult.Yes) return;
+                }
             }
             DeleteFence(fenceId);
         }

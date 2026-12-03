@@ -2801,8 +2801,8 @@ namespace DeskFences
                 "Recreating Calendar card after deletion must restore saved Calendar notes from WidgetStore.");
             Check(restoredCd.CountdownItems.Count == 1 && restoredCd.CountdownItems[0].Title == "重要里程碑",
                 "Recreating Countdown card after deletion must restore saved Countdown items from WidgetStore.");
-            Check(restoredNote.NoteText == "统一保存的重要便签内容",
-                "Recreating Note card after deletion must restore saved Note text from WidgetStore.");
+            Check(restoredNote.NoteText != "统一保存的重要便签内容",
+                "Sticky Note cards must bind strictly to their individual card (deleting a Note card clears that note rather than restoring it on new Note cards).");
             Check(restoredClk.ClockMode == "pomodoro" && restoredClk.PomodoroCompletedToday == 4,
                 "Recreating Clock card after deletion must restore saved Pomodoro mode and daily count.");
 
@@ -2847,13 +2847,27 @@ namespace DeskFences
                 Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, pt, false) &&
                       reloaded.WidgetStore.TodoItems.Single(x => x.Id == "keep_td").Done,
                     "Toggling a unified-store Todo directly from Calendar must update WidgetStore.TodoItems even with no Todo card open.");
+
+                // Clicking an empty date must start smooth CalendarAgendaAnimating glide rather than snapping!
+                string emptyDayKey = today.AddDays(5).ToString("yyyy-MM-dd");
+                var emptyDayHit = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_day" && h.TargetId == emptyDayKey);
+                if (emptyDayHit != null)
+                {
+                    Point dayPt = new Point(emptyDayHit.Bounds.Left + emptyDayHit.Bounds.Width / 2, emptyDayHit.Bounds.Top + emptyDayHit.Bounds.Height / 2);
+                    DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, dayPt, false);
+                    using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        calForm.DrawLayeredSurface(g);
+                    Check(calForm.WidgetState.CalendarAgendaAnimating && calForm.WidgetState.CalendarAgendaTargetH < busyAgendaH,
+                        "Switching from a populated date to an empty date must initiate smooth CalendarAgendaAnimating height transition.");
+                }
             }
 
-            // 3. Clock <-> Pomodoro smooth capsule & content slide animation
+            // 3. Clock <-> Pomodoro smooth capsule & content slide animation + live running state
             var clkCfg = new FenceConfig { Id = "u_clk_anim", Title = "时钟", CardKind = CardKinds.Clock, WidgetData = new WidgetCardData { ClockMode = "clock" } };
             using (var clkForm = new FenceChromeForm(mgr, clkCfg))
             {
-                clkForm.Size = new Size(260, 270);
+                clkForm.Size = new Size(340, 340);
                 using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
                 using (var g = Graphics.FromImage(bmp))
                     clkForm.DrawLayeredSurface(g);
@@ -2870,6 +2884,16 @@ namespace DeskFences
                 using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
                 using (var g = Graphics.FromImage(bmp))
                     clkForm.DrawLayeredSurface(g);
+
+                // Settled Pomodoro running state replaces idle preset buttons with live finish-time banner
+                clkForm.WidgetState.ClockTabAnimating = false;
+                clkForm.WidgetState.ClockTabAnimPos = 1f;
+                clkForm.WidgetState.PomodoroRunning = true;
+                using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    clkForm.DrawLayeredSurface(g);
+                Check(!clkForm.WidgetState.HitRegions.Any(h => h.Action == "pomo_preset"),
+                    "Active running Pomodoro must show live finish-time status banner instead of idle preset buttons.");
             }
 
             // 4. Note seamless in-place geometry & editing state
@@ -2904,6 +2928,19 @@ namespace DeskFences
                         cdForm.DrawLayeredSurface(g);
                     Check(cdForm.WidgetState.HitRegions.Any(h => h.Action == "cd_edit"),
                         "Countdown at " + sz + " must render interactive hero card cleanly.");
+                }
+            }
+
+            // 6. Unified Win11 Fluent 2 Dialogs build & render cleanly in Light and Dark modes
+            var dlgTheme = FenceTheme.Resolve("acrylic_light");
+            foreach (bool isLight in new[] { true, false })
+            {
+                using (var dTodo = FluentWidgetDialogs.BuildTodoDialog(new Rectangle(0, 0, 412, 342), dlgTheme, 1f, null, today, null, null, null, isLight))
+                using (var dCd = FluentWidgetDialogs.BuildCountdownDialog(new Rectangle(0, 0, 380, 222), dlgTheme, 1f, null, null, null, null, isLight))
+                using (var dCal = FluentWidgetDialogs.BuildCalendarNoteDialog(new Rectangle(0, 0, 348, 206), dlgTheme, 1f, "12月3日 周四 · 日程备忘", "例会", null, null, null, isLight))
+                {
+                    Check(dTodo.Controls.Count >= 5 && dCd.Controls.Count >= 4 && dCal.Controls.Count >= 3,
+                        "All three unified Win11 Fluent 2 dialogs must construct complete control trees cleanly.");
                 }
             }
         }

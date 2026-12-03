@@ -1541,19 +1541,8 @@ namespace DeskFences
                     return new WidgetCardData { CountdownItems = store.CountdownItems };
 
                 case CardKinds.Note:
-                {
-                    bool hasExistingNote = Fences != null && Fences.Any(f => f != null && string.Equals(CardKinds.Normalize(f.CardKind), CardKinds.Note, StringComparison.OrdinalIgnoreCase));
-                    if (!hasExistingNote)
-                    {
-                        if (!store.HasNoteStore)
-                        {
-                            store.NoteText = WidgetCardData.CreateStarterData(CardKinds.Note).NoteText;
-                            store.HasNoteStore = true;
-                        }
-                        return new WidgetCardData { NoteText = store.NoteText ?? "" };
-                    }
+                    // Sticky notes are strictly bound to their individual card (deleting a Note card clears that note)
                     return WidgetCardData.CreateStarterData(CardKinds.Note);
-                }
 
                 case CardKinds.Clock:
                     if (store.HasClockStore)
@@ -1609,8 +1598,7 @@ namespace DeskFences
                     }
                     break;
                 case CardKinds.Note:
-                    store.HasNoteStore = true;
-                    store.NoteText = data.NoteText ?? "";
+                    // Sticky notes stay bound to their individual card rather than the shared store
                     break;
                 case CardKinds.Clock:
                     store.HasClockStore = true;
@@ -1628,7 +1616,6 @@ namespace DeskFences
         {
             var store = EnsureWidgetStore();
             if (Fences == null) return;
-            bool syncedNote = false;
             bool syncedClock = false;
             foreach (var f in Fences)
             {
@@ -1666,12 +1653,6 @@ namespace DeskFences
                             if (existingIds.Add(it.Id)) store.CountdownItems.Add(it);
                         data.CountdownItems = store.CountdownItems;
                     }
-                }
-                else if (kind == CardKinds.Note && !syncedNote)
-                {
-                    store.HasNoteStore = true;
-                    store.NoteText = data.NoteText ?? "";
-                    syncedNote = true;
                 }
                 else if (kind == CardKinds.Clock && !syncedClock)
                 {
@@ -1728,14 +1709,6 @@ namespace DeskFences
                         if (seen.Add(it.Id)) store.CountdownItems.Add(it);
                     store.HasCountdownStore = true;
                     data.CountdownItems = store.CountdownItems;
-                }
-                else if (kind == CardKinds.Note)
-                {
-                    if (!store.HasNoteStore && !string.IsNullOrEmpty(data.NoteText))
-                    {
-                        store.NoteText = data.NoteText;
-                        store.HasNoteStore = true;
-                    }
                 }
                 else if (kind == CardKinds.Clock)
                 {

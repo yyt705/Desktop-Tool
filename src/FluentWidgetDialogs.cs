@@ -1,0 +1,1617 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
+using System.Windows.Forms;
+
+namespace DeskFences
+{
+    internal sealed class FluentDialogPalette
+    {
+        public bool IsLight;
+        public Color CanvasBg;
+        public Color CardBg;
+        public Color SubtleBg;
+        public Color HoverBg;
+        public Color Border;
+        public Color Hairline;
+        public Color TextPrimary;
+        public Color TextMuted;
+        public Color Accent;
+        public Color AccentText;
+        public Color AccentSoftBg;
+        public Color DangerFg;
+        public Color DangerBg;
+        public Color DangerHoverBg;
+
+        public static FluentDialogPalette Resolve(Color accent, bool? forceLight = null)
+        {
+            bool light = forceLight.HasValue ? forceLight.Value : NativeMethods.IsSystemLightTheme();
+            double lum = 0.299 * accent.R + 0.587 * accent.G + 0.114 * accent.B;
+            Color accentFg = lum > 168.0 ? Color.FromArgb(20, 24, 34) : Color.White;
+
+            return new FluentDialogPalette
+            {
+                IsLight = light,
+                CanvasBg = light ? Color.FromArgb(243, 245, 249) : Color.FromArgb(32, 35, 43),
+                CardBg = light ? Color.FromArgb(255, 255, 255) : Color.FromArgb(43, 47, 58),
+                SubtleBg = light ? Color.FromArgb(236, 240, 246) : Color.FromArgb(53, 58, 70),
+                HoverBg = light ? Color.FromArgb(228, 234, 243) : Color.FromArgb(63, 69, 84),
+                Border = light ? Color.FromArgb(214, 221, 232) : Color.FromArgb(68, 74, 90),
+                Hairline = light ? Color.FromArgb(226, 231, 239) : Color.FromArgb(56, 62, 76),
+                TextPrimary = light ? Color.FromArgb(24, 28, 36) : Color.FromArgb(242, 245, 250),
+                TextMuted = light ? Color.FromArgb(100, 108, 124) : Color.FromArgb(158, 167, 184),
+                Accent = accent,
+                AccentText = accentFg,
+                AccentSoftBg = Color.FromArgb(light ? 26 : 48, accent),
+                DangerFg = light ? Color.FromArgb(214, 56, 52) : Color.FromArgb(250, 118, 112),
+                DangerBg = light ? Color.FromArgb(253, 238, 237) : Color.FromArgb(64, 38, 42),
+                DangerHoverBg = light ? Color.FromArgb(250, 224, 222) : Color.FromArgb(82, 44, 48)
+            };
+        }
+
+        public Color ReadableAccent()
+        {
+            if (IsLight)
+            {
+                double lum = 0.299 * Accent.R + 0.587 * Accent.G + 0.114 * Accent.B;
+                if (lum > 165.0)
+                    return Color.FromArgb(255, (int)(Accent.R * 0.78), (int)(Accent.G * 0.78), (int)(Accent.B * 0.78));
+                return Accent;
+            }
+            return Color.FromArgb(255,
+                Math.Min(255, (int)Math.Round(Accent.R + (255 - Accent.R) * 0.34)),
+                Math.Min(255, (int)Math.Round(Accent.G + (255 - Accent.G) * 0.34)),
+                Math.Min(255, (int)Math.Round(Accent.B + (255 - Accent.B) * 0.34)));
+        }
+    }
+
+    internal enum FluentButtonKind
+    {
+        Primary,
+        Secondary,
+        Danger,
+        Ghost
+    }
+
+    internal sealed class FluentRoundButton : Control
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly FluentButtonKind _kind;
+        private readonly float _dpi;
+        private bool _hover;
+        private bool _down;
+
+        public FluentRoundButton(string text, FluentDialogPalette pal, FluentButtonKind kind, float dpi, Font font)
+        {
+            Text = text;
+            _pal = pal;
+            _kind = kind;
+            _dpi = Math.Max(1f, dpi);
+            Font = font;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _down = true; Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _down = false; Invalidate(); base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle r = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            int rad = Math.Max(5, (int)Math.Round(6 * _dpi));
+
+            Color fill, fg, border = Color.Transparent;
+            switch (_kind)
+            {
+                case FluentButtonKind.Primary:
+                    fill = _down ? ControlPaint.Dark(_pal.Accent, 0.08f) : (_hover ? ControlPaint.Light(_pal.Accent, 0.08f) : _pal.Accent);
+                    fg = _pal.AccentText;
+                    break;
+                case FluentButtonKind.Danger:
+                    fill = _down ? _pal.DangerHoverBg : (_hover ? _pal.DangerHoverBg : _pal.DangerBg);
+                    fg = _pal.DangerFg;
+                    border = Color.FromArgb(_pal.IsLight ? 60 : 85, _pal.DangerFg);
+                    break;
+                case FluentButtonKind.Ghost:
+                    fill = _down ? _pal.HoverBg : (_hover ? _pal.SubtleBg : Color.Transparent);
+                    fg = _pal.TextMuted;
+                    break;
+                default:
+                    fill = _down ? _pal.HoverBg : (_hover ? _pal.SubtleBg : _pal.CardBg);
+                    fg = _pal.TextPrimary;
+                    border = _pal.Border;
+                    break;
+            }
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+            {
+                if (fill.A > 0)
+                {
+                    using (Brush bg = new SolidBrush(fill))
+                        g.FillPath(bg, p);
+                }
+                if (border.A > 0)
+                {
+                    using (Pen bp = new Pen(border, 1f))
+                        g.DrawPath(bp, p);
+                }
+            }
+
+            using (Brush tb = new SolidBrush(Enabled ? fg : _pal.TextMuted))
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+                g.DrawString(Text, Font, tb, new RectangleF(0, 0, Width, Height), sf);
+        }
+    }
+
+    internal sealed class FluentToggleSwitch : Control
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private bool _checked;
+        private bool _hover;
+        public event EventHandler CheckedChanged;
+
+        public bool Checked
+        {
+            get { return _checked; }
+            set
+            {
+                if (_checked == value) return;
+                _checked = value;
+                Invalidate();
+                if (CheckedChanged != null) CheckedChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public FluentToggleSwitch(FluentDialogPalette pal, float dpi, bool initial)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            _checked = initial;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnClick(EventArgs e) { Checked = !Checked; base.OnClick(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+
+            int h = Math.Max(16, Math.Min(Height - 2, (int)Math.Round(18 * _dpi)));
+            int w = Math.Max(32, Math.Min(Width - 2, (int)Math.Round(36 * _dpi)));
+            Rectangle track = new Rectangle((Width - w) / 2, (Height - h) / 2, w, h);
+
+            using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(track, h / 2))
+            {
+                if (_checked)
+                {
+                    using (Brush ab = new SolidBrush(_hover ? ControlPaint.Light(_pal.Accent, 0.08f) : _pal.Accent))
+                        g.FillPath(ab, tp);
+                }
+                else
+                {
+                    using (Brush bg = new SolidBrush(_hover ? _pal.HoverBg : _pal.SubtleBg))
+                        g.FillPath(bg, tp);
+                    using (Pen bp = new Pen(_pal.Border, 1.2f))
+                        g.DrawPath(bp, tp);
+                }
+            }
+
+            int knobPad = Math.Max(3, (int)Math.Round(3 * _dpi));
+            int knobD = Math.Max(10, h - knobPad * 2);
+            int knobX = _checked ? (track.Right - knobPad - knobD) : (track.Left + knobPad);
+            int knobY = track.Top + (h - knobD) / 2;
+            Color knobCol = _checked ? _pal.AccentText : (_pal.IsLight ? Color.FromArgb(118, 126, 142) : Color.FromArgb(178, 186, 202));
+            using (Brush kb = new SolidBrush(knobCol))
+                g.FillEllipse(kb, knobX, knobY, knobD, knobD);
+        }
+    }
+
+    internal sealed class FluentInputCard : Panel
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private readonly string _placeholder;
+        private bool _focused;
+        public TextBox InnerBox { get; private set; }
+
+        public FluentInputCard(FluentDialogPalette pal, float dpi, Font font, string initialText, string placeholder, bool multiline)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            _placeholder = placeholder ?? "";
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Color.Transparent;
+
+            int px = Math.Max(9, (int)Math.Round(10 * _dpi));
+            int py = multiline ? Math.Max(7, (int)Math.Round(8 * _dpi)) : Math.Max(8, (int)Math.Round(9 * _dpi));
+            Padding = new Padding(px, py, px, multiline ? (py + 2) : Math.Max(6, (int)Math.Round(7 * _dpi)));
+
+            InnerBox = new TextBox
+            {
+                Text = initialText ?? "",
+                Font = font,
+                BackColor = pal.CardBg,
+                ForeColor = pal.TextPrimary,
+                BorderStyle = BorderStyle.None,
+                Multiline = multiline,
+                WordWrap = true,
+                AcceptsReturn = false,
+                Dock = DockStyle.Fill
+            };
+            InnerBox.GotFocus += (s, e) => { _focused = true; Invalidate(); };
+            InnerBox.LostFocus += (s, e) => { _focused = false; Invalidate(); };
+            InnerBox.TextChanged += (s, e) => Invalidate();
+            Controls.Add(InnerBox);
+
+            // Overlay subtle placeholder label when TextBox is empty (only visible when TextLength == 0)
+            if (!string.IsNullOrEmpty(_placeholder))
+            {
+                var ph = new Label
+                {
+                    Text = _placeholder,
+                    Font = font,
+                    ForeColor = Color.FromArgb(140, pal.TextMuted),
+                    BackColor = pal.CardBg,
+                    AutoSize = true,
+                    Location = new Point(px + 1, py),
+                    Cursor = Cursors.IBeam,
+                    Visible = string.IsNullOrEmpty(InnerBox.Text)
+                };
+                ph.Click += (s, e) => InnerBox.Focus();
+                InnerBox.TextChanged += (s, e) => ph.Visible = string.IsNullOrEmpty(InnerBox.Text);
+                Controls.Add(ph);
+                ph.BringToFront();
+            }
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Rectangle r = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            int rad = Math.Max(5, (int)Math.Round(6 * _dpi));
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+            using (Brush bg = new SolidBrush(_pal.CardBg))
+            using (Pen bp = new Pen(_focused ? Color.FromArgb(145, _pal.Accent) : _pal.Border, 1f))
+            {
+                g.FillPath(bg, p);
+                g.DrawPath(bp, p);
+                // Win11 Fluent 2 signature rounded bottom accent focus underline
+                if (_focused)
+                {
+                    GraphicsState saved = g.Save();
+                    g.SetClip(p, CombineMode.Intersect);
+                    int barH = Math.Max(2, (int)Math.Round(2.2f * _dpi));
+                    using (Brush ab = new SolidBrush(_pal.Accent))
+                        g.FillRectangle(ab, r.X, r.Bottom - barH + 1, r.Width + 1, barH);
+                    g.Restore(saved);
+                }
+            }
+        }
+    }
+
+    internal sealed class FluentPriorityPicker : Control
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private readonly string[] _labels = { "普通", "重要", "紧急" };
+        private readonly Color[] _dots;
+        private int _selected;
+        private int _hoverIdx = -1;
+        public event EventHandler SelectedChanged;
+
+        public int SelectedIndex
+        {
+            get { return _selected; }
+            set
+            {
+                int v = Math.Max(0, Math.Min(2, value));
+                if (_selected == v) return;
+                _selected = v;
+                Invalidate();
+                if (SelectedChanged != null) SelectedChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public FluentPriorityPicker(FluentDialogPalette pal, float dpi, Font font, int initial)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            Font = font;
+            _selected = Math.Max(0, Math.Min(2, initial));
+            _dots = new[] { pal.ReadableAccent(), Color.FromArgb(234, 154, 28), Color.FromArgb(232, 78, 68) };
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        private Rectangle GetSegRect(int idx)
+        {
+            int inset = Math.Max(3, (int)Math.Round(3 * _dpi));
+            int gap = Math.Max(3, (int)Math.Round(3 * _dpi));
+            int segW = Math.Max(24, (Width - 1 - inset * 2 - gap * 2) / 3);
+            int x = inset + idx * (segW + gap);
+            int w = idx == 2 ? Math.Max(24, Width - 1 - inset - x) : segW;
+            return new Rectangle(x, inset, w, Math.Max(16, Height - 1 - inset * 2));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int h = -1;
+            for (int i = 0; i < 3; i++)
+                if (GetSegRect(i).Contains(e.Location)) { h = i; break; }
+            if (h != _hoverIdx) { _hoverIdx = h; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { _hoverIdx = -1; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                for (int i = 0; i < 3; i++)
+                    if (GetSegRect(i).Contains(e.Location)) { SelectedIndex = i; break; }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle track = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            int rad = Math.Max(6, (int)Math.Round(7 * _dpi));
+            using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(track, rad))
+            using (Brush bg = new SolidBrush(_pal.SubtleBg))
+            using (Pen bp = new Pen(_pal.Border, 1f))
+            {
+                g.FillPath(bg, tp);
+                g.DrawPath(bp, tp);
+            }
+
+            int dotD = Math.Max(6, (int)Math.Round(7 * _dpi));
+            using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                for (int i = 0; i < 3; i++)
+                {
+                    Rectangle sr = GetSegRect(i);
+                    bool act = i == _selected;
+                    bool hov = i == _hoverIdx;
+                    if (act || hov)
+                    {
+                        using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(sr, Math.Max(4, (int)Math.Round(5 * _dpi))))
+                        using (Brush sb = new SolidBrush(act ? _pal.CardBg : _pal.HoverBg))
+                        {
+                            g.FillPath(sb, sp);
+                            if (act)
+                            {
+                                using (Pen ap = new Pen(Color.FromArgb(_pal.IsLight ? 120 : 165, _dots[i]), 1.2f))
+                                    g.DrawPath(ap, sp);
+                            }
+                        }
+                    }
+
+                    SizeF txtSz = g.MeasureString(_labels[i], Font);
+                    int gap = Math.Max(5, (int)Math.Round(5 * _dpi));
+                    int totW = dotD + gap + (int)Math.Ceiling(txtSz.Width);
+                    int sx = sr.X + (sr.Width - totW) / 2;
+                    using (Brush db = new SolidBrush(_dots[i]))
+                        g.FillEllipse(db, sx, sr.Y + (sr.Height - dotD) / 2, dotD, dotD);
+                    using (Brush tb = new SolidBrush(act ? _pal.TextPrimary : _pal.TextMuted))
+                        g.DrawString(_labels[i], Font, tb, new RectangleF(sx + dotD + gap, sr.Y, txtSz.Width + 6, sr.Height), sf);
+                }
+            }
+        }
+    }
+
+    internal sealed class FluentDateChip : Control
+    {
+        private static readonly string[] WeekChars = { "日", "一", "二", "三", "四", "五", "六" };
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private DateTime _value;
+        private bool _hover;
+        private Form _dropPopup;
+        public event EventHandler ValueChanged;
+
+        public DateTime Value
+        {
+            get { return _value; }
+            set
+            {
+                if (_value.Date == value.Date) return;
+                _value = value.Date;
+                Invalidate();
+                if (ValueChanged != null) ValueChanged(this, EventArgs.Empty);
+            }
+        }
+
+        public FluentDateChip(FluentDialogPalette pal, float dpi, Font font, DateTime initial)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            Font = font;
+            _value = initial.Date < new DateTime(1900, 1, 1) ? DateTime.Today : initial.Date;
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnClick(EventArgs e)
+        {
+            base.OnClick(e);
+            if (!Enabled) return;
+            OpenMiniCalendar();
+        }
+
+        private void OpenMiniCalendar()
+        {
+            if (_dropPopup != null && !_dropPopup.IsDisposed) { _dropPopup.Close(); return; }
+            Point screenLoc = PointToScreen(new Point(0, Height + 4));
+            var cal = new FluentMiniCalendarPopup(_pal, _dpi, _value, picked =>
+            {
+                Value = picked;
+            });
+            Rectangle work = Screen.FromPoint(screenLoc).WorkingArea;
+            int x = Math.Max(work.Left + 6, Math.Min(work.Right - cal.Width - 6, screenLoc.X));
+            int y = (screenLoc.Y + cal.Height <= work.Bottom - 6) ? screenLoc.Y : Math.Max(work.Top + 6, PointToScreen(Point.Empty).Y - cal.Height - 4);
+            cal.Location = new Point(x, y);
+            _dropPopup = cal;
+            cal.Show(FindForm());
+            cal.Activate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle r = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            int rad = Math.Max(5, (int)Math.Round(6 * _dpi));
+            Color bg = !Enabled ? _pal.SubtleBg : (_hover ? _pal.HoverBg : _pal.CardBg);
+            Color border = !Enabled ? _pal.Hairline : (_hover ? Color.FromArgb(145, _pal.Accent) : _pal.Border);
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+            using (Brush b = new SolidBrush(bg))
+            using (Pen pen = new Pen(border, 1f))
+            {
+                g.FillPath(b, p);
+                g.DrawPath(pen, p);
+            }
+
+            string text = string.Format("{0:yyyy-MM-dd}  周{1}", _value, WeekChars[(int)_value.DayOfWeek]);
+            int pad = Math.Max(8, (int)Math.Round(9 * _dpi));
+            int chevW = Math.Max(14, (int)Math.Round(16 * _dpi));
+            using (Brush tb = new SolidBrush(Enabled ? _pal.TextPrimary : Color.FromArgb(120, _pal.TextMuted)))
+            using (Brush cb = new SolidBrush(Enabled ? _pal.TextMuted : Color.FromArgb(95, _pal.TextMuted)))
+            using (StringFormat sfL = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap })
+            {
+                g.DrawString(text, Font, tb, new RectangleF(pad, 0, Math.Max(16, Width - pad - chevW - 4), Height), sfL);
+                g.DrawString("▾", Font, cb, new RectangleF(Width - chevW - 3, 0, chevW, Height), sfC);
+            }
+        }
+    }
+
+    internal sealed class FluentTimeChip : Control
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private bool _hasTime;
+        private int _hour;
+        private int _minute;
+        private bool _hoverMain;
+        private bool _hoverClear;
+        private Form _dropPopup;
+
+        public bool HasTime { get { return _hasTime; } set { _hasTime = value; Invalidate(); } }
+        public int Hour { get { return _hour; } set { _hour = ((value % 24) + 24) % 24; Invalidate(); } }
+        public int Minute { get { return _minute; } set { _minute = ((value % 60) + 60) % 60; Invalidate(); } }
+
+        public string FormattedTime
+        {
+            get { return _hasTime ? string.Format("{0:D2}:{1:D2}", _hour, _minute) : null; }
+        }
+
+        public FluentTimeChip(FluentDialogPalette pal, float dpi, Font font, bool hasInit, int defHour, int defMin)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            Font = font;
+            _hasTime = hasInit;
+            _hour = Math.Max(0, Math.Min(23, defHour));
+            _minute = Math.Max(0, Math.Min(59, defMin));
+            Cursor = Cursors.Hand;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+
+        private Rectangle ClearRect()
+        {
+            int cw = Math.Max(18, (int)Math.Round(20 * _dpi));
+            return new Rectangle(Width - cw - 2, 2, cw, Math.Max(12, Height - 5));
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            bool hc = Enabled && _hasTime && ClearRect().Contains(e.Location);
+            bool hm = Enabled && !hc;
+            if (hc != _hoverClear || hm != _hoverMain) { _hoverClear = hc; _hoverMain = hm; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e) { _hoverMain = false; _hoverClear = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnEnabledChanged(EventArgs e) { if (!Enabled) _hasTime = false; Invalidate(); base.OnEnabledChanged(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (!Enabled || e.Button != MouseButtons.Left) return;
+            if (_hasTime && ClearRect().Contains(e.Location))
+            {
+                _hasTime = false;
+                Invalidate();
+                return;
+            }
+            if (!_hasTime)
+            {
+                _hasTime = true;
+                Invalidate();
+            }
+            OpenTimePopup();
+        }
+
+        private void OpenTimePopup()
+        {
+            if (_dropPopup != null && !_dropPopup.IsDisposed) { _dropPopup.Close(); return; }
+            Point screenLoc = PointToScreen(new Point(0, Height + 4));
+            var tp = new FluentMiniTimePopup(_pal, _dpi, _hour, _minute, (h, m, cleared) =>
+            {
+                if (cleared) _hasTime = false;
+                else { _hasTime = true; _hour = h; _minute = m; }
+                Invalidate();
+            });
+            Rectangle work = Screen.FromPoint(screenLoc).WorkingArea;
+            int x = Math.Max(work.Left + 6, Math.Min(work.Right - tp.Width - 6, screenLoc.X - (tp.Width - Width)));
+            int y = (screenLoc.Y + tp.Height <= work.Bottom - 6) ? screenLoc.Y : Math.Max(work.Top + 6, PointToScreen(Point.Empty).Y - tp.Height - 4);
+            tp.Location = new Point(x, y);
+            _dropPopup = tp;
+            tp.Show(FindForm());
+            tp.Activate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+
+            Rectangle r = new Rectangle(0, 0, Math.Max(2, Width - 1), Math.Max(2, Height - 1));
+            int rad = Math.Max(5, (int)Math.Round(6 * _dpi));
+
+            if (!Enabled)
+            {
+                using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+                using (Brush b = new SolidBrush(_pal.SubtleBg))
+                using (Pen pen = new Pen(_pal.Hairline, 1f))
+                { g.FillPath(b, p); g.DrawPath(pen, p); }
+                using (Brush tb = new SolidBrush(Color.FromArgb(100, _pal.TextMuted)))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("时间可选", Font, tb, r, sf);
+                return;
+            }
+
+            if (!_hasTime)
+            {
+                using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+                using (Brush b = new SolidBrush(_hoverMain ? _pal.HoverBg : _pal.SubtleBg))
+                using (Pen pen = new Pen(_hoverMain ? Color.FromArgb(135, _pal.Accent) : _pal.Border, 1f) { DashStyle = DashStyle.Dash })
+                { g.FillPath(b, p); g.DrawPath(pen, p); }
+                using (Brush tb = new SolidBrush(_hoverMain ? _pal.ReadableAccent() : _pal.TextMuted))
+                using (StringFormat sf = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("+ 具体时间", Font, tb, r, sf);
+                return;
+            }
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, rad))
+            using (Brush b = new SolidBrush(_hoverMain ? Color.FromArgb(_pal.IsLight ? 38 : 62, _pal.Accent) : _pal.AccentSoftBg))
+            using (Pen pen = new Pen(Color.FromArgb(145, _pal.Accent), 1f))
+            { g.FillPath(b, p); g.DrawPath(pen, p); }
+
+            Rectangle cr = ClearRect();
+            using (Brush tb = new SolidBrush(_pal.ReadableAccent()))
+            using (StringFormat sfL = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString(string.Format("{0:D2}:{1:D2}", _hour, _minute), Font, tb, new RectangleF(4, 0, Math.Max(20, cr.Left - 4), Height), sfL);
+
+            if (_hoverClear)
+            {
+                using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cr, 4))
+                using (Brush cb = new SolidBrush(_pal.DangerBg))
+                    g.FillPath(cb, cp);
+            }
+            using (Brush xb = new SolidBrush(_hoverClear ? _pal.DangerFg : _pal.TextMuted))
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("×", Font, xb, cr, sfC);
+        }
+    }
+
+    internal sealed class FluentMiniCalendarPopup : Form
+    {
+        private static readonly string[] Wk = { "一", "二", "三", "四", "五", "六", "日" };
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private readonly Action<DateTime> _onPick;
+        private int _year;
+        private int _month;
+        private DateTime _selected;
+        private int _hoverDayIdx = -1;
+        private int _hoverBtn = -1; // 0=prev, 1=next, 2=today, 3=tmr, 4=nextWeek
+
+        public FluentMiniCalendarPopup(FluentDialogPalette pal, float dpi, DateTime initial, Action<DateTime> onPick)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            _selected = initial.Date;
+            _year = _selected.Year;
+            _month = _selected.Month;
+            _onPick = onPick;
+
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = pal.CardBg;
+            Size = new Size((int)Math.Round(244 * _dpi), (int)Math.Round(256 * _dpi));
+            DoubleBuffered = true;
+            KeyPreview = true;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int dark = _pal.IsLight ? 0 : 1;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            NativeMethods.ApplyWin11RoundedCorners(Handle);
+            NativeMethods.SetWin11WindowBorderColor(Handle, _pal.Border);
+        }
+
+        protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); try { Close(); } catch { } }
+        protected override void OnKeyDown(KeyEventArgs e) { if (e.KeyCode == Keys.Escape) Close(); base.OnKeyDown(e); }
+
+        private void LayoutRects(out Rectangle prevR, out Rectangle nextR, out Rectangle gridR, out Rectangle[] quickBtns)
+        {
+            int pad = (int)Math.Round(10 * _dpi);
+            int hdrH = (int)Math.Round(26 * _dpi);
+            int btnSz = (int)Math.Round(24 * _dpi);
+            nextR = new Rectangle(Width - pad - btnSz, pad, btnSz, btnSz);
+            prevR = new Rectangle(nextR.Left - 4 - btnSz, pad, btnSz, btnSz);
+
+            int footH = (int)Math.Round(26 * _dpi);
+            int qGap = (int)Math.Round(6 * _dpi);
+            int qW = (Width - pad * 2 - qGap * 2) / 3;
+            int qY = Height - pad - footH;
+            quickBtns = new[]
+            {
+                new Rectangle(pad, qY, qW, footH),
+                new Rectangle(pad + qW + qGap, qY, qW, footH),
+                new Rectangle(pad + (qW + qGap) * 2, qY, Width - pad - (pad + (qW + qGap) * 2), footH)
+            };
+            int weekH = (int)Math.Round(18 * _dpi);
+            gridR = new Rectangle(pad, pad + hdrH + weekH + 4, Width - pad * 2, Math.Max(60, qY - (pad + hdrH + weekH + 10)));
+        }
+
+        private DateTime GridStart()
+        {
+            DateTime f = new DateTime(_year, _month, 1);
+            int dow = ((int)f.DayOfWeek + 6) % 7;
+            return f.AddDays(-dow);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            Rectangle prevR, nextR, gridR;
+            Rectangle[] qBtns;
+            LayoutRects(out prevR, out nextR, out gridR, out qBtns);
+            int hb = -1, hd = -1;
+            if (prevR.Contains(e.Location)) hb = 0;
+            else if (nextR.Contains(e.Location)) hb = 1;
+            else
+            {
+                for (int i = 0; i < qBtns.Length; i++) if (qBtns[i].Contains(e.Location)) { hb = 2 + i; break; }
+            }
+            if (hb < 0 && gridR.Contains(e.Location))
+            {
+                int col = Math.Max(0, Math.Min(6, (int)((e.X - gridR.X) * 7f / gridR.Width)));
+                int row = Math.Max(0, Math.Min(5, (int)((e.Y - gridR.Y) * 6f / gridR.Height)));
+                hd = row * 7 + col;
+            }
+            if (hb != _hoverBtn || hd != _hoverDayIdx)
+            {
+                _hoverBtn = hb;
+                _hoverDayIdx = hd;
+                Cursor = (hb >= 0 || hd >= 0) ? Cursors.Hand : Cursors.Default;
+                Invalidate();
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            Rectangle prevR, nextR, gridR;
+            Rectangle[] qBtns;
+            LayoutRects(out prevR, out nextR, out gridR, out qBtns);
+            if (prevR.Contains(e.Location)) { DateTime d = new DateTime(_year, _month, 1).AddMonths(-1); _year = d.Year; _month = d.Month; Invalidate(); return; }
+            if (nextR.Contains(e.Location)) { DateTime d = new DateTime(_year, _month, 1).AddMonths(1); _year = d.Year; _month = d.Month; Invalidate(); return; }
+            if (qBtns[0].Contains(e.Location)) { Pick(DateTime.Today); return; }
+            if (qBtns[1].Contains(e.Location)) { Pick(DateTime.Today.AddDays(1)); return; }
+            if (qBtns[2].Contains(e.Location)) { Pick(DateTime.Today.AddDays(7)); return; }
+            if (gridR.Contains(e.Location))
+            {
+                int col = Math.Max(0, Math.Min(6, (int)((e.X - gridR.X) * 7f / gridR.Width)));
+                int row = Math.Max(0, Math.Min(5, (int)((e.Y - gridR.Y) * 6f / gridR.Height)));
+                Pick(GridStart().AddDays(row * 7 + col));
+            }
+        }
+
+        private void Pick(DateTime d)
+        {
+            if (_onPick != null) _onPick(d.Date);
+            Close();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(_pal.CardBg);
+
+            Rectangle prevR, nextR, gridR;
+            Rectangle[] qBtns;
+            LayoutRects(out prevR, out nextR, out gridR, out qBtns);
+            int pad = (int)Math.Round(10 * _dpi);
+
+            using (Font fHdr = new Font("Microsoft YaHei UI", 12.2f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fWk = new Font("Microsoft YaHei UI", 10f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fDay = new Font("Microsoft YaHei UI", 11f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fDayB = new Font("Microsoft YaHei UI", 11f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fQ = new Font("Microsoft YaHei UI", 10.5f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat sfL = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center })
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                using (Brush hb = new SolidBrush(_pal.TextPrimary))
+                    g.DrawString(string.Format("{0}年 {1}月", _year, _month), fHdr, hb, new RectangleF(pad, pad, prevR.Left - pad - 4, prevR.Height), sfL);
+
+                Action<Rectangle, string, bool> drawNav = (nr, sym, hov) =>
+                {
+                    using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(nr, 5))
+                    using (Brush b = new SolidBrush(hov ? _pal.HoverBg : _pal.SubtleBg))
+                        g.FillPath(b, p);
+                    using (Brush tb = new SolidBrush(_pal.TextPrimary))
+                        g.DrawString(sym, fHdr, tb, nr, sfC);
+                };
+                drawNav(prevR, "‹", _hoverBtn == 0);
+                drawNav(nextR, "›", _hoverBtn == 1);
+
+                float colW = gridR.Width / 7f;
+                float rowH = gridR.Height / 6f;
+                int wkY = prevR.Bottom + 4;
+                for (int c = 0; c < 7; c++)
+                {
+                    using (Brush wb = new SolidBrush(c >= 5 ? _pal.ReadableAccent() : _pal.TextMuted))
+                        g.DrawString(Wk[c], fWk, wb, new RectangleF(gridR.X + c * colW, wkY, colW, (int)(18 * _dpi)), sfC);
+                }
+
+                DateTime cur = GridStart();
+                DateTime today = DateTime.Today;
+                for (int i = 0; i < 42; i++)
+                {
+                    DateTime d = cur.AddDays(i);
+                    int rIdx = i / 7, cIdx = i % 7;
+                    Rectangle cell = new Rectangle(
+                        gridR.X + (int)Math.Floor(cIdx * colW) + 1,
+                        gridR.Y + (int)Math.Floor(rIdx * rowH) + 1,
+                        Math.Max(10, (int)Math.Floor(colW) - 2),
+                        Math.Max(10, (int)Math.Floor(rowH) - 2));
+
+                    bool isSel = d == _selected;
+                    bool isToday = d == today;
+                    bool inMo = d.Month == _month;
+                    if (isSel)
+                    {
+                        using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
+                        using (Brush ab = new SolidBrush(_pal.Accent))
+                            g.FillPath(ab, cp);
+                    }
+                    else if (i == _hoverDayIdx || isToday)
+                    {
+                        using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
+                        using (Brush hb = new SolidBrush(i == _hoverDayIdx ? _pal.HoverBg : _pal.AccentSoftBg))
+                        {
+                            g.FillPath(hb, cp);
+                            if (isToday)
+                                using (Pen tp = new Pen(_pal.Accent, 1.2f)) g.DrawPath(tp, cp);
+                        }
+                    }
+
+                    Color fg = isSel ? _pal.AccentText : (!inMo ? Color.FromArgb(95, _pal.TextMuted) : _pal.TextPrimary);
+                    using (Brush fb = new SolidBrush(fg))
+                        g.DrawString(d.Day.ToString(), (isSel || isToday) ? fDayB : fDay, fb, cell, sfC);
+                }
+
+                string[] qLabels = { "今天", "明天", "下周" };
+                for (int i = 0; i < 3; i++)
+                {
+                    using (GraphicsPath qp = FenceChromeForm.CreateRoundRectPath(qBtns[i], 5))
+                    using (Brush qb = new SolidBrush(_hoverBtn == 2 + i ? _pal.HoverBg : _pal.SubtleBg))
+                        g.FillPath(qb, qp);
+                    using (Brush tb = new SolidBrush(_pal.TextPrimary))
+                        g.DrawString(qLabels[i], fQ, tb, qBtns[i], sfC);
+                }
+            }
+        }
+    }
+
+    internal sealed class FluentMiniTimePopup : Form
+    {
+        private readonly FluentDialogPalette _pal;
+        private readonly float _dpi;
+        private readonly Action<int, int, bool> _onApply;
+        private int _hour;
+        private int _minute;
+        private int _hoverZone = -1; // 0=h+,1=h-,2=m+,3=m-, 10..14 presets, 20=clear, 21=ok
+        private static readonly int[,] Presets = { { 9, 0 }, { 12, 0 }, { 14, 0 }, { 18, 0 }, { 21, 0 } };
+
+        public FluentMiniTimePopup(FluentDialogPalette pal, float dpi, int hour, int min, Action<int, int, bool> onApply)
+        {
+            _pal = pal;
+            _dpi = Math.Max(1f, dpi);
+            _hour = ((hour % 24) + 24) % 24;
+            _minute = ((min % 60) + 60) % 60;
+            _onApply = onApply;
+
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = pal.CardBg;
+            Size = new Size((int)Math.Round(226 * _dpi), (int)Math.Round(186 * _dpi));
+            DoubleBuffered = true;
+            KeyPreview = true;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int dark = _pal.IsLight ? 0 : 1;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            NativeMethods.ApplyWin11RoundedCorners(Handle);
+            NativeMethods.SetWin11WindowBorderColor(Handle, _pal.Border);
+        }
+
+        protected override void OnDeactivate(EventArgs e)
+        {
+            base.OnDeactivate(e);
+            if (_onApply != null) _onApply(_hour, _minute, false);
+            try { Close(); } catch { }
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.KeyCode == Keys.Escape || e.KeyCode == Keys.Enter)
+            {
+                if (_onApply != null) _onApply(_hour, _minute, false);
+                Close();
+            }
+            base.OnKeyDown(e);
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            int dir = e.Delta > 0 ? 1 : -1;
+            if (e.X < Width / 2) _hour = (_hour + dir + 24) % 24;
+            else _minute = ((_minute + dir * 5) % 60 + 60) % 60;
+            if (_onApply != null) _onApply(_hour, _minute, false);
+            Invalidate();
+            base.OnMouseWheel(e);
+        }
+
+        private void LayoutZones(out Rectangle hUp, out Rectangle hDn, out Rectangle mUp, out Rectangle mDn, out Rectangle[] preR, out Rectangle clrR, out Rectangle okR)
+        {
+            int pad = (int)Math.Round(10 * _dpi);
+            int colW = (int)Math.Round(56 * _dpi);
+            int cx = Width / 2;
+            int hX = cx - colW - (int)(8 * _dpi);
+            int mX = cx + (int)(8 * _dpi);
+            int btnH = (int)Math.Round(22 * _dpi);
+            int valH = (int)Math.Round(34 * _dpi);
+            hUp = new Rectangle(hX, pad, colW, btnH);
+            hDn = new Rectangle(hX, pad + btnH + valH, colW, btnH);
+            mUp = new Rectangle(mX, pad, colW, btnH);
+            mDn = new Rectangle(mX, pad + btnH + valH, colW, btnH);
+
+            int pY = hDn.Bottom + (int)Math.Round(10 * _dpi);
+            int pH = (int)Math.Round(22 * _dpi);
+            int pGap = (int)Math.Round(4 * _dpi);
+            int pW = (Width - pad * 2 - pGap * 4) / 5;
+            preR = new Rectangle[5];
+            for (int i = 0; i < 5; i++)
+                preR[i] = new Rectangle(pad + i * (pW + pGap), pY, pW, pH);
+
+            int fH = (int)Math.Round(26 * _dpi);
+            int fY = Height - pad - fH;
+            clrR = new Rectangle(pad, fY, (int)Math.Round(72 * _dpi), fH);
+            okR = new Rectangle(Width - pad - (int)Math.Round(66 * _dpi), fY, (int)Math.Round(66 * _dpi), fH);
+        }
+
+        private int HitZone(Point pt)
+        {
+            Rectangle hUp, hDn, mUp, mDn, clrR, okR;
+            Rectangle[] preR;
+            LayoutZones(out hUp, out hDn, out mUp, out mDn, out preR, out clrR, out okR);
+            if (hUp.Contains(pt)) return 0;
+            if (hDn.Contains(pt)) return 1;
+            if (mUp.Contains(pt)) return 2;
+            if (mDn.Contains(pt)) return 3;
+            for (int i = 0; i < 5; i++) if (preR[i].Contains(pt)) return 10 + i;
+            if (clrR.Contains(pt)) return 20;
+            if (okR.Contains(pt)) return 21;
+            return -1;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            int hz = HitZone(e.Location);
+            if (hz != _hoverZone) { _hoverZone = hz; Cursor = hz >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            int hz = HitZone(e.Location);
+            if (hz == 0) _hour = (_hour + 1) % 24;
+            else if (hz == 1) _hour = (_hour + 23) % 24;
+            else if (hz == 2) _minute = (_minute + 5) % 60;
+            else if (hz == 3) _minute = (_minute + 55) % 60;
+            else if (hz >= 10 && hz <= 14) { _hour = Presets[hz - 10, 0]; _minute = Presets[hz - 10, 1]; if (_onApply != null) _onApply(_hour, _minute, false); Close(); return; }
+            else if (hz == 20) { if (_onApply != null) _onApply(_hour, _minute, true); Close(); return; }
+            else if (hz == 21) { if (_onApply != null) _onApply(_hour, _minute, false); Close(); return; }
+            else return;
+            if (_onApply != null) _onApply(_hour, _minute, false);
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(_pal.CardBg);
+
+            Rectangle hUp, hDn, mUp, mDn, clrR, okR;
+            Rectangle[] preR;
+            LayoutZones(out hUp, out hDn, out mUp, out mDn, out preR, out clrR, out okR);
+
+            using (Font fNum = new Font("Segoe UI", 22f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fArr = new Font("Microsoft YaHei UI", 10f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fPre = new Font("Segoe UI", 9.8f * _dpi, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fBtn = new Font("Microsoft YaHei UI", 11f * _dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+            {
+                Action<Rectangle, string, bool> drawStep = (r, txt, hov) =>
+                {
+                    using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, 5))
+                    using (Brush b = new SolidBrush(hov ? _pal.HoverBg : _pal.SubtleBg))
+                        g.FillPath(b, p);
+                    using (Brush tb = new SolidBrush(_pal.TextMuted))
+                        g.DrawString(txt, fArr, tb, r, sfC);
+                };
+                drawStep(hUp, "▲", _hoverZone == 0);
+                drawStep(hDn, "▼", _hoverZone == 1);
+                drawStep(mUp, "▲", _hoverZone == 2);
+                drawStep(mDn, "▼", _hoverZone == 3);
+
+                Rectangle hVal = new Rectangle(hUp.X, hUp.Bottom, hUp.Width, hDn.Top - hUp.Bottom);
+                Rectangle mVal = new Rectangle(mUp.X, mUp.Bottom, mUp.Width, mDn.Top - mUp.Bottom);
+                Rectangle colonR = new Rectangle(hUp.Right, hUp.Bottom - 2, mUp.Left - hUp.Right, hDn.Top - hUp.Bottom);
+                using (Brush nb = new SolidBrush(_pal.TextPrimary))
+                {
+                    g.DrawString(_hour.ToString("D2"), fNum, nb, hVal, sfC);
+                    g.DrawString(_minute.ToString("D2"), fNum, nb, mVal, sfC);
+                }
+                using (Brush cb = new SolidBrush(_pal.TextMuted))
+                    g.DrawString(":", fNum, cb, colonR, sfC);
+
+                for (int i = 0; i < 5; i++)
+                {
+                    bool act = _hour == Presets[i, 0] && _minute == Presets[i, 1];
+                    using (GraphicsPath pp = FenceChromeForm.CreateRoundRectPath(preR[i], 4))
+                    using (Brush pb = new SolidBrush(act ? _pal.AccentSoftBg : (_hoverZone == 10 + i ? _pal.HoverBg : _pal.SubtleBg)))
+                        g.FillPath(pb, pp);
+                    using (Brush tb = new SolidBrush(act ? _pal.ReadableAccent() : _pal.TextPrimary))
+                        g.DrawString(string.Format("{0:D2}:{1:D2}", Presets[i, 0], Presets[i, 1]), fPre, tb, preR[i], sfC);
+                }
+
+                using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(clrR, 5))
+                using (Brush cb = new SolidBrush(_hoverZone == 20 ? _pal.DangerHoverBg : _pal.DangerBg))
+                    g.FillPath(cb, cp);
+                using (Brush tb = new SolidBrush(_pal.DangerFg))
+                    g.DrawString("清除时间", fBtn, tb, clrR, sfC);
+
+                using (GraphicsPath op = FenceChromeForm.CreateRoundRectPath(okR, 5))
+                using (Brush ob = new SolidBrush(_hoverZone == 21 ? ControlPaint.Light(_pal.Accent, 0.08f) : _pal.Accent))
+                    g.FillPath(ob, op);
+                using (Brush tb = new SolidBrush(_pal.AccentText))
+                    g.DrawString("确定", fBtn, tb, okR, sfC);
+            }
+        }
+    }
+
+    internal sealed class FluentWidgetDialogForm : Form
+    {
+        public FluentDialogPalette Palette { get; private set; }
+        public float Dpi { get; private set; }
+        public string DialogTitle { get; private set; }
+        public string CardKindIcon { get; private set; }
+        public int HeaderHeightPx { get; private set; }
+        public int FooterHeightPx { get; private set; }
+        public event Action CloseRequested;
+
+        private bool _closeHover;
+        private bool _dragging;
+        private Point _dragOffset;
+
+        public FluentWidgetDialogForm(string title, string cardKindIcon, FluentDialogPalette palette, float dpi, Rectangle bounds)
+        {
+            DialogTitle = title;
+            CardKindIcon = cardKindIcon;
+            Palette = palette;
+            Dpi = Math.Max(1f, dpi);
+            HeaderHeightPx = (int)Math.Round(44 * Dpi);
+            FooterHeightPx = (int)Math.Round(54 * Dpi);
+
+            FormBorderStyle = FormBorderStyle.None;
+            AutoScaleMode = AutoScaleMode.None;
+            ControlBox = false;
+            ShowInTaskbar = false;
+            TopMost = true;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = palette.CanvasBg;
+            ForeColor = palette.TextPrimary;
+            Bounds = bounds;
+            DoubleBuffered = true;
+            KeyPreview = true;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            int dark = Palette.IsLight ? 0 : 1;
+            NativeMethods.DwmSetWindowAttribute(Handle, NativeMethods.DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int));
+            NativeMethods.ApplyWin11RoundedCorners(Handle);
+            NativeMethods.SetWin11WindowBorderColor(Handle, Palette.Border);
+        }
+
+        private Rectangle CloseBtnRect()
+        {
+            int sz = (int)Math.Round(28 * Dpi);
+            int pad = (int)Math.Round(10 * Dpi);
+            return new Rectangle(Width - pad - sz, (HeaderHeightPx - sz) / 2, sz, sz);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            if (_dragging)
+            {
+                Location = new Point(Cursor.Position.X - _dragOffset.X, Cursor.Position.Y - _dragOffset.Y);
+                return;
+            }
+            bool ch = CloseBtnRect().Contains(e.Location);
+            if (ch != _closeHover) { _closeHover = ch; Cursor = ch ? Cursors.Hand : Cursors.Default; Invalidate(CloseBtnRect()); }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            if (_closeHover) { _closeHover = false; Invalidate(CloseBtnRect()); }
+            base.OnMouseLeave(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (CloseBtnRect().Contains(e.Location))
+                {
+                    if (CloseRequested != null) CloseRequested();
+                    return;
+                }
+                if (e.Y <= HeaderHeightPx)
+                {
+                    _dragging = true;
+                    _dragOffset = new Point(Cursor.Position.X - Left, Cursor.Position.Y - Top);
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e) { _dragging = false; base.OnMouseUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
+            g.Clear(Palette.CanvasBg);
+
+            int pad = (int)Math.Round(16 * Dpi);
+            // Subtle elevated header strip + icon badge + bold title + Win11 circular close button
+            int iconBox = (int)Math.Round(24 * Dpi);
+            Rectangle iconBg = new Rectangle(pad, (HeaderHeightPx - iconBox) / 2, iconBox, iconBox);
+            using (GraphicsPath ip = FenceChromeForm.CreateRoundRectPath(iconBg, (int)Math.Round(6 * Dpi)))
+            using (Brush ib = new SolidBrush(Palette.AccentSoftBg))
+                g.FillPath(ib, ip);
+
+            var mockTheme = new FenceTheme { TextColor = Palette.ReadableAccent(), AccentColor = Palette.Accent };
+            int innerPad = Math.Max(4, (int)Math.Round(5 * Dpi));
+            DesktopWidgetRenderer.DrawCardHeaderIcon(g, CardKindIcon,
+                new Rectangle(iconBg.X + innerPad, iconBg.Y + innerPad, iconBg.Width - innerPad * 2, iconBg.Height - innerPad * 2),
+                mockTheme, Dpi);
+
+            Rectangle closeR = CloseBtnRect();
+            using (Font fTitle = new Font("Microsoft YaHei UI", 13.5f * Dpi, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Brush tb = new SolidBrush(Palette.TextPrimary))
+            using (StringFormat sfL = new StringFormat { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+                g.DrawString(DialogTitle, fTitle, tb, new RectangleF(iconBg.Right + (int)(9 * Dpi), 0, closeR.Left - iconBg.Right - (int)(14 * Dpi), HeaderHeightPx), sfL);
+
+            if (_closeHover)
+            {
+                using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(closeR, (int)Math.Round(6 * Dpi)))
+                using (Brush cb = new SolidBrush(Palette.HoverBg))
+                    g.FillPath(cb, cp);
+            }
+            using (Font fX = new Font("Segoe UI", 13f * Dpi, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Brush xb = new SolidBrush(_closeHover ? Palette.TextPrimary : Palette.TextMuted))
+            using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                g.DrawString("✕", fX, xb, closeR, sfC);
+
+            // Clean hairline dividers framing the body & footer
+            using (Pen hp = new Pen(Palette.Hairline, 1f))
+            {
+                g.DrawLine(hp, pad, HeaderHeightPx - 1, Width - pad, HeaderHeightPx - 1);
+                g.DrawLine(hp, 0, Height - FooterHeightPx, Width, Height - FooterHeightPx);
+            }
+            // Subtle footer surface tint (classic Win11 ContentDialog footer shelf)
+            using (Brush fb = new SolidBrush(Palette.IsLight ? Color.FromArgb(248, 250, 253) : Color.FromArgb(27, 30, 38)))
+                g.FillRectangle(fb, 0, Height - FooterHeightPx + 1, Width, FooterHeightPx - 1);
+        }
+    }
+
+    internal static class FluentWidgetDialogs
+    {
+        private static Panel CreateGroupedCard(FluentDialogPalette pal, float dpi, Rectangle bounds)
+        {
+            var card = new Panel { Bounds = bounds, BackColor = Color.Transparent };
+            card.Paint += (s, ev) =>
+            {
+                ev.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                Rectangle r = new Rectangle(0, 0, Math.Max(2, card.Width - 1), Math.Max(2, card.Height - 1));
+                using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(r, Math.Max(6, (int)Math.Round(8 * dpi))))
+                using (Brush bg = new SolidBrush(pal.CardBg))
+                using (Pen bp = new Pen(pal.Border, 1f))
+                {
+                    ev.Graphics.FillPath(bg, p);
+                    ev.Graphics.DrawPath(bp, p);
+                }
+            };
+            return card;
+        }
+
+        public static FluentWidgetDialogForm BuildTodoDialog(
+            Rectangle bounds,
+            FenceTheme theme,
+            float dpi,
+            TodoItemData existing,
+            DateTime? presetDueDate,
+            Action<string, int, string, string, string, string> onSave,
+            Action onDelete,
+            Action onCancel,
+            bool? forceLight = null)
+        {
+            var pal = FluentDialogPalette.Resolve(theme.AccentColor, forceLight);
+            var dlg = new FluentWidgetDialogForm(existing != null ? "编辑待办" : "新建待办", CardKinds.Todo, pal, dpi, bounds);
+
+            int w = dlg.Width;
+            int h = dlg.Height;
+            int pad = (int)Math.Round(16 * dpi);
+            int y = dlg.HeaderHeightPx + (int)Math.Round(12 * dpi);
+
+            Font fLbl = new Font("Microsoft YaHei UI", 11f * dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            Font fBody = new Font("Microsoft YaHei UI", 12.2f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fSmall = new Font("Microsoft YaHei UI", 11f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fBtnB = new Font("Microsoft YaHei UI", 11.5f * dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fLbl.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBtnB.Dispose(); };
+
+            // 1. Title input card
+            var titleInput = new FluentInputCard(pal, dpi, fBody, existing != null ? existing.Text : "", "输入待办事项内容…", false)
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(36 * dpi))
+            };
+            dlg.Controls.Add(titleInput);
+            y = titleInput.Bottom + (int)Math.Round(12 * dpi);
+
+            // 2. Priority segmented control
+            var lblPrio = new Label
+            {
+                Text = "优先级",
+                Font = fLbl,
+                ForeColor = pal.TextMuted,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(pad, y)
+            };
+            dlg.Controls.Add(lblPrio);
+            y += (int)Math.Round(20 * dpi);
+
+            var prioPicker = new FluentPriorityPicker(pal, dpi, fSmall, existing != null ? existing.Priority : 0)
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(34 * dpi))
+            };
+            dlg.Controls.Add(prioPicker);
+            y = prioPicker.Bottom + (int)Math.Round(12 * dpi);
+
+            // 3. Optional Schedule Fluent Grouped Card (Start Date/Time + Due Date/Time)
+            var lblSched = new Label
+            {
+                Text = "时间安排（日期与具体时间均可选，设日期将同步至日历）",
+                Font = new Font("Microsoft YaHei UI", 10.4f * dpi, FontStyle.Regular, GraphicsUnit.Pixel),
+                ForeColor = pal.TextMuted,
+                BackColor = Color.Transparent,
+                AutoSize = true,
+                Location = new Point(pad, y)
+            };
+            dlg.Disposed += (s, e) => lblSched.Font.Dispose();
+            dlg.Controls.Add(lblSched);
+            y += (int)Math.Round(19 * dpi);
+
+            int rowH = (int)Math.Round(42 * dpi);
+            var schedCard = CreateGroupedCard(pal, dpi, new Rectangle(pad, y, w - pad * 2, rowH * 2 + 1));
+            schedCard.Paint += (s, ev) =>
+            {
+                using (Pen hp = new Pen(pal.Hairline, 1f))
+                    ev.Graphics.DrawLine(hp, (int)(12 * dpi), rowH, schedCard.Width - (int)(12 * dpi), rowH);
+            };
+
+            DateTime initStartDate = DateTime.Today;
+            bool hasInitStart = existing != null && existing.TryGetStartDate(out initStartDate);
+            int startHr = 9, startMin = 0;
+            bool hasInitStartTime = hasInitStart && existing != null && !string.IsNullOrEmpty(existing.StartTime);
+            if (hasInitStartTime)
+            {
+                TimeSpan stTs;
+                if (TimeSpan.TryParse(existing.StartTime, out stTs)) { startHr = stTs.Hours; startMin = stTs.Minutes; }
+            }
+
+            DateTime initDueDate = presetDueDate.HasValue ? presetDueDate.Value.Date : DateTime.Today;
+            bool hasInitDue = presetDueDate.HasValue;
+            DateTime parsedDue;
+            if (existing != null && existing.TryGetDueDate(out parsedDue)) { initDueDate = parsedDue; hasInitDue = true; }
+            int dueHr = 18, dueMin = 0;
+            bool hasInitDueTime = hasInitDue && existing != null && !string.IsNullOrEmpty(existing.DueTime);
+            if (hasInitDueTime)
+            {
+                TimeSpan dtTs;
+                if (TimeSpan.TryParse(existing.DueTime, out dtTs)) { dueHr = dtTs.Hours; dueMin = dtTs.Minutes; }
+            }
+
+            int rPad = (int)Math.Round(12 * dpi);
+            int lblW = (int)Math.Round(34 * dpi);
+            int tglW = (int)Math.Round(40 * dpi);
+            int ctrlH = (int)Math.Round(28 * dpi);
+            int dateW = (int)Math.Round(144 * dpi);
+            int timeX = rPad + lblW + tglW + (int)(12 * dpi) + dateW + (int)(8 * dpi);
+            int timeW = Math.Max((int)Math.Round(86 * dpi), schedCard.Width - timeX - rPad);
+
+            // Start Row
+            var lblS = new Label { Text = "开始", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, 0, lblW, rowH) };
+            var tglS = new FluentToggleSwitch(pal, dpi, hasInitStart) { Bounds = new Rectangle(rPad + lblW + 2, (rowH - ctrlH) / 2, tglW, ctrlH) };
+            var dateS = new FluentDateChip(pal, dpi, fSmall, initStartDate) { Enabled = hasInitStart, Bounds = new Rectangle(tglS.Right + (int)(10 * dpi), (rowH - ctrlH) / 2, dateW, ctrlH) };
+            var timeS = new FluentTimeChip(pal, dpi, fSmall, hasInitStartTime, startHr, startMin) { Enabled = hasInitStart, Bounds = new Rectangle(timeX, (rowH - ctrlH) / 2, timeW, ctrlH) };
+            tglS.CheckedChanged += (s, ev) => { dateS.Enabled = tglS.Checked; timeS.Enabled = tglS.Checked; };
+
+            // Due Row
+            int r2Y = rowH + 1;
+            var lblD = new Label { Text = "截止", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, r2Y, lblW, rowH) };
+            var tglD = new FluentToggleSwitch(pal, dpi, hasInitDue) { Bounds = new Rectangle(rPad + lblW + 2, r2Y + (rowH - ctrlH) / 2, tglW, ctrlH) };
+            var dateD = new FluentDateChip(pal, dpi, fSmall, initDueDate) { Enabled = hasInitDue, Bounds = new Rectangle(tglD.Right + (int)(10 * dpi), r2Y + (rowH - ctrlH) / 2, dateW, ctrlH) };
+            var timeD = new FluentTimeChip(pal, dpi, fSmall, hasInitDueTime, dueHr, dueMin) { Enabled = hasInitDue, Bounds = new Rectangle(timeX, r2Y + (rowH - ctrlH) / 2, timeW, ctrlH) };
+            tglD.CheckedChanged += (s, ev) => { dateD.Enabled = tglD.Checked; timeD.Enabled = tglD.Checked; };
+
+            schedCard.Controls.AddRange(new Control[] { lblS, tglS, dateS, timeS, lblD, tglD, dateD, timeD });
+            dlg.Controls.Add(schedCard);
+
+            // 4. Unified Footer Buttons
+            int btnW = (int)Math.Round(76 * dpi);
+            int btnH = (int)Math.Round(32 * dpi);
+            int btnY = h - dlg.FooterHeightPx + (dlg.FooterHeightPx - btnH) / 2;
+
+            Action doSave = () =>
+            {
+                string txt = titleInput.InnerBox.Text.Trim();
+                if (string.IsNullOrEmpty(txt)) { titleInput.InnerBox.Focus(); return; }
+                string sd = tglS.Checked ? dateS.Value.ToString("yyyy-MM-dd") : null;
+                string st = tglS.Checked ? timeS.FormattedTime : null;
+                string dd = tglD.Checked ? dateD.Value.ToString("yyyy-MM-dd") : null;
+                string dt = tglD.Checked ? timeD.FormattedTime : null;
+                if (onSave != null) onSave(txt, prioPicker.SelectedIndex, sd, st, dd, dt);
+            };
+
+            var okBtn = new FluentRoundButton(existing != null ? "保存" : "添加", pal, FluentButtonKind.Primary, dpi, fBtnB)
+            {
+                Bounds = new Rectangle(w - pad - btnW, btnY, btnW, btnH)
+            };
+            var cancelBtn = new FluentRoundButton("取消", pal, FluentButtonKind.Secondary, dpi, fSmall)
+            {
+                Bounds = new Rectangle(okBtn.Left - (int)(8 * dpi) - btnW, btnY, btnW, btnH)
+            };
+            okBtn.Click += (s, e) => doSave();
+            cancelBtn.Click += (s, e) => { if (onCancel != null) onCancel(); };
+            dlg.CloseRequested += () => { if (onCancel != null) onCancel(); };
+
+            if (existing != null && onDelete != null)
+            {
+                var delBtn = new FluentRoundButton("删除", pal, FluentButtonKind.Danger, dpi, fSmall)
+                {
+                    Bounds = new Rectangle(pad, btnY, (int)Math.Round(66 * dpi), btnH)
+                };
+                delBtn.Click += (s, e) => onDelete();
+                dlg.Controls.Add(delBtn);
+            }
+
+            dlg.Controls.Add(cancelBtn);
+            dlg.Controls.Add(okBtn);
+
+            titleInput.InnerBox.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; doSave(); }
+                else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.Shown += (s, e) => { titleInput.InnerBox.Focus(); if (existing != null) titleInput.InnerBox.SelectAll(); };
+            return dlg;
+        }
+
+        public static FluentWidgetDialogForm BuildCountdownDialog(
+            Rectangle bounds,
+            FenceTheme theme,
+            float dpi,
+            CountdownItemData existing,
+            Action<string, string> onSave,
+            Action onDelete,
+            Action onCancel,
+            bool? forceLight = null)
+        {
+            var pal = FluentDialogPalette.Resolve(theme.AccentColor, forceLight);
+            var dlg = new FluentWidgetDialogForm(existing != null ? "编辑倒数日" : "新建倒数日", CardKinds.Countdown, pal, dpi, bounds);
+
+            int w = dlg.Width;
+            int h = dlg.Height;
+            int pad = (int)Math.Round(16 * dpi);
+            int y = dlg.HeaderHeightPx + (int)Math.Round(12 * dpi);
+
+            Font fLbl = new Font("Microsoft YaHei UI", 11f * dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            Font fBody = new Font("Microsoft YaHei UI", 12.2f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fSmall = new Font("Microsoft YaHei UI", 11f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fBtnB = new Font("Microsoft YaHei UI", 11.5f * dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fLbl.Dispose(); fBody.Dispose(); fSmall.Dispose(); fBtnB.Dispose(); };
+
+            var titleInput = new FluentInputCard(pal, dpi, fBody, existing != null ? existing.Title : "", "输入重要日期或纪念日名称…", false)
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(36 * dpi))
+            };
+            dlg.Controls.Add(titleInput);
+            y = titleInput.Bottom + (int)Math.Round(12 * dpi);
+
+            DateTime initDate = DateTime.Today.AddDays(7);
+            if (existing != null) DateTime.TryParse(existing.TargetDate, out initDate);
+            if (initDate < new DateTime(1900, 1, 1)) initDate = DateTime.Today;
+
+            int rowH = (int)Math.Round(46 * dpi);
+            var dateCard = CreateGroupedCard(pal, dpi, new Rectangle(pad, y, w - pad * 2, rowH));
+            int rPad = (int)Math.Round(12 * dpi);
+            int ctrlH = (int)Math.Round(28 * dpi);
+            var lblDate = new Label
+            {
+                Text = "目标日期",
+                Font = fLbl,
+                ForeColor = pal.TextPrimary,
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Bounds = new Rectangle(rPad, 0, (int)Math.Round(62 * dpi), rowH)
+            };
+            var dateChip = new FluentDateChip(pal, dpi, fSmall, initDate)
+            {
+                Bounds = new Rectangle(lblDate.Right + (int)(4 * dpi), (rowH - ctrlH) / 2, (int)Math.Round(146 * dpi), ctrlH)
+            };
+            var previewLbl = new Label
+            {
+                Font = fBtnB,
+                ForeColor = pal.ReadableAccent(),
+                BackColor = Color.Transparent,
+                AutoSize = false,
+                TextAlign = ContentAlignment.MiddleRight,
+                Bounds = new Rectangle(dateChip.Right + 6, 0, Math.Max(40, dateCard.Width - dateChip.Right - rPad - 6), rowH)
+            };
+            Action syncPreview = () =>
+            {
+                int days = (dateChip.Value.Date - DateTime.Today).Days;
+                previewLbl.Text = days == 0 ? "就是今天" : (days > 0 ? ("还有 " + days + " 天") : ("已过 " + (-days) + " 天"));
+            };
+            syncPreview();
+            dateChip.ValueChanged += (s, ev) => syncPreview();
+
+            dateCard.Controls.AddRange(new Control[] { lblDate, dateChip, previewLbl });
+            dlg.Controls.Add(dateCard);
+
+            int btnW = (int)Math.Round(76 * dpi);
+            int btnH = (int)Math.Round(32 * dpi);
+            int btnY = h - dlg.FooterHeightPx + (dlg.FooterHeightPx - btnH) / 2;
+
+            Action doSave = () =>
+            {
+                string title = titleInput.InnerBox.Text.Trim();
+                if (string.IsNullOrEmpty(title)) { titleInput.InnerBox.Focus(); return; }
+                if (onSave != null) onSave(title, dateChip.Value.ToString("yyyy-MM-dd"));
+            };
+
+            var okBtn = new FluentRoundButton(existing != null ? "保存" : "添加", pal, FluentButtonKind.Primary, dpi, fBtnB)
+            {
+                Bounds = new Rectangle(w - pad - btnW, btnY, btnW, btnH)
+            };
+            var cancelBtn = new FluentRoundButton("取消", pal, FluentButtonKind.Secondary, dpi, fSmall)
+            {
+                Bounds = new Rectangle(okBtn.Left - (int)(8 * dpi) - btnW, btnY, btnW, btnH)
+            };
+            okBtn.Click += (s, e) => doSave();
+            cancelBtn.Click += (s, e) => { if (onCancel != null) onCancel(); };
+            dlg.CloseRequested += () => { if (onCancel != null) onCancel(); };
+
+            if (existing != null && onDelete != null)
+            {
+                var delBtn = new FluentRoundButton("删除", pal, FluentButtonKind.Danger, dpi, fSmall)
+                {
+                    Bounds = new Rectangle(pad, btnY, (int)Math.Round(66 * dpi), btnH)
+                };
+                delBtn.Click += (s, e) => onDelete();
+                dlg.Controls.Add(delBtn);
+            }
+
+            dlg.Controls.Add(cancelBtn);
+            dlg.Controls.Add(okBtn);
+
+            titleInput.InnerBox.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; doSave(); }
+                else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.Shown += (s, e) => { titleInput.InnerBox.Focus(); if (existing != null) titleInput.InnerBox.SelectAll(); };
+            return dlg;
+        }
+
+        public static FluentWidgetDialogForm BuildCalendarNoteDialog(
+            Rectangle bounds,
+            FenceTheme theme,
+            float dpi,
+            string dateHeader,
+            string existingNote,
+            Action<string> onSave,
+            Action onClear,
+            Action onCancel,
+            bool? forceLight = null)
+        {
+            var pal = FluentDialogPalette.Resolve(theme.AccentColor, forceLight);
+            var dlg = new FluentWidgetDialogForm(dateHeader, CardKinds.Calendar, pal, dpi, bounds);
+
+            int w = dlg.Width;
+            int h = dlg.Height;
+            int pad = (int)Math.Round(16 * dpi);
+            int y = dlg.HeaderHeightPx + (int)Math.Round(12 * dpi);
+
+            Font fBody = new Font("Microsoft YaHei UI", 12.2f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fSmall = new Font("Microsoft YaHei UI", 11f * dpi, FontStyle.Regular, GraphicsUnit.Pixel);
+            Font fBtnB = new Font("Microsoft YaHei UI", 11.5f * dpi, FontStyle.Bold, GraphicsUnit.Pixel);
+            dlg.Disposed += (s, e) => { fBody.Dispose(); fSmall.Dispose(); fBtnB.Dispose(); };
+
+            int inputH = Math.Max((int)Math.Round(68 * dpi), h - dlg.HeaderHeightPx - dlg.FooterHeightPx - (int)Math.Round(24 * dpi));
+            var noteInput = new FluentInputCard(pal, dpi, fBody, existingNote ?? "", "记录当日日程备忘、会议或提醒…", true)
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, inputH)
+            };
+            dlg.Controls.Add(noteInput);
+
+            int btnW = (int)Math.Round(76 * dpi);
+            int btnH = (int)Math.Round(32 * dpi);
+            int btnY = h - dlg.FooterHeightPx + (dlg.FooterHeightPx - btnH) / 2;
+
+            Action doSave = () =>
+            {
+                string val = noteInput.InnerBox.Text.Replace("\r\n", " ").Replace("\n", " ").Trim();
+                if (onSave != null) onSave(val);
+            };
+
+            var okBtn = new FluentRoundButton("保存", pal, FluentButtonKind.Primary, dpi, fBtnB)
+            {
+                Bounds = new Rectangle(w - pad - btnW, btnY, btnW, btnH)
+            };
+            var cancelBtn = new FluentRoundButton("取消", pal, FluentButtonKind.Secondary, dpi, fSmall)
+            {
+                Bounds = new Rectangle(okBtn.Left - (int)(8 * dpi) - btnW, btnY, btnW, btnH)
+            };
+            okBtn.Click += (s, e) => doSave();
+            cancelBtn.Click += (s, e) => { if (onCancel != null) onCancel(); };
+            dlg.CloseRequested += () => { if (onCancel != null) onCancel(); };
+
+            if (!string.IsNullOrWhiteSpace(existingNote) && onClear != null)
+            {
+                var clrBtn = new FluentRoundButton("清除", pal, FluentButtonKind.Danger, dpi, fSmall)
+                {
+                    Bounds = new Rectangle(pad, btnY, (int)Math.Round(66 * dpi), btnH)
+                };
+                clrBtn.Click += (s, e) => onClear();
+                dlg.Controls.Add(clrBtn);
+            }
+
+            dlg.Controls.Add(cancelBtn);
+            dlg.Controls.Add(okBtn);
+
+            noteInput.InnerBox.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Enter) { ev.SuppressKeyPress = true; doSave(); }
+                else if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.KeyDown += (s, ev) =>
+            {
+                if (ev.KeyCode == Keys.Escape) { ev.SuppressKeyPress = true; if (onCancel != null) onCancel(); }
+            };
+            dlg.Shown += (s, e) => { noteInput.InnerBox.Focus(); noteInput.InnerBox.SelectionStart = noteInput.InnerBox.TextLength; };
+            return dlg;
+        }
+    }
+}

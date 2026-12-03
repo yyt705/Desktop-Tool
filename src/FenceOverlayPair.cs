@@ -2263,9 +2263,23 @@ namespace DeskFences
         private readonly WidgetRuntimeState _widgetState = new WidgetRuntimeState();
         internal WidgetRuntimeState WidgetState { get { return _widgetState; } }
 
-        internal void AttachInlinePopup(Form popup)
+        internal void CloseActiveInlinePopup()
         {
             CloseRenamePopup();
+        }
+
+        internal void AttachInlinePopup(Form popup, bool preserveNoteEditing = false)
+        {
+            if (_renamePopup != null || _isHeaderRenaming || !preserveNoteEditing)
+            {
+                bool keepNote = preserveNoteEditing && _widgetState != null && _widgetState.IsEditingNote;
+                CloseRenamePopup();
+                if (keepNote && _widgetState != null)
+                {
+                    _widgetState.IsEditingNote = true;
+                    if (_desktopVisible && !IsDisposed && IsHandleCreated) RedrawLayeredSurface();
+                }
+            }
             _renamePopup = popup;
         }
 
