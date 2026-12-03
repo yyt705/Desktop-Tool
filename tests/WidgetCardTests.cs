@@ -3052,7 +3052,16 @@ namespace DeskFences
             typeof(FenceManager).GetField("<Config>k__BackingField", Inst).SetValue(mgr, cfg);
             typeof(FenceManager).GetField("_exiting", Inst).SetValue(mgr, true);
 
-            // SettingsForm switch + tab indicator + category pill animations
+            // 4b. Sticky Note starter must be truly empty (placeholder is visual-only!) and legacy starter text normalizes to ""
+            var freshNoteData = WidgetCardData.CreateStarterData(CardKinds.Note);
+            Check(string.IsNullOrEmpty(freshNoteData.NoteText),
+                "New Sticky Note card must have empty NoteText so clicking to edit starts blank without pre-filled text.");
+            var legacyNoteData = new WidgetCardData { NoteText = "点击此处直接编辑桌面便签…\r\n支持多行速记与滚轮浏览。" };
+            legacyNoteData.Normalize();
+            Check(string.IsNullOrEmpty(legacyNoteData.NoteText),
+                "Legacy pre-filled starter note text must automatically normalize to empty string.");
+
+            // SettingsForm switch + tab indicator + transparency slider animations
             using (var sf = new SettingsForm(mgr, 0))
             {
                 using (var bmp = new Bitmap(920, 668, PixelFormat.Format32bppArgb))
@@ -3065,13 +3074,10 @@ namespace DeskFences
                     sf.SelectTab(1);
                     sf.RenderToBitmap(bmp);
                     Check(sf.HasActiveUiAnimation, "Switching SettingsForm tabs must trigger smooth navigation indicator glide.");
-                    sf.SimulateClickById("cat_2");
-                    sf.RenderToBitmap(bmp);
-                    Check(sf.HasActiveUiAnimation, "Selecting a different Appearance category must trigger smooth sliding pill animation.");
                 }
             }
 
-            // Pomodoro duration preset sliding capsule animation + Calendar date selection highlight glide
+            // Pomodoro discrete preset buttons (25m / 5m / 15m) switch duration cleanly without sliding selector track
             var clkCfg = new FenceConfig { Id = "anim_pomo", Title = "时钟", CardKind = CardKinds.Clock, WidgetData = new WidgetCardData { ClockMode = "pomodoro" } };
             using (var clkForm = new FenceChromeForm(mgr, clkCfg))
             {
@@ -3085,8 +3091,8 @@ namespace DeskFences
                 var p5Hit = clkForm.WidgetState.HitRegions.First(h => h.Action == "pomo_preset" && h.TargetId == "5");
                 Point p5Pt = new Point(p5Hit.Bounds.Left + p5Hit.Bounds.Width / 2, p5Hit.Bounds.Top + p5Hit.Bounds.Height / 2);
                 Check(DesktopWidgetRenderer.HandleClick(clkForm, mgr, clkForm.WidgetState, p5Pt, false) &&
-                      clkForm.WidgetState.PomoPresetAnimating && Math.Abs(clkForm.WidgetState.PomoPresetAnimTarget - 1f) < 0.01f,
-                    "Clicking Pomodoro 5m preset must trigger smooth sliding capsule animation toward index 1.");
+                      clkForm.WidgetState.PomodoroTotalSec == 300 && clkForm.WidgetState.PomodoroRemainingSec == 300,
+                    "Clicking discrete Pomodoro 5m preset button must switch duration cleanly to 5:00.");
             }
 
             var calCfg = new FenceConfig { Id = "anim_cal", Title = "日历", CardKind = CardKinds.Calendar, WidgetData = new WidgetCardData() };

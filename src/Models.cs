@@ -1019,7 +1019,7 @@ namespace DeskFences
                 it.Priority = Math.Max(0, Math.Min(2, it.Priority));
                 it.NormalizeSchedule();
             }
-            if (NoteText == null) NoteText = "";
+            if (NoteText == null || WidgetCardData.IsLegacyStarterNoteText(NoteText)) NoteText = "";
             if (CalendarNotes == null)
             {
                 CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1080,6 +1080,13 @@ namespace DeskFences
                 PomodoroCompletedDate = DateTime.Today.ToString("yyyy-MM-dd");
         }
 
+        public static bool IsLegacyStarterNoteText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return false;
+            string norm = text.Replace("\r\n", "\n").Replace("\r", "\n").Replace("...", "…").Trim();
+            return string.Equals(norm, "点击此处直接编辑桌面便签…\n支持多行速记与滚轮浏览。", StringComparison.Ordinal);
+        }
+
         public static WidgetCardData CreateStarterData(string kind)
         {
             var data = new WidgetCardData();
@@ -1096,7 +1103,8 @@ namespace DeskFences
                     data.TodoItems.Add(new TodoItemData { Text = "点击「+ 添加」可设开始/截止时间", Priority = 0 });
                     break;
                 case CardKinds.Note:
-                    data.NoteText = "点击此处直接编辑桌面便签…\r\n支持多行速记与滚轮浏览。";
+                    // Start truly empty; reading view renders a non-editable placeholder hint so clicking to edit is immediately blank!
+                    data.NoteText = "";
                     break;
                 case CardKinds.Countdown:
                     var nextYear = new DateTime(DateTime.Today.Year + 1, 1, 1);
@@ -1160,7 +1168,7 @@ namespace DeskFences
                 it.Priority = Math.Max(0, Math.Min(2, it.Priority));
                 it.NormalizeSchedule();
             }
-            if (NoteText == null) NoteText = "";
+            if (NoteText == null || WidgetCardData.IsLegacyStarterNoteText(NoteText)) NoteText = "";
             if (CalendarNotes == null)
             {
                 CalendarNotes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);

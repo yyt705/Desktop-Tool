@@ -4001,8 +4001,7 @@ namespace DeskFences
             if (string.Equals(CardKinds.Normalize(fc.CardKind), CardKinds.Note, StringComparison.OrdinalIgnoreCase))
             {
                 string txt = fc.WidgetData != null ? (fc.WidgetData.NoteText ?? "").Trim() : "";
-                string starter = (WidgetCardData.CreateStarterData(CardKinds.Note).NoteText ?? "").Trim();
-                if (!string.IsNullOrEmpty(txt) && !string.Equals(txt, starter, StringComparison.Ordinal))
+                if (!string.IsNullOrEmpty(txt) && !WidgetCardData.IsLegacyStarterNoteText(txt))
                 {
                     string cardTitle = string.IsNullOrWhiteSpace(fc.Title) ? CardKinds.GetDefaultTitle(fc.CardKind) : fc.Title;
                     Rectangle? anchorRect = null;
