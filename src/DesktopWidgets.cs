@@ -29,6 +29,7 @@ namespace DeskFences
         public int CalendarAgendaScrollPx;
         public int CalendarAgendaMaxScrollPx;
         public Rectangle CalendarAgendaRect;
+        public bool CalendarShowUndated;
         public bool TodoHideCompleted;
         public long NoteCopiedFeedbackUntilTick;
         public string HoverAction;
@@ -342,7 +343,7 @@ namespace DeskFences
 
     internal static class DesktopWidgetRenderer
     {
-        private static readonly string[] WeekHeaders = { "一", "二", "三", "四", "五", "六", "日" };
+        private static readonly string[] WeekHeaders = { "日", "一", "二", "三", "四", "五", "六" };
         private static readonly string[] WeekFullNames = { "星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六" };
 
         private static readonly Color UrgentCoral = Color.FromArgb(232, 78, 68);
@@ -566,6 +567,41 @@ namespace DeskFences
                 .OrderBy(x => x.Item.Done ? 1 : 0)
                 .ThenByDescending(x => x.Item.Priority)
                 .ThenBy(x => string.IsNullOrEmpty(x.Item.StartTime) ? (x.Item.DueTime ?? "99:99") : x.Item.StartTime, StringComparer.Ordinal)
+                .ToList();
+        }
+
+        internal static List<LinkedTodoRef> CollectUndatedTodos(IList<FenceConfig> allFences, WidgetStoreData widgetStore = null)
+        {
+            var list = new List<LinkedTodoRef>();
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            if (allFences != null)
+            {
+                for (int i = 0; i < allFences.Count; i++)
+                {
+                    var fc = allFences[i];
+                    if (fc == null || !string.Equals(CardKinds.Normalize(fc.CardKind), CardKinds.Todo, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (fc.WidgetData == null || fc.WidgetData.TodoItems == null) continue;
+                    for (int j = 0; j < fc.WidgetData.TodoItems.Count; j++)
+                    {
+                        var item = fc.WidgetData.TodoItems[j];
+                        if (item != null && !string.IsNullOrWhiteSpace(item.Text) && !item.HasAnySchedule && seenIds.Add(item.Id))
+                            list.Add(new LinkedTodoRef { OwnerFence = fc, Item = item });
+                    }
+                }
+            }
+            if (widgetStore != null && widgetStore.TodoItems != null)
+            {
+                for (int j = 0; j < widgetStore.TodoItems.Count; j++)
+                {
+                    var item = widgetStore.TodoItems[j];
+                    if (item != null && !string.IsNullOrWhiteSpace(item.Text) && !item.HasAnySchedule && seenIds.Add(item.Id))
+                        list.Add(new LinkedTodoRef { OwnerFence = null, Item = item });
+                }
+            }
+            return list
+                .OrderBy(x => x.Item.Done ? 1 : 0)
+                .ThenByDescending(x => x.Item.Priority)
                 .ToList();
         }
 
@@ -975,6 +1011,84 @@ namespace DeskFences
             }
         }
 
+        private static void DrawCalendarNavArrowButton(Graphics g, Rectangle r, bool isNext, FenceTheme theme, bool hover, float dpi)
+        {
+            if (r.Width <= 2 || r.Height <= 2) return;
+            Rectangle drawR = new Rectangle(r.X, r.Y, Math.Max(2, r.Width - 1), Math.Max(2, r.Height - 1));
+            int rad = Math.Max(4, Math.Min(drawR.Height / 2, (int)Math.Round(6.5f * dpi)));
+            Color fill = hover ? AccentSoftTint(theme, 26, 46) : SoftPillFill(theme, false);
+            Color borderCol = hover ? Color.FromArgb(145, ReadableAccent(theme.AccentColor, theme)) : SubtleHairline(theme);
+            Color strokeCol = hover ? ReadableAccent(theme.AccentColor, theme) : Color.FromArgb(220, BodyInk(theme));
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(drawR, rad))
+            using (Brush bg = new SolidBrush(fill))
+            using (Pen bd = new Pen(borderCol, 1f))
+            {
+                g.FillPath(bg, p);
+                g.DrawPath(bd, p);
+            }
+
+            // Geometrically exact vector chevron centered on drawR (zero font baseline/overhang bias!)
+            float cx = drawR.X + drawR.Width * 0.5f;
+            float cy = drawR.Y + drawR.Height * 0.5f;
+            float armY = Math.Max(3.0f, Math.Min(drawR.Height * 0.21f, 4.3f * dpi));
+            float armX = armY * 0.56f;
+            float strokeW = Math.Max(1.45f, 1.55f * dpi);
+            PointF[] pts = isNext
+                ? new[]
+                {
+                    new PointF(cx - armX, cy - armY),
+                    new PointF(cx + armX, cy),
+                    new PointF(cx - armX, cy + armY)
+                }
+                : new[]
+                {
+                    new PointF(cx + armX, cy - armY),
+                    new PointF(cx - armX, cy),
+                    new PointF(cx + armX, cy + armY)
+                };
+            using (Pen cp = new Pen(strokeCol, strokeW) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                g.DrawLines(cp, pts);
+        }
+
+        private static float MeasureDigitPathMidY(FontFamily family, FontStyle style, float emSizePx, StringFormat sf)
+        {
+            using (var p = new GraphicsPath())
+            {
+                p.AddString("08", family, (int)style, emSizePx, PointF.Empty, sf);
+                RectangleF b = p.GetBounds();
+                return b.Y + b.Height * 0.5f;
+            }
+        }
+
+        private static void DrawLockedBaselineDayNumber(
+            Graphics g,
+            string text,
+            FontFamily family,
+            FontStyle style,
+            float emSizePx,
+            float refMidY,
+            RectangleF rect,
+            Color color,
+            StringFormat sf)
+        {
+            using (var p = new GraphicsPath())
+            {
+                p.AddString(text, family, (int)style, emSizePx, PointF.Empty, sf);
+                RectangleF gb = p.GetBounds();
+                if (gb.Width <= 0.01f || gb.Height <= 0.01f) return;
+                float tx = (rect.X + rect.Width * 0.5f) - (gb.X + gb.Width * 0.5f);
+                float ty = (rect.Y + rect.Height * 0.5f) - refMidY;
+                using (var m = new Matrix())
+                {
+                    m.Translate(tx, ty);
+                    p.Transform(m);
+                }
+                using (Brush br = new SolidBrush(color))
+                    g.FillPath(br, p);
+            }
+        }
+
         // ==================== 1. CALENDAR WIDGET (WITH LIVE TODO INTEGRATION) ====================
         private static void DrawCalendar(
             Graphics g,
@@ -994,12 +1108,20 @@ namespace DeskFences
                 state.CalendarMonth = today.Month;
             }
 
-            // Inspect SelectedDate content upfront so empty dates never waste huge bottom space!
+            // Inspect SelectedDate & undated Todo items upfront so empty dates never waste space
+            // while unscheduled todos remain immediately discoverable & manageable!
             DateTime selDay = state.SelectedDate.Date;
             string selKey = selDay.ToString("yyyy-MM-dd");
             string selNoteText;
             bool selHasNote = data.CalendarNotes.TryGetValue(selKey, out selNoteText) && !string.IsNullOrWhiteSpace(selNoteText);
             var selTodos = CollectLinkedTodosForDate(allFences, selDay, widgetStore);
+            var undatedTodos = CollectUndatedTodos(allFences, widgetStore);
+            int activeUndatedCount = 0;
+            for (int i = 0; i < undatedTodos.Count; i++)
+                if (!undatedTodos[i].Item.Done) activeUndatedCount++;
+            if (undatedTodos.Count == 0 && state.CalendarShowUndated)
+                state.CalendarShowUndated = false;
+
             int selEventCount = selTodos.Count + (selHasNote ? 1 : 0);
 
             // Decide layout: Wide split (calendar left + agenda right) vs standard vertical stacked
@@ -1011,9 +1133,9 @@ namespace DeskFences
 
             bool tightW = calArea.Width < (int)Math.Round(165 * dpi);
             bool compactW = calArea.Width < (int)Math.Round(205 * dpi);
-            int navH = compactW ? Math.Max(19, (int)Math.Round(21 * dpi)) : Math.Max(21, (int)Math.Round(23 * dpi));
-            int btnW = tightW ? Math.Max(16, (int)Math.Round(17 * dpi)) : (compactW ? Math.Max(18, (int)Math.Round(20 * dpi)) : Math.Max(22, (int)Math.Round(23 * dpi)));
-            int todayW = tightW ? Math.Max(20, (int)Math.Round(22 * dpi)) : (compactW ? Math.Max(24, (int)Math.Round(28 * dpi)) : Math.Max(34, (int)Math.Round(36 * dpi)));
+            int navH = compactW ? Math.Max(20, (int)Math.Round(22 * dpi)) : Math.Max(22, (int)Math.Round(24 * dpi));
+            int btnW = navH; // exact square nav icon buttons so vector chevrons sit visually balanced
+            int todayW = tightW ? Math.Max(22, (int)Math.Round(24 * dpi)) : (compactW ? Math.Max(26, (int)Math.Round(30 * dpi)) : Math.Max(36, (int)Math.Round(38 * dpi)));
             int navGap = tightW ? Math.Max(2, (int)Math.Round(2 * dpi)) : Math.Max(3, (int)Math.Round(4 * dpi));
 
             Rectangle nextBtn = new Rectangle(calArea.Right - btnW, calArea.Y, btnW, navH);
@@ -1033,14 +1155,24 @@ namespace DeskFences
                         : string.Format("{0}年 {1}月", state.CalendarYear, state.CalendarMonth));
                 g.DrawString(title, fMonth, tb, monthRect, sfLeft);
 
-                DrawPillButton(g, prevBtn, "‹", fNav, theme, false, IsHovered(state, "cal_prev"), dpi);
-                bool onToday = state.CalendarYear == today.Year && state.CalendarMonth == today.Month && state.SelectedDate == today;
+                DrawCalendarNavArrowButton(g, prevBtn, false, theme, IsHovered(state, "cal_prev"), dpi);
+                bool onToday = !state.CalendarShowUndated && state.CalendarYear == today.Year && state.CalendarMonth == today.Month && state.SelectedDate == today;
                 DrawPillButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, onToday, IsHovered(state, "cal_today"), dpi);
-                DrawPillButton(g, nextBtn, "›", fNav, theme, false, IsHovered(state, "cal_next"), dpi);
+                DrawCalendarNavArrowButton(g, nextBtn, true, theme, IsHovered(state, "cal_next"), dpi);
             }
             AddHit(state, prevBtn, "cal_prev");
             AddHit(state, todayBtn, "cal_today");
             AddHit(state, nextBtn, "cal_next");
+
+            // In stacked mode:
+            // - Explicit undated mode shows all undated todos.
+            // - Today with 0 dated events but active undated todos auto-surfaces undated todos so they are never hidden!
+            // - Empty non-Today dates keep the sleek single-line strip (with clickable '未定 N' pill to expand on demand).
+            bool autoShowUndatedInStacked = !splitLayout && !state.CalendarShowUndated &&
+                selDay == today && selEventCount == 0 && activeUndatedCount > 0;
+            int stackedVisibleCount = state.CalendarShowUndated
+                ? undatedTodos.Count
+                : (autoShowUndatedInStacked ? undatedTodos.Count : selEventCount);
 
             // Content-adaptive agenda height with smooth 60fps animated transition when clicking between dates:
             // - 0 items: whisper-compact single-line action strip (~30 DIP)
@@ -1050,11 +1182,11 @@ namespace DeskFences
             int targetAgendaH = 0;
             if (!splitLayout && area.Height >= (int)Math.Round(152 * dpi))
             {
-                if (selEventCount == 0)
+                if (stackedVisibleCount == 0)
                 {
                     targetAgendaH = Math.Max(26, (int)Math.Round(30 * dpi));
                 }
-                else if (selEventCount == 1)
+                else if (stackedVisibleCount == 1)
                 {
                     targetAgendaH = area.Height >= (int)Math.Round(186 * dpi)
                         ? Math.Max(52, (int)Math.Round(56 * dpi))
@@ -1120,14 +1252,16 @@ namespace DeskFences
                 Color weekendCol = ReadableAccent(theme.AccentColor, theme);
                 for (int c = 0; c < 7; c++)
                 {
-                    Color wc = (c >= 5) ? Color.FromArgb(215, weekendCol) : MutedInk(theme, 155);
+                    // Sunday (0) & Saturday (6) weekend accent
+                    Color wc = (c == 0 || c == 6) ? Color.FromArgb(215, weekendCol) : MutedInk(theme, 155);
                     using (Brush wb = new SolidBrush(wc))
                         g.DrawString(WeekHeaders[c], fWeek, wb, new RectangleF(calArea.X + c * colW, gridTop, colW, weekH), sfC);
                 }
             }
 
+            // Sunday-to-Saturday week grid (Sunday = column 0, Saturday = column 6)
             DateTime firstOfMonth = new DateTime(state.CalendarYear, state.CalendarMonth, 1);
-            int startDow = ((int)firstOfMonth.DayOfWeek + 6) % 7;
+            int startDow = (int)firstOfMonth.DayOfWeek;
             DateTime gridStart = firstOfMonth.AddDays(-startDow);
             var monthTodoMap = BuildMonthTodoIndex(allFences, gridStart, 42, widgetStore);
 
@@ -1150,7 +1284,7 @@ namespace DeskFences
                 }
             }
 
-            if (hasVisibleSel && (state.SelectedDate.Date != today || state.CalSelAnimating))
+            if (hasVisibleSel && !state.CalendarShowUndated && (state.SelectedDate.Date != today || state.CalSelAnimating))
             {
                 Rectangle animSelR = new Rectangle(
                     calArea.X + (int)Math.Round(state.CalSelCurCol * colW) + 1,
@@ -1170,13 +1304,17 @@ namespace DeskFences
             DateTime cursor = gridStart;
             bool showHoliday = rowH >= 32f * dpi && colW >= 32f * dpi;
             // Ensure day font leaves dedicated vertical headroom above the event-dot track even on compact 6-row grids!
-            float dayFontPx = Math.Max(8.8f, Math.Min(12.6f * dpi, Math.Min(rowH * 0.44f, colW * 0.48f)));
+            float dayFontPx = Math.Max(8.8f, Math.Min(12.8f * dpi, Math.Min(rowH * 0.45f, colW * 0.49f)));
 
-            using (Font fDay = new Font("Microsoft YaHei UI", dayFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (Font fDayBold = new Font("Microsoft YaHei UI", dayFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (FontFamily dayFamily = new FontFamily("Segoe UI"))
             using (Font fSub = new Font("Microsoft YaHei UI", Math.Max(7.8f, 8.5f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
             using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+            using (StringFormat sfPath = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
             {
+                // Shared vertical midlines for Regular & Bold prevent ANY baseline jump when selecting a date!
+                float refMidRegY = MeasureDigitPathMidY(dayFamily, FontStyle.Regular, dayFontPx, sfPath);
+                float refMidBoldY = MeasureDigitPathMidY(dayFamily, FontStyle.Bold, dayFontPx, sfPath);
+
                 for (int row = 0; row < 6; row++)
                 {
                     for (int col = 0; col < 7; col++)
@@ -1186,7 +1324,7 @@ namespace DeskFences
                         string dateKey = d.ToString("yyyy-MM-dd");
                         bool inMonth = d.Month == state.CalendarMonth && d.Year == state.CalendarYear;
                         bool isToday = d == today;
-                        bool isSelected = d == state.SelectedDate;
+                        bool isSelected = !state.CalendarShowUndated && d == state.SelectedDate;
                         bool hasNote = data.CalendarNotes.ContainsKey(dateKey);
                         List<LinkedTodoRef> dayTodos;
                         bool hasTodos = monthTodoMap.TryGetValue(dateKey, out dayTodos) && dayTodos.Count > 0;
@@ -1218,7 +1356,7 @@ namespace DeskFences
                             ? AccentOnText(theme.AccentColor)
                             : (!inMonth
                                 ? MutedInk(theme, 82)
-                                : (col >= 5 ? Color.FromArgb(228, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
+                                : ((col == 0 || col == 6) ? Color.FromArgb(228, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
 
                         string hol = inMonth ? GetSolarHoliday(d.Month, d.Day) : null;
                         int dotSz = cellR.Height < (int)(24 * dpi) ? Math.Max(2, (int)Math.Round(2.5f * dpi)) : Math.Max(3, (int)Math.Round(3.1f * dpi));
@@ -1231,8 +1369,17 @@ namespace DeskFences
                         else
                             dayRect = new RectangleF(cellR.X, cellR.Y, cellR.Width, Math.Max(9, cellR.Height - uniformDotTrack));
 
-                        using (Brush fb = new SolidBrush(fg))
-                            g.DrawString(d.Day.ToString(), (isToday || isSelected) ? fDayBold : fDay, fb, dayRect, sfC);
+                        bool useBold = isToday || isSelected;
+                        DrawLockedBaselineDayNumber(
+                            g,
+                            d.Day.ToString(),
+                            dayFamily,
+                            useBold ? FontStyle.Bold : FontStyle.Regular,
+                            dayFontPx,
+                            useBold ? refMidBoldY : refMidRegY,
+                            dayRect,
+                            fg,
+                            sfPath);
 
                         if (showHoliday && hol != null && !hasEvents)
                         {
@@ -1276,13 +1423,95 @@ namespace DeskFences
                 }
             }
 
-            // Render Integrated Agenda Panel (Todo schedule items + Calendar notes for SelectedDate!)
+            // Render Integrated Agenda Panel (Scheduled Todos + Undated Todos + Calendar Notes!)
             Rectangle agendaR = splitLayout
                 ? new Rectangle(calArea.Right + splitGap, area.Y, Math.Max(80, area.Right - calArea.Right - splitGap), area.Height)
                 : (agendaH > 0 ? new Rectangle(area.X, area.Bottom - agendaH, area.Width, agendaH) : Rectangle.Empty);
 
             if (!agendaR.IsEmpty)
-                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos);
+                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos, undatedTodos, splitLayout, autoShowUndatedInStacked);
+        }
+
+        private static void DrawCalendarAgendaTodoRow(
+            Graphics g,
+            LinkedTodoRef lt,
+            Rectangle rr,
+            Rectangle listR,
+            int rowH,
+            int chkSz,
+            DateTime sel,
+            DateTime now,
+            bool showUndatedBadge,
+            FenceTheme theme,
+            float dpi,
+            WidgetRuntimeState state,
+            Font fRow,
+            Font fRowDone,
+            Font fTag,
+            StringFormat sfL,
+            StringFormat sfM)
+        {
+            var it = lt.Item;
+            string keyId = (lt.OwnerFence != null ? lt.OwnerFence.Id : "__store__") + "|" + it.Id;
+            if (rr.Bottom < listR.Top || rr.Top > listR.Bottom) return;
+
+            bool hov = IsHovered(state, "cal_todo_edit", keyId) || IsHovered(state, "cal_todo_toggle", keyId);
+            if (hov)
+            {
+                using (GraphicsPath rp = FenceChromeForm.CreateRoundRectPath(rr, Math.Max(3, (int)(4 * dpi))))
+                using (Brush rb = new SolidBrush(SoftPillFill(theme, false)))
+                    g.FillPath(rb, rp);
+            }
+
+            Rectangle chkR = new Rectangle(rr.X + 2, rr.Y + (rowH - chkSz) / 2, chkSz, chkSz);
+            Rectangle chkHit = Rectangle.Intersect(Rectangle.Inflate(chkR, 3, 3), listR);
+            AddHit(state, chkHit, "cal_todo_toggle", keyId);
+
+            string timeTag = showUndatedBadge ? "未定" : it.FormatForDateAgenda(sel);
+            int tagW = !string.IsNullOrEmpty(timeTag)
+                ? Math.Min((int)(rr.Width * 0.42f), (int)Math.Ceiling(g.MeasureString(timeTag, fTag, PointF.Empty, sfM).Width) + (int)Math.Round(8 * dpi))
+                : 0;
+            Rectangle txtR = new Rectangle(chkR.Right + Math.Max(5, (int)(6 * dpi)), rr.Y,
+                Math.Max(16, rr.Right - (chkR.Right + Math.Max(5, (int)(6 * dpi))) - tagW - 4), rowH);
+            AddHit(state, Rectangle.Intersect(txtR, listR), "cal_todo_edit", keyId);
+
+            if (it.Done)
+            {
+                using (Brush ab = new SolidBrush(theme.AccentColor))
+                    g.FillEllipse(ab, chkR);
+                using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.3f, 1.5f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    g.DrawLines(cp, new[]
+                    {
+                        new Point(chkR.X + (int)(chkR.Width * 0.24f), chkR.Y + (int)(chkR.Height * 0.52f)),
+                        new Point(chkR.X + (int)(chkR.Width * 0.44f), chkR.Y + (int)(chkR.Height * 0.72f)),
+                        new Point(chkR.X + (int)(chkR.Width * 0.78f), chkR.Y + (int)(chkR.Height * 0.28f))
+                    });
+                }
+            }
+            else
+            {
+                Color ringCol = it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
+                using (Pen rp = new Pen(ringCol, Math.Max(1.3f, 1.4f * dpi)))
+                    g.DrawEllipse(rp, chkR);
+            }
+
+            using (Brush tb = new SolidBrush(it.Done ? MutedInk(theme, 120) : BodyInk(theme)))
+                g.DrawString(it.Text, it.Done ? fRowDone : fRow, tb, txtR, sfL);
+
+            if (tagW > 0)
+            {
+                bool overdue = !showUndatedBadge && it.IsOverdue(now);
+                Color rawCol = showUndatedBadge ? MutedInk(theme, 175) : (overdue ? UrgentCoral : theme.AccentColor);
+                Color tFg = it.Done ? MutedInk(theme, 130) : (showUndatedBadge ? MutedInk(theme, 175) : ReadableAccent(rawCol, theme));
+                Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - Math.Max(15, (int)(16 * dpi))) / 2), tagW, Math.Max(15, (int)(16 * dpi)));
+                using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(tagR, tagR.Height / 2))
+                using (Brush tbg = new SolidBrush(showUndatedBadge ? SoftPillFill(theme, false) : Color.FromArgb(IsLightBody(theme) ? 24 : 52, rawCol)))
+                    g.FillPath(tbg, tp);
+                using (Brush tf = new SolidBrush(tFg))
+                using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+                    g.DrawString(timeTag, fTag, tf, tagR, sfC);
+            }
         }
 
         private static void DrawCalendarAgendaPanel(
@@ -1296,33 +1525,50 @@ namespace DeskFences
             string selKey,
             bool hasNote,
             string noteText,
-            List<LinkedTodoRef> dayTodos)
+            List<LinkedTodoRef> dayTodos,
+            List<LinkedTodoRef> undatedTodos,
+            bool splitLayout,
+            bool autoShowUndatedInStacked)
         {
             state.CalendarAgendaRect = panelR;
-            int totalCount = dayTodos.Count + (hasNote ? 1 : 0);
+            int dayTotalCount = dayTodos.Count + (hasNote ? 1 : 0);
+            int undatedCount = undatedTodos != null ? undatedTodos.Count : 0;
+            bool undatedOnly = state.CalendarShowUndated && undatedCount > 0;
+            bool showInlineUndatedSection = !undatedOnly && undatedCount > 0 && (splitLayout || autoShowUndatedInStacked);
 
             DrawSurfaceTile(g, panelR, theme, dpi, false, 8);
             int padX = Math.Max(7, (int)Math.Round(9 * dpi));
             int padY = Math.Max(4, (int)Math.Round(5 * dpi));
-            string weekShort = "周" + WeekHeaders[((int)sel.DayOfWeek + 6) % 7];
+            string weekShort = "周" + WeekHeaders[(int)sel.DayOfWeek];
             string dateLbl = sel == DateTime.Today
                 ? string.Format("今天 · {0}", sel.ToString("M/d"))
                 : string.Format("{0} {1}", sel.ToString("M月d日"), weekShort);
 
-            // Compact single-line action strip (used for empty dates or compact-height cards -> ZERO wasted blank area!)
+            bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
+            string undatedPillLbl = undatedCount > 0
+                ? (narrowPanel ? ("未定" + undatedCount) : ("未定 " + undatedCount))
+                : null;
+
+            // Compact single-line action strip (used for empty non-Today dates or compact-height cards -> ZERO wasted blank area!)
             if (panelR.Height < (int)Math.Round(46 * dpi))
             {
                 int btnHStrip = Math.Max(18, Math.Min(panelR.Height - 6, (int)Math.Round(20 * dpi)));
                 int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
-                int noteWStrip = Math.Max(30, (int)Math.Round(34 * dpi));
-                bool showAddBtn = panelR.Width >= (int)Math.Round(152 * dpi);
-                int addWStrip = showAddBtn ? Math.Max(40, (int)Math.Round(46 * dpi)) : 0;
-                int gapStrip = Math.Max(4, (int)Math.Round(4 * dpi));
+                int gapStrip = Math.Max(3, (int)Math.Round(4 * dpi));
+                int noteWStrip = narrowPanel ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(30, (int)Math.Round(34 * dpi));
+                bool showAddBtn = panelR.Width >= (int)Math.Round(148 * dpi);
+                int addWStrip = showAddBtn ? (narrowPanel ? Math.Max(34, (int)Math.Round(38 * dpi)) : Math.Max(40, (int)Math.Round(45 * dpi))) : 0;
+                bool showUndatedPill = undatedCount > 0 && panelR.Width >= (int)Math.Round(132 * dpi);
+                int undatedWStrip = showUndatedPill ? (narrowPanel ? Math.Max(34, (int)Math.Round(36 * dpi)) : Math.Max(40, (int)Math.Round(44 * dpi))) : 0;
 
                 Rectangle noteBtnStrip = new Rectangle(panelR.Right - padX - noteWStrip, btnYStrip, noteWStrip, btnHStrip);
                 Rectangle addBtnStrip = showAddBtn ? new Rectangle(noteBtnStrip.Left - gapStrip - addWStrip, btnYStrip, addWStrip, btnHStrip) : Rectangle.Empty;
+                int rightBeforeUndated = showAddBtn ? addBtnStrip.Left : noteBtnStrip.Left;
+                Rectangle undatedBtnStrip = showUndatedPill ? new Rectangle(rightBeforeUndated - gapStrip - undatedWStrip, btnYStrip, undatedWStrip, btnHStrip) : Rectangle.Empty;
+
                 AddHit(state, noteBtnStrip, "cal_edit_note", selKey);
                 if (showAddBtn) AddHit(state, addBtnStrip, "cal_add_todo", selKey);
+                if (showUndatedPill) AddHit(state, undatedBtnStrip, "cal_undated_toggle");
 
                 string summary;
                 if (dayTodos.Count > 0)
@@ -1336,17 +1582,19 @@ namespace DeskFences
                 else if (hasNote)
                     summary = sel.ToString("M/d") + " · " + noteText;
                 else
-                    summary = panelR.Width < (int)Math.Round(190 * dpi) ? sel.ToString("M月d日") : dateLbl;
+                    summary = narrowPanel ? sel.ToString("M/d") : (panelR.Width < (int)Math.Round(235 * dpi) && showUndatedPill ? sel.ToString("M月d日") : dateLbl);
 
-                int textRight = (showAddBtn ? addBtnStrip.Left : noteBtnStrip.Left) - gapStrip;
-                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), totalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.8f, 9.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Brush fb = new SolidBrush(totalCount > 0 ? BodyInk(theme) : MutedInk(theme, 168)))
+                int textRight = (showUndatedPill ? undatedBtnStrip.Left : (showAddBtn ? addBtnStrip.Left : noteBtnStrip.Left)) - gapStrip;
+                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.6f, 9.4f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Brush fb = new SolidBrush(dayTotalCount > 0 ? BodyInk(theme) : MutedInk(theme, 168)))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
                 {
                     g.DrawString(summary, fn, fb, new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, textRight - (panelR.X + padX)), panelR.Height), sfL);
+                    if (showUndatedPill)
+                        DrawPillButton(g, undatedBtnStrip, undatedPillLbl, fMini, theme, state.CalendarShowUndated, IsHovered(state, "cal_undated_toggle"), dpi);
                     if (showAddBtn)
-                        DrawPillButton(g, addBtnStrip, "+ 待办", fMini, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
+                        DrawPillButton(g, addBtnStrip, narrowPanel ? "+待办" : "+ 待办", fMini, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
                     DrawPillButton(g, noteBtnStrip, "备忘", fMini, theme, false, IsHovered(state, "cal_edit_note", selKey), dpi);
                 }
                 return;
@@ -1356,28 +1604,41 @@ namespace DeskFences
             int hdrH = Math.Max(18, (int)Math.Round(20 * dpi));
             int hdrY = panelR.Y + padY;
             int btnH = Math.Max(17, (int)Math.Round(18 * dpi));
-            int noteBtnW = Math.Max(30, (int)Math.Round(34 * dpi));
-            int addTodoBtnW = Math.Max(40, (int)Math.Round(45 * dpi));
-            int btnGap = Math.Max(4, (int)Math.Round(4 * dpi));
+            int btnGap = Math.Max(3, (int)Math.Round(4 * dpi));
+            int noteBtnW = narrowPanel ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(30, (int)Math.Round(34 * dpi));
+            int addTodoBtnW = narrowPanel ? Math.Max(34, (int)Math.Round(38 * dpi)) : Math.Max(40, (int)Math.Round(45 * dpi));
+            bool showUndatedHdr = undatedCount > 0 && panelR.Width >= (int)Math.Round(148 * dpi);
+            int undatedBtnW = showUndatedHdr ? (narrowPanel ? Math.Max(34, (int)Math.Round(36 * dpi)) : Math.Max(40, (int)Math.Round(44 * dpi))) : 0;
 
             Rectangle noteBtn = new Rectangle(panelR.Right - padX - noteBtnW, hdrY + (hdrH - btnH) / 2, noteBtnW, btnH);
             Rectangle addTodoBtn = new Rectangle(noteBtn.Left - btnGap - addTodoBtnW, noteBtn.Y, addTodoBtnW, btnH);
+            Rectangle undatedBtn = showUndatedHdr ? new Rectangle(addTodoBtn.Left - btnGap - undatedBtnW, noteBtn.Y, undatedBtnW, btnH) : Rectangle.Empty;
 
+            string addTargetKey = undatedOnly ? "__undated__" : selKey;
             AddHit(state, noteBtn, "cal_edit_note", selKey);
-            AddHit(state, addTodoBtn, "cal_add_todo", selKey);
+            AddHit(state, addTodoBtn, "cal_add_todo", addTargetKey);
+            if (showUndatedHdr) AddHit(state, undatedBtn, "cal_undated_toggle");
 
-            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(9.8f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.8f, 9.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(9.6f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.6f, 9.4f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
-            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
             {
-                int leftLimit = addTodoBtn.Left - btnGap;
+                int leftLimit = (showUndatedHdr ? undatedBtn.Left : addTodoBtn.Left) - btnGap;
                 Rectangle dateR = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, leftLimit - (panelR.X + padX)), hdrH);
-                string hdrText = totalCount > 0 ? string.Format("{0} ({1})", dateLbl, totalCount) : dateLbl;
+                string hdrText;
+                if (undatedOnly)
+                    hdrText = string.Format("未定日期 ({0})", undatedCount);
+                else if (autoShowUndatedInStacked && dayTotalCount == 0)
+                    hdrText = narrowPanel ? string.Format("未定日期 ({0})", undatedCount) : string.Format("{0} · 未定 ({1})", dateLbl, undatedCount);
+                else
+                    hdrText = dayTotalCount > 0 ? string.Format("{0} ({1})", dateLbl, dayTotalCount) : dateLbl;
+
                 using (Brush hb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hdrText, fHdr, hb, dateR, sfL);
 
-                DrawPillButton(g, addTodoBtn, "+ 待办", fMini, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
+                if (showUndatedHdr)
+                    DrawPillButton(g, undatedBtn, undatedPillLbl, fMini, theme, undatedOnly, IsHovered(state, "cal_undated_toggle"), dpi);
+                DrawPillButton(g, addTodoBtn, narrowPanel ? "+待办" : "+ 待办", fMini, theme, !undatedOnly, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
                 DrawPillButton(g, noteBtn, "备忘", fMini, theme, false, IsHovered(state, "cal_edit_note", selKey), dpi);
             }
 
@@ -1388,9 +1649,9 @@ namespace DeskFences
             Rectangle listR = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
                 Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
 
-            if (totalCount == 0)
+            if (!undatedOnly && dayTotalCount == 0 && !showInlineUndatedSection)
             {
-                // Wide split empty state: clean subtle label (no surprise raw text box on accidental tap; users click '+ 待办' or '备忘' pills above!)
+                // Wide split empty state when neither dated nor undated items exist
                 using (Font fEmpty = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Brush eb = new SolidBrush(MutedInk(theme, 138)))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
@@ -1400,7 +1661,31 @@ namespace DeskFences
 
             int rowH = Math.Max(18, (int)Math.Round(20 * dpi));
             int rowGap = Math.Max(2, (int)Math.Round(2 * dpi));
-            int contentH = totalCount * (rowH + rowGap) - rowGap;
+            int secH = Math.Max(15, (int)Math.Round(16 * dpi));
+
+            bool drawDayEmptyBanner = showInlineUndatedSection && splitLayout && dayTotalCount == 0;
+            bool drawUndatedSectionHeader = showInlineUndatedSection && (dayTotalCount > 0 || splitLayout);
+
+            int contentH = 0;
+            if (undatedOnly)
+            {
+                contentH = undatedCount > 0 ? undatedCount * (rowH + rowGap) - rowGap : 0;
+            }
+            else
+            {
+                if (drawDayEmptyBanner)
+                    contentH += secH + rowGap;
+                if (dayTotalCount > 0)
+                    contentH += dayTotalCount * (rowH + rowGap);
+                if (showInlineUndatedSection)
+                {
+                    if (drawUndatedSectionHeader)
+                        contentH += secH + rowGap;
+                    contentH += undatedCount * (rowH + rowGap);
+                }
+                if (contentH > rowGap) contentH -= rowGap;
+            }
+
             state.CalendarAgendaMaxScrollPx = Math.Max(0, contentH - listR.Height);
             state.CalendarAgendaScrollPx = Math.Max(0, Math.Min(state.CalendarAgendaMaxScrollPx, state.CalendarAgendaScrollPx));
 
@@ -1417,92 +1702,84 @@ namespace DeskFences
                 using (Font fRow = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.8f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Font fRowDone = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.8f * dpi), FontStyle.Strikeout, GraphicsUnit.Pixel))
                 using (Font fTag = new Font("Microsoft YaHei UI", Math.Max(8.5f, 9.5f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fSec = new Font("Microsoft YaHei UI", Math.Max(8.4f, 9.2f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
-                using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Center, false))
                 using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                 {
-                    // 1. Linked Todo items for SelectedDate (interactive toggle + edit!)
-                    foreach (var lt in dayTodos)
+                    if (undatedOnly)
                     {
-                        var it = lt.Item;
-                        string keyId = (lt.OwnerFence != null ? lt.OwnerFence.Id : "__store__") + "|" + it.Id;
-                        Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
-                        y += rowH + rowGap;
-                        if (rr.Bottom < listR.Top || rr.Top > listR.Bottom) continue;
-
-                        bool hov = IsHovered(state, "cal_todo_edit", keyId) || IsHovered(state, "cal_todo_toggle", keyId);
-                        if (hov)
+                        foreach (var lt in undatedTodos)
                         {
-                            using (GraphicsPath rp = FenceChromeForm.CreateRoundRectPath(rr, Math.Max(3, (int)(4 * dpi))))
-                            using (Brush rb = new SolidBrush(SoftPillFill(theme, false)))
-                                g.FillPath(rb, rp);
-                        }
-
-                        Rectangle chkR = new Rectangle(rr.X + 2, rr.Y + (rowH - chkSz) / 2, chkSz, chkSz);
-                        Rectangle chkHit = Rectangle.Intersect(Rectangle.Inflate(chkR, 3, 3), listR);
-                        AddHit(state, chkHit, "cal_todo_toggle", keyId);
-
-                        string timeTag = it.FormatForDateAgenda(sel);
-                        int tagW = !string.IsNullOrEmpty(timeTag)
-                            ? Math.Min((int)(rowW * 0.42f), (int)Math.Ceiling(g.MeasureString(timeTag, fTag, PointF.Empty, sfM).Width) + (int)Math.Round(8 * dpi))
-                            : 0;
-                        Rectangle txtR = new Rectangle(chkR.Right + Math.Max(5, (int)(6 * dpi)), rr.Y,
-                            Math.Max(16, rr.Right - (chkR.Right + Math.Max(5, (int)(6 * dpi))) - tagW - 4), rowH);
-                        AddHit(state, Rectangle.Intersect(txtR, listR), "cal_todo_edit", keyId);
-
-                        // Checkbox circle
-                        if (it.Done)
-                        {
-                            using (Brush ab = new SolidBrush(theme.AccentColor))
-                                g.FillEllipse(ab, chkR);
-                            using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.3f, 1.5f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
-                            {
-                                g.DrawLines(cp, new[]
-                                {
-                                    new Point(chkR.X + (int)(chkR.Width * 0.24f), chkR.Y + (int)(chkR.Height * 0.52f)),
-                                    new Point(chkR.X + (int)(chkR.Width * 0.44f), chkR.Y + (int)(chkR.Height * 0.72f)),
-                                    new Point(chkR.X + (int)(chkR.Width * 0.78f), chkR.Y + (int)(chkR.Height * 0.28f))
-                                });
-                            }
-                        }
-                        else
-                        {
-                            Color ringCol = it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
-                            using (Pen rp = new Pen(ringCol, Math.Max(1.3f, 1.4f * dpi)))
-                                g.DrawEllipse(rp, chkR);
-                        }
-
-                        using (Brush tb = new SolidBrush(it.Done ? MutedInk(theme, 120) : BodyInk(theme)))
-                            g.DrawString(it.Text, it.Done ? fRowDone : fRow, tb, txtR, sfL);
-
-                        if (tagW > 0)
-                        {
-                            bool overdue = it.IsOverdue(now);
-                            Color rawCol = overdue ? UrgentCoral : theme.AccentColor;
-                            Color tFg = it.Done ? MutedInk(theme, 130) : ReadableAccent(rawCol, theme);
-                            Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - Math.Max(15, (int)(16 * dpi))) / 2), tagW, Math.Max(15, (int)(16 * dpi)));
-                            using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(tagR, tagR.Height / 2))
-                            using (Brush tbg = new SolidBrush(Color.FromArgb(IsLightBody(theme) ? 24 : 52, rawCol)))
-                                g.FillPath(tbg, tp);
-                            using (Brush tf = new SolidBrush(tFg))
-                            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
-                                g.DrawString(timeTag, fTag, tf, tagR, sfC);
+                            Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
+                            y += rowH + rowGap;
+                            DrawCalendarAgendaTodoRow(g, lt, rr, listR, rowH, chkSz, sel, now, true, theme, dpi, state, fRow, fRowDone, fTag, sfL, sfM);
                         }
                     }
-
-                    // 2. Calendar day note (if present)
-                    if (hasNote)
+                    else
                     {
-                        Rectangle nr = new Rectangle(listR.X, y, rowW, rowH);
-                        if (nr.Bottom >= listR.Top && nr.Top <= listR.Bottom)
+                        if (drawDayEmptyBanner)
                         {
-                            AddHit(state, Rectangle.Intersect(nr, listR), "cal_edit_note", selKey);
-                            int dotD = Math.Max(6, (int)Math.Round(7 * dpi));
-                            using (Brush db = new SolidBrush(CalmEmerald))
-                                g.FillEllipse(db, nr.X + 4, nr.Y + (rowH - dotD) / 2, dotD, dotD);
-                            Rectangle ntR = new Rectangle(nr.X + dotD + Math.Max(7, (int)(8 * dpi)), nr.Y, Math.Max(16, rowW - dotD - 12), rowH);
-                            using (Brush tb = new SolidBrush(BodyInk(theme)))
-                                g.DrawString(noteText, fRow, tb, ntR, sfL);
+                            Rectangle er = new Rectangle(listR.X, y, rowW, secH);
+                            y += secH + rowGap;
+                            if (er.Bottom >= listR.Top && er.Top <= listR.Bottom)
+                            {
+                                using (Brush eb = new SolidBrush(MutedInk(theme, 130)))
+                                    g.DrawString("当日暂无定时安排", fTag, eb, er, sfL);
+                            }
+                        }
+
+                        // 1. Linked Todo items for SelectedDate (interactive toggle + edit!)
+                        foreach (var lt in dayTodos)
+                        {
+                            Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
+                            y += rowH + rowGap;
+                            DrawCalendarAgendaTodoRow(g, lt, rr, listR, rowH, chkSz, sel, now, false, theme, dpi, state, fRow, fRowDone, fTag, sfL, sfM);
+                        }
+
+                        // 2. Calendar day note (if present)
+                        if (hasNote)
+                        {
+                            Rectangle nr = new Rectangle(listR.X, y, rowW, rowH);
+                            y += rowH + rowGap;
+                            if (nr.Bottom >= listR.Top && nr.Top <= listR.Bottom)
+                            {
+                                AddHit(state, Rectangle.Intersect(nr, listR), "cal_edit_note", selKey);
+                                int dotD = Math.Max(6, (int)Math.Round(7 * dpi));
+                                using (Brush db = new SolidBrush(CalmEmerald))
+                                    g.FillEllipse(db, nr.X + 4, nr.Y + (rowH - dotD) / 2, dotD, dotD);
+                                Rectangle ntR = new Rectangle(nr.X + dotD + Math.Max(7, (int)(8 * dpi)), nr.Y, Math.Max(16, rowW - dotD - 12), rowH);
+                                using (Brush tb = new SolidBrush(BodyInk(theme)))
+                                    g.DrawString(noteText, fRow, tb, ntR, sfL);
+                            }
+                        }
+
+                        // 3. Unscheduled / undated Todo section (always inline in wide split, and auto-shown on empty Today in stacked)
+                        if (showInlineUndatedSection)
+                        {
+                            if (drawUndatedSectionHeader)
+                            {
+                                Rectangle sr = new Rectangle(listR.X, y, rowW, secH);
+                                y += secH + rowGap;
+                                if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
+                                {
+                                    string secLabel = string.Format("未定日期 ({0})", undatedCount);
+                                    using (Brush sb = new SolidBrush(MutedInk(theme, 155)))
+                                        g.DrawString(secLabel, fSec, sb, sr, sfL);
+                                    int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
+                                    int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
+                                    if (lineX < sr.Right - 8)
+                                    {
+                                        using (Pen sp = new Pen(SubtleHairline(theme), 1f))
+                                            g.DrawLine(sp, lineX, sr.Y + sr.Height / 2, sr.Right, sr.Y + sr.Height / 2);
+                                    }
+                                }
+                            }
+                            foreach (var lt in undatedTodos)
+                            {
+                                Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
+                                y += rowH + rowGap;
+                                DrawCalendarAgendaTodoRow(g, lt, rr, listR, rowH, chkSz, sel, now, true, theme, dpi, state, fRow, fRowDone, fTag, sfL, sfM);
+                            }
                         }
                     }
                 }
@@ -2096,7 +2373,7 @@ namespace DeskFences
 
             string hm = now.ToString("HH:mm");
             string secStr = ":" + now.ToString("ss");
-            string weekShort = "周" + WeekHeaders[((int)now.DayOfWeek + 6) % 7];
+            string weekShort = "周" + WeekHeaders[(int)now.DayOfWeek];
             string dateStr = body.Width >= (int)Math.Round(178 * dpi)
                 ? string.Format("{0}年{1}月{2}日 · {3}", now.Year, now.Month, now.Day, WeekFullNames[(int)now.DayOfWeek])
                 : (body.Width >= (int)Math.Round(112 * dpi)
@@ -2531,7 +2808,7 @@ namespace DeskFences
         private static string PickFittingDateLabel(Graphics g, DateTime parsed, bool hasParsed, string raw, Font font, int maxWidthPx, StringFormat sfMeasure)
         {
             if (!hasParsed) return raw ?? "";
-            string full = string.Format("{0} · 周{1}", parsed.ToString("yyyy-MM-dd"), WeekHeaders[((int)parsed.DayOfWeek + 6) % 7]);
+            string full = string.Format("{0} · 周{1}", parsed.ToString("yyyy-MM-dd"), WeekHeaders[(int)parsed.DayOfWeek]);
             if (g.MeasureString(full, font, PointF.Empty, sfMeasure).Width <= maxWidthPx) return full;
             string iso = parsed.ToString("yyyy-MM-dd");
             if (g.MeasureString(iso, font, PointF.Empty, sfMeasure).Width <= maxWidthPx) return iso;
@@ -3224,6 +3501,7 @@ namespace DeskFences
                     state.CalendarYear = t.Year;
                     state.CalendarMonth = t.Month;
                     state.SelectedDate = t;
+                    state.CalendarShowUndated = false;
                     state.CalendarAgendaScrollPx = 0;
                     state.CalendarAgendaAnimateNext = true;
                     form.RedrawLayeredSurface();
@@ -3238,6 +3516,7 @@ namespace DeskFences
                         state.SelectedDate = parsed.Date;
                         state.CalendarYear = parsed.Year;
                         state.CalendarMonth = parsed.Month;
+                        state.CalendarShowUndated = false;
                         state.CalendarAgendaScrollPx = 0;
                         state.CalendarAgendaAnimateNext = true;
                         form.RedrawLayeredSurface();
@@ -3247,6 +3526,15 @@ namespace DeskFences
                     }
                     return true;
                 }
+                case "cal_undated_toggle":
+                {
+                    state.CalendarShowUndated = !state.CalendarShowUndated;
+                    state.CalendarAgendaScrollPx = 0;
+                    state.CalendarAgendaAnimateNext = true;
+                    form.RedrawLayeredSurface();
+                    if (state.CalendarAgendaAnimating) form.StartWidgetTransitionAnimation();
+                    return true;
+                }
                 case "cal_edit_note":
                 {
                     OpenCalendarNoteEditor(form, manager, state, hit.TargetId ?? state.SelectedDate.ToString("yyyy-MM-dd"));
@@ -3254,11 +3542,15 @@ namespace DeskFences
                 }
                 case "cal_add_todo":
                 {
-                    DateTime preset;
-                    if (!DateTime.TryParse(hit.TargetId, out preset)) preset = state.SelectedDate;
+                    DateTime? presetDate = null;
+                    if (!string.Equals(hit.TargetId, "__undated__", StringComparison.Ordinal))
+                    {
+                        DateTime parsed;
+                        presetDate = DateTime.TryParse(hit.TargetId, out parsed) ? parsed.Date : state.SelectedDate.Date;
+                    }
                     var todoFence = manager != null ? manager.FindPrimaryTodoFence() : null;
                     // Works seamlessly even if no Todo card is open on desktop (saves directly into unified WidgetStore!)
-                    OpenTodoEditor(form, manager, null, todoFence, preset.Date);
+                    OpenTodoEditor(form, manager, null, todoFence, presetDate);
                     return true;
                 }
                 case "cal_todo_toggle":
@@ -3921,7 +4213,7 @@ namespace DeskFences
 
             DateTime parsedDate;
             string dateHeader = DateTime.TryParse(dateKey, out parsedDate)
-                ? string.Format("{0}月{1}日 周{2} · 日程备忘", parsedDate.Month, parsedDate.Day, WeekHeaders[((int)parsedDate.DayOfWeek + 6) % 7])
+                ? string.Format("{0}月{1}日 周{2} · 日程备忘", parsedDate.Month, parsedDate.Day, WeekHeaders[(int)parsedDate.DayOfWeek])
                 : (dateKey + " · 日程备忘");
 
             int w = (int)Math.Round(348 * dpi);

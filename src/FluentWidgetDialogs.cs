@@ -826,7 +826,7 @@ namespace DeskFences
 
     internal sealed class FluentMiniCalendarPopup : Form
     {
-        private static readonly string[] Wk = { "一", "二", "三", "四", "五", "六", "日" };
+        private static readonly string[] Wk = { "日", "一", "二", "三", "四", "五", "六" };
         private readonly FluentDialogPalette _pal;
         private readonly float _dpi;
         private readonly Action<DateTime> _onPick;
@@ -893,7 +893,7 @@ namespace DeskFences
         private DateTime GridStart()
         {
             DateTime f = new DateTime(_year, _month, 1);
-            int dow = ((int)f.DayOfWeek + 6) % 7;
+            int dow = (int)f.DayOfWeek;
             return f.AddDays(-dow);
         }
 
@@ -974,61 +974,107 @@ namespace DeskFences
                 using (Brush hb = new SolidBrush(_pal.TextPrimary))
                     g.DrawString(string.Format("{0}年 {1}月", _year, _month), fHdr, hb, new RectangleF(pad, pad, prevR.Left - pad - 4, prevR.Height), sfL);
 
-                Action<Rectangle, string, bool> drawNav = (nr, sym, hov) =>
+                Action<Rectangle, bool, bool> drawNav = (nr, isNext, hov) =>
                 {
-                    using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(nr, 5))
-                    using (Brush b = new SolidBrush(hov ? _pal.HoverBg : _pal.SubtleBg))
+                    Rectangle drawR = new Rectangle(nr.X, nr.Y, Math.Max(2, nr.Width - 1), Math.Max(2, nr.Height - 1));
+                    using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(drawR, Math.Max(4, (int)Math.Round(6 * _dpi))))
+                    using (Brush b = new SolidBrush(hov ? _pal.AccentSoftBg : _pal.SubtleBg))
+                    using (Pen bd = new Pen(hov ? _pal.ReadableAccent() : _pal.Border, 1f))
+                    {
                         g.FillPath(b, p);
-                    using (Brush tb = new SolidBrush(_pal.TextPrimary))
-                        g.DrawString(sym, fHdr, tb, nr, sfC);
+                        g.DrawPath(bd, p);
+                    }
+                    float cx = drawR.X + drawR.Width * 0.5f;
+                    float cy = drawR.Y + drawR.Height * 0.5f;
+                    float armY = Math.Max(3.2f, Math.Min(drawR.Height * 0.21f, 4.4f * _dpi));
+                    float armX = armY * 0.56f;
+                    PointF[] pts = isNext
+                        ? new[] { new PointF(cx - armX, cy - armY), new PointF(cx + armX, cy), new PointF(cx - armX, cy + armY) }
+                        : new[] { new PointF(cx + armX, cy - armY), new PointF(cx - armX, cy), new PointF(cx + armX, cy + armY) };
+                    using (Pen cp = new Pen(hov ? _pal.ReadableAccent() : _pal.TextPrimary, Math.Max(1.45f, 1.55f * _dpi))
+                        { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                        g.DrawLines(cp, pts);
                 };
-                drawNav(prevR, "‹", _hoverBtn == 0);
-                drawNav(nextR, "›", _hoverBtn == 1);
+                drawNav(prevR, false, _hoverBtn == 0);
+                drawNav(nextR, true, _hoverBtn == 1);
 
                 float colW = gridR.Width / 7f;
                 float rowH = gridR.Height / 6f;
                 int wkY = prevR.Bottom + 4;
                 for (int c = 0; c < 7; c++)
                 {
-                    using (Brush wb = new SolidBrush(c >= 5 ? _pal.ReadableAccent() : _pal.TextMuted))
+                    using (Brush wb = new SolidBrush((c == 0 || c == 6) ? _pal.ReadableAccent() : _pal.TextMuted))
                         g.DrawString(Wk[c], fWk, wb, new RectangleF(gridR.X + c * colW, wkY, colW, (int)(18 * _dpi)), sfC);
                 }
 
                 DateTime cur = GridStart();
                 DateTime today = DateTime.Today;
-                for (int i = 0; i < 42; i++)
+                float dayEm = 11.4f * _dpi;
+                using (FontFamily dayFam = new FontFamily("Segoe UI"))
+                using (StringFormat sfPath = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Near, LineAlignment = StringAlignment.Near })
                 {
-                    DateTime d = cur.AddDays(i);
-                    int rIdx = i / 7, cIdx = i % 7;
-                    Rectangle cell = new Rectangle(
-                        gridR.X + (int)Math.Floor(cIdx * colW) + 1,
-                        gridR.Y + (int)Math.Floor(rIdx * rowH) + 1,
-                        Math.Max(10, (int)Math.Floor(colW) - 2),
-                        Math.Max(10, (int)Math.Floor(rowH) - 2));
-
-                    bool isSel = d == _selected;
-                    bool isToday = d == today;
-                    bool inMo = d.Month == _month;
-                    if (isSel)
+                    float refMidRegY, refMidBoldY;
+                    using (var rp = new GraphicsPath())
                     {
-                        using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
-                        using (Brush ab = new SolidBrush(_pal.Accent))
-                            g.FillPath(ab, cp);
+                        rp.AddString("08", dayFam, (int)FontStyle.Regular, dayEm, PointF.Empty, sfPath);
+                        RectangleF rb = rp.GetBounds();
+                        refMidRegY = rb.Y + rb.Height * 0.5f;
                     }
-                    else if (i == _hoverDayIdx || isToday)
+                    using (var rp = new GraphicsPath())
                     {
-                        using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
-                        using (Brush hb = new SolidBrush(i == _hoverDayIdx ? _pal.HoverBg : _pal.AccentSoftBg))
+                        rp.AddString("08", dayFam, (int)FontStyle.Bold, dayEm, PointF.Empty, sfPath);
+                        RectangleF rb = rp.GetBounds();
+                        refMidBoldY = rb.Y + rb.Height * 0.5f;
+                    }
+
+                    for (int i = 0; i < 42; i++)
+                    {
+                        DateTime d = cur.AddDays(i);
+                        int rIdx = i / 7, cIdx = i % 7;
+                        Rectangle cell = new Rectangle(
+                            gridR.X + (int)Math.Floor(cIdx * colW) + 1,
+                            gridR.Y + (int)Math.Floor(rIdx * rowH) + 1,
+                            Math.Max(10, (int)Math.Floor(colW) - 2),
+                            Math.Max(10, (int)Math.Floor(rowH) - 2));
+
+                        bool isSel = d == _selected;
+                        bool isToday = d == today;
+                        bool inMo = d.Month == _month;
+                        if (isSel)
                         {
-                            g.FillPath(hb, cp);
-                            if (isToday)
-                                using (Pen tp = new Pen(_pal.Accent, 1.2f)) g.DrawPath(tp, cp);
+                            using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
+                            using (Brush ab = new SolidBrush(_pal.Accent))
+                                g.FillPath(ab, cp);
+                        }
+                        else if (i == _hoverDayIdx || isToday)
+                        {
+                            using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cell, 5))
+                            using (Brush hb = new SolidBrush(i == _hoverDayIdx ? _pal.HoverBg : _pal.AccentSoftBg))
+                            {
+                                g.FillPath(hb, cp);
+                                if (isToday)
+                                    using (Pen tp = new Pen(_pal.Accent, 1.2f)) g.DrawPath(tp, cp);
+                            }
+                        }
+
+                        Color fg = isSel ? _pal.AccentText : (!inMo ? Color.FromArgb(95, _pal.TextMuted) : _pal.TextPrimary);
+                        bool bold = isSel || isToday;
+                        using (var dp = new GraphicsPath())
+                        {
+                            dp.AddString(d.Day.ToString(), dayFam, (int)(bold ? FontStyle.Bold : FontStyle.Regular), dayEm, PointF.Empty, sfPath);
+                            RectangleF gb = dp.GetBounds();
+                            if (gb.Width > 0.01f && gb.Height > 0.01f)
+                            {
+                                using (var mx = new Matrix())
+                                {
+                                    mx.Translate((cell.X + cell.Width * 0.5f) - (gb.X + gb.Width * 0.5f), (cell.Y + cell.Height * 0.5f) - (bold ? refMidBoldY : refMidRegY));
+                                    dp.Transform(mx);
+                                }
+                                using (Brush fb = new SolidBrush(fg))
+                                    g.FillPath(fb, dp);
+                            }
                         }
                     }
-
-                    Color fg = isSel ? _pal.AccentText : (!inMo ? Color.FromArgb(95, _pal.TextMuted) : _pal.TextPrimary);
-                    using (Brush fb = new SolidBrush(fg))
-                        g.DrawString(d.Day.ToString(), (isSel || isToday) ? fDayB : fDay, fb, cell, sfC);
                 }
 
                 string[] qLabels = { "今天", "明天", "下周" };

@@ -3427,6 +3427,218 @@ namespace DeskFences
             }
         }
 
+        private static void CheckCalendarV123Enhancements()
+        {
+            var cfg = new AppConfig { GlobalThemeId = "brutal_cream", GlobalOpacityPercent = 0 };
+            DateTime today = DateTime.Today;
+            cfg.WidgetStore.HasTodoStore = true;
+            cfg.WidgetStore.TodoItems = new List<TodoItemData>
+            {
+                new TodoItemData { Id = "td_dated", Text = "定时任务", DueDate = "2026-12-20", Priority = 0, Done = false },
+                new TodoItemData { Id = "td_undated_hi", Text = "未定高优待办", Priority = 1, Done = false },
+                new TodoItemData { Id = "td_undated_lo", Text = "未定普通待办", Priority = 0, Done = false }
+            };
+            var calCfg = new FenceConfig
+            {
+                Id = "cal_v123",
+                Title = "日历",
+                CardKind = CardKinds.Calendar,
+                ThemeId = "brutal_cream",
+                GlassOpacityPercent = 0,
+                WidgetData = new WidgetCardData()
+            };
+            cfg.Fences.Add(calCfg);
+
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase));
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+
+            // 1. CollectUndatedTodos returns ONLY unscheduled todos sorted active-first & priority-desc
+            var undated = DesktopWidgetRenderer.CollectUndatedTodos(cfg.Fences, cfg.WidgetStore);
+            Check(undated.Count == 2 && undated[0].Item.Id == "td_undated_hi" && undated[1].Item.Id == "td_undated_lo",
+                "CollectUndatedTodos must collect only unscheduled todos in priority order (got " + undated.Count + ").");
+
+            // 2. Sunday-to-Saturday layout, centered vector chevron nav arrows, and zero-shift bold day numbers!
+            using (var calForm = new FenceChromeForm(mgr, calCfg))
+            {
+                calForm.Size = new Size(340, 340);
+                calForm.WidgetState.CalendarYear = 2026;
+                calForm.WidgetState.CalendarMonth = 12;
+                calForm.WidgetState.SelectedDate = new DateTime(2026, 12, 10);
+
+                Bitmap bmpUnsel = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb);
+                Bitmap bmpSel = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb);
+                try
+                {
+                    using (var g = Graphics.FromImage(bmpUnsel))
+                        calForm.DrawLayeredSurface(g);
+
+                    // Sunday-to-Saturday verification: 2026-12-01 is Tuesday (col 2), 2026-12-06 is Sunday (col 0), 2026-12-12 is Saturday (col 6)
+                    var hitSun06 = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-12-06");
+                    var hitTue01 = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-12-01");
+                    var hitSat12 = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-12-12");
+                    var hitPrevSun = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-11-29");
+                    Check(hitSun06.Bounds.X == hitPrevSun.Bounds.X && hitSun06.Bounds.X < hitTue01.Bounds.X && hitTue01.Bounds.X < hitSat12.Bounds.X,
+                        string.Format("Calendar must order Sunday(col 0)..Saturday(col 6)! Sun={0} Tue={1} Sat={2}",
+                            hitSun06.Bounds.X, hitTue01.Bounds.X, hitSat12.Bounds.X));
+                    Check(hitSun06.Bounds.Y == hitSat12.Bounds.Y && hitPrevSun.Bounds.Y == hitTue01.Bounds.Y,
+                        "Sunday 12/06 and Saturday 12/12 must share the exact same week row (and 11/29 Sun shares week row 0 with 12/01 Tue).");
+
+                    // FluentMiniCalendarPopup must also start on Sunday (2026-11-29 for 2026-12)
+                    var pal = FluentDialogPalette.Resolve(FenceTheme.Resolve("brutal_cream").AccentColor, true);
+                    using (var miniCal = new FluentMiniCalendarPopup(pal, 1f, new DateTime(2026, 12, 10), null))
+                    {
+                        DateTime miniStart = (DateTime)typeof(FluentMiniCalendarPopup).GetMethod("GridStart", Instance).Invoke(miniCal, null);
+                        Check(miniStart == new DateTime(2026, 11, 29),
+                            "FluentMiniCalendarPopup must also use Sunday-to-Saturday week order (expected 2026-11-29, got " + miniStart.ToString("yyyy-MM-dd") + ").");
+                    }
+
+                    // Vector chevron nav buttons: exact square bounds + exact optical centering inside interior
+                    var prevHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
+                    var nextHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                    Check(prevHit.Bounds.Width == prevHit.Bounds.Height && nextHit.Bounds.Width == nextHit.Bounds.Height,
+                        "Calendar prev/next arrow buttons must be exact squares.");
+                    Action<Rectangle, string> checkChevronCentered = (btnR, label) =>
+                    {
+                        // Sample interior pixels (inset 3px from rounded border) and find dark chevron ink bounding box
+                        int minX = int.MaxValue, maxX = -1, minY = int.MaxValue, maxY = -1;
+                        for (int y = btnR.Top + 3; y <= btnR.Bottom - 4; y++)
+                        {
+                            for (int x = btnR.Left + 3; x <= btnR.Right - 4; x++)
+                            {
+                                Color px = bmpUnsel.GetPixel(x, y);
+                                int lum = (px.R * 30 + px.G * 59 + px.B * 11) / 100;
+                                if (lum < 155)
+                                {
+                                    if (x < minX) minX = x;
+                                    if (x > maxX) maxX = x;
+                                    if (y < minY) minY = y;
+                                    if (y > maxY) maxY = y;
+                                }
+                            }
+                        }
+                        Check(maxX > minX && maxY > minY, label + " chevron vector ink must be visibly rendered.");
+                        float inkCx = (minX + maxX) * 0.5f;
+                        float inkCy = (minY + maxY) * 0.5f;
+                        float btnCx = btnR.X + (btnR.Width - 1) * 0.5f;
+                        float btnCy = btnR.Y + (btnR.Height - 1) * 0.5f;
+                        Check(Math.Abs(inkCx - btnCx) <= 0.85f && Math.Abs(inkCy - btnCy) <= 0.85f,
+                            string.Format("{0} chevron must be geometrically centered! ink=({1:F2},{2:F2}) btn=({3:F2},{4:F2})",
+                                label, inkCx, inkCy, btnCx, btnCy));
+                    };
+                    checkChevronCentered(prevHit.Bounds, "cal_prev");
+                    checkChevronCentered(nextHit.Bounds, "cal_next");
+
+                    // Zero-shift selected day number: compare day 15 ink centroid Regular (unselected) vs Bold (selected)
+                    var hitDay15 = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == "2026-12-15");
+                    calForm.WidgetState.SelectedDate = new DateTime(2026, 12, 15);
+                    calForm.WidgetState.CalSelAnimating = false;
+                    calForm.WidgetState.CalSelAnimInitialized = false;
+                    using (var g = Graphics.FromImage(bmpSel))
+                        calForm.DrawLayeredSurface(g);
+
+                    Func<Bitmap, Rectangle, Tuple<PointF, double>> measureDayInkCentroid = (bmp, cellR) =>
+                    {
+                        // Sample clear cell background strictly left of the digit (inside selection fill, clear of border)
+                        Color bgPx = bmp.GetPixel(cellR.Left + 5, cellR.Top + cellR.Height / 2);
+                        int bgLum = (bgPx.R * 30 + bgPx.G * 59 + bgPx.B * 11) / 100;
+                        double sumW = 0, sumX = 0, sumY = 0;
+                        int x0 = cellR.Left + Math.Max(9, cellR.Width / 4);
+                        int x1 = cellR.Right - Math.Max(9, cellR.Width / 4);
+                        int y0 = cellR.Top + 3;
+                        int y1 = cellR.Bottom - 7;
+                        for (int y = y0; y <= y1; y++)
+                        {
+                            for (int x = x0; x <= x1; x++)
+                            {
+                                Color px = bmp.GetPixel(x, y);
+                                int lum = (px.R * 30 + px.G * 59 + px.B * 11) / 100;
+                                double contrast = (bgLum - lum) / (double)Math.Max(1, bgLum);
+                                if (contrast > 0.15)
+                                {
+                                    sumW += contrast;
+                                    sumX += x * contrast;
+                                    sumY += y * contrast;
+                                }
+                            }
+                        }
+                        PointF pt = sumW > 0 ? new PointF((float)(sumX / sumW), (float)(sumY / sumW)) : PointF.Empty;
+                        return Tuple.Create(pt, sumW);
+                    };
+                    var mReg = measureDayInkCentroid(bmpUnsel, hitDay15.Bounds);
+                    var mBold = measureDayInkCentroid(bmpSel, hitDay15.Bounds);
+                    PointF cReg = mReg.Item1;
+                    PointF cBold = mBold.Item1;
+                    Check(!cReg.IsEmpty && !cBold.IsEmpty && mBold.Item2 > mReg.Item2 &&
+                          Math.Abs(cBold.X - cReg.X) <= 0.45f && Math.Abs(cBold.Y - cReg.Y) <= 0.45f,
+                        string.Format("Selected day number bolding must NOT shift its visual center! reg=({0:F2},{1:F2},w={2:F0}) bold=({3:F2},{4:F2},w={5:F0})",
+                            cReg.X, cReg.Y, mReg.Item2, cBold.X, cBold.Y, mBold.Item2));
+                }
+                finally
+                {
+                    bmpUnsel.Dispose();
+                    bmpSel.Dispose();
+                }
+
+                // 3. Undated todos in Stacked mode:
+                //    - Empty non-Today date stays compact with clickable '未定 N' pill; clicking it expands & shows undated todos!
+                calForm.WidgetState.CalendarYear = today.Year;
+                calForm.WidgetState.CalendarMonth = today.Month;
+                calForm.WidgetState.SelectedDate = today.AddDays(5);
+                calForm.WidgetState.CalendarAgendaAnimInitialized = false;
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                int compactH = calForm.WidgetState.CalendarAgendaRect.Height;
+                Check(compactH > 0 && compactH <= (int)Math.Round(40 * calForm.DpiScale),
+                    "Empty non-Today date must keep compact strip even when undated todos exist. Got H=" + compactH);
+                var undatedPill = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_undated_toggle");
+                Check(undatedPill != null, "Compact empty-day strip must expose clickable '未定 N' pill when undated todos exist.");
+
+                // Click '未定 N' pill -> switches to undated mode, starts smooth expand animation, and lists & toggles undated todos!
+                Point uPt = new Point(undatedPill.Bounds.Left + undatedPill.Bounds.Width / 2, undatedPill.Bounds.Top + undatedPill.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, uPt, false) && calForm.WidgetState.CalendarShowUndated,
+                    "Clicking '未定 N' pill must toggle CalendarShowUndated=true.");
+                // Force settled agenda height & render
+                calForm.WidgetState.CalendarAgendaAnimInitialized = false;
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                Check(calForm.WidgetState.CalendarAgendaRect.Height > compactH + 20,
+                    "Undated todo view must expand agenda panel cleanly above compact strip.");
+                var uToggle = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_hi");
+                Check(uToggle != null, "Undated todo view must render interactive checkboxes for undated todos.");
+                Point chkPt = new Point(uToggle.Bounds.Left + uToggle.Bounds.Width / 2, uToggle.Bounds.Top + uToggle.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, chkPt, false) &&
+                      cfg.WidgetStore.TodoItems.Single(x => x.Id == "td_undated_hi").Done,
+                    "Toggling an undated todo inside Calendar must immediately persist Done=true in WidgetStore.");
+
+                // Clicking Today resets CalendarShowUndated=false AND auto-surfaces remaining active undated todo on empty Today!
+                var todayHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
+                Point tPt = new Point(todayHit.Bounds.Left + todayHit.Bounds.Width / 2, todayHit.Bounds.Top + todayHit.Bounds.Height / 2);
+                DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, tPt, false);
+                Check(!calForm.WidgetState.CalendarShowUndated, "Clicking '今天' must exit dedicated undated-only view.");
+                calForm.WidgetState.CalendarAgendaAnimInitialized = false;
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_lo"),
+                    "Empty Today in stacked mode must auto-surface active undated todos so unscheduled tasks are never invisible.");
+
+                // 4. Wide Split mode always displays undated todos inline even on an empty non-Today date!
+                calForm.Size = new Size((int)Math.Ceiling(460 * calForm.DpiScale), (int)Math.Ceiling(280 * calForm.DpiScale));
+                calForm.WidgetState.SelectedDate = today.AddDays(5);
+                calForm.WidgetState.CalendarShowUndated = false;
+                using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                    calForm.DrawLayeredSurface(g);
+                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_lo"),
+                    "Wide Split Calendar must always show undated todos inline in the right-hand agenda panel.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -3435,6 +3647,7 @@ namespace DeskFences
             CheckUnifiedStoreTransitionsAndResponsiveFixes(dir);
             CheckNoteZOrderMenuDismissConfirmAndAnimations(dir);
             CheckPerformanceAndBackdropStability();
+            CheckCalendarV123Enhancements();
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);
