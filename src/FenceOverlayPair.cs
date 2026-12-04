@@ -5654,8 +5654,8 @@ namespace DeskFences
                 Point cur = Cursor.Position;
                 int cw = Math.Max(1, _resizeMetrics.CellWidth);
                 int ch = Math.Max(1, _resizeMetrics.CellHeight);
-                // Responsive 0.22-cell first-step breakout + positive Schmitt-trigger hysteresis
-                // (matches fence dragging feel instead of waiting 50% of a cell!).
+                // Uniform midpoint-anchored grid stepping (0.56-cell advance / 0.44-cell retreat =
+                // exact 1.00-cell zone per step + 0.12-cell positive Schmitt-trigger hysteresis).
                 _resizeStepCol = ComputeGridStep(cur.X - _resizeStartMouse.X, cw, _resizeStepCol);
                 _resizeStepRow = ComputeGridStep(cur.Y - _resizeStartMouse.Y, ch, _resizeStepRow);
                 int dCol = _resizeStepCol;
@@ -5895,9 +5895,10 @@ namespace DeskFences
             int dx = cursor.X - _dragStartMouse.X;
             int dy = cursor.Y - _dragStartMouse.Y;
 
-            // Strict desktop grid stepping with responsive initial breakout (0.22 cell) and
-            // guaranteed 0.12-cell positive Schmitt-trigger hysteresis at EVERY boundary:
-            // feels immediate on the first pull while remaining mathematically impossible to oscillate.
+            // Strict desktop grid stepping with uniform 1.00-cell snap zones centered on each grid step:
+            // advances at (step + 0.56) and retreats at (step - 0.56), giving a balanced 0.12-cell
+            // positive Schmitt-trigger deadband centered strictly at every half-cell midpoint (k + 0.50).
+            // Prevents accidental downward/sideways jumps when nudging near the bottom-seated title bar.
             _dragStepCol = ComputeGridStep(dx, cw, _dragStepCol);
             _dragStepRow = ComputeGridStep(dy, ch, _dragStepRow);
             var desired = new Point(_dragStartOuterCol + _dragStepCol, _dragStartOuterRow + _dragStepRow);
@@ -5944,27 +5945,19 @@ namespace DeskFences
             }
         }
 
-        private static double RightStepThreshold(int step)
-        {
-            if (step == 0) return 0.22;
-            if (step == 1) return 1.38;
-            if (step >= 2) return step + 0.54;
-            if (step == -1) return -0.10;
-            if (step == -2) return -1.26;
-            return step + 0.58;
-        }
-
-        private static double LeftStepThreshold(int step)
-        {
-            return -RightStepThreshold(-step);
-        }
+        // Exact integer arithmetic avoids IEEE-754 ULP drift (e.g. -1.0 + 0.56 != -0.44):
+        // advances at (step + 56/100) cells and retreats at (step - 56/100) cells =>
+        // exact 1.00-cell zone for EVERY step and exact 0.12-cell Schmitt-trigger deadband centered at k + 0.50.
+        internal const int GridStepAdvancePercent = 56;
 
         internal static int ComputeGridStep(int deltaPx, int cellPx, int currentStep)
         {
-            double cells = deltaPx / (double)cellPx;
-            while (cells >= RightStepThreshold(currentStep))
+            if (cellPx <= 0) return currentStep;
+            long scaledDelta = (long)deltaPx * 100L;
+            long cell = (long)cellPx;
+            while (scaledDelta >= ((long)currentStep * 100L + GridStepAdvancePercent) * cell)
                 currentStep++;
-            while (cells <= LeftStepThreshold(currentStep))
+            while (scaledDelta <= ((long)currentStep * 100L - GridStepAdvancePercent) * cell)
                 currentStep--;
             return currentStep;
         }

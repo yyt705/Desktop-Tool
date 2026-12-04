@@ -275,21 +275,34 @@ namespace DeskFences
                     Check(f.View.SnapChanges == snapBeforeClick && f.View.DirectPositions.Count == 0,
                         "Plain click and double-click must not toggle snap or move icons.");
 
-                    // 2. Real drag past threshold: stays strictly snapped to the desktop grid with prompt
-                    //    first-step response (~0.22 cell) and positive hysteresis (zero back-and-forth
-                    //    oscillation at ANY pixel!) while keeping real icons strictly stationary (NO offscreen parking!).
+                    // 2. Real drag past threshold: stays strictly snapped to the desktop grid with uniform
+                    //    midpoint-anchored 0.56-cell stepping and 0.12-cell positive Schmitt-trigger hysteresis
+                    //    (zero premature nudges near title bar & zero oscillation at ANY pixel!) while keeping
+                    //    real icons strictly stationary (NO offscreen parking!).
                     int snapBeforeDrag = f.View.SnapChanges;
                     f.View.DirectPositions.Clear();
                     press();
-                    // Verify prompt first step: moving just 0.25 cell immediately steps onto col 2 (not waiting for 0.56 cell!)
+                    // Verify small nudge (0.25..0.50 cell) stays calmly at origin (no hair-trigger jump!)
+                    int startOuterRow = moving.Config.OuterRow;
                     moving.MovePointer(Cell / 4, 0);
-                    Check(moving.Config.OuterCol == 2,
-                        "Dragging 0.25 cell must immediately step onto the adjacent grid column! Observed col=" + moving.Config.OuterCol);
+                    Check(moving.Config.OuterCol == 1,
+                        "Small 0.25-cell drag must stay calmly at origin col 1! Observed col=" + moving.Config.OuterCol);
+                    moving.MovePointer(0, Cell / 3);
+                    Check(moving.Config.OuterRow == startOuterRow,
+                        "Small 0.33-cell downward drag from bottom-seated title bar must NOT prematurely drop a row! Observed row=" + moving.Config.OuterRow);
+                    // Crossing the 0.56-cell threshold horizontally immediately steps onto col 2 with frame-0 animation
+                    moving.MovePointer((int)Math.Ceiling(0.56 * Cell), 0);
+                    Check(moving.Config.OuterCol == 2 && moving.Config.OuterRow == startOuterRow,
+                        "Dragging past 0.56 cell horizontally must cleanly step onto col 2! Observed col=" + moving.Config.OuterCol + " row=" + moving.Config.OuterRow);
                     Check(moving.Bounds.X == frame.X + Cell || moving.Bounds.X > frame.X,
                         "Immediate frame-0 animation must visibly move the fence on the same mouse event.");
+                    // Crossing the 0.56-cell threshold vertically cleanly steps down 1 row (and returning to 0,0 restores origin)
+                    moving.MovePointer(0, (int)Math.Ceiling(0.56 * Cell));
+                    Check(moving.Config.OuterCol == 1 && moving.Config.OuterRow == startOuterRow + 1,
+                        "Dragging down past 0.56 cell must cleanly step down 1 row! Observed col=" + moving.Config.OuterCol + " row=" + moving.Config.OuterRow);
                     // Return to origin cleanly before running full monotonic sweep
                     moving.MovePointer(0, 0);
-                    Check(moving.Config.OuterCol == 1, "Returning to 0px must return cleanly to col 1.");
+                    Check(moving.Config.OuterCol == 1 && moving.Config.OuterRow == startOuterRow, "Returning to 0px must return cleanly to origin.");
                     int prevCol = moving.Config.OuterCol;
                     for (int px = 2; px <= 2 * Cell; px += 2)
                     {
@@ -307,23 +320,24 @@ namespace DeskFences
                         prevCol = moving.Config.OuterCol;
                     }
                     Check(moving.Config.OuterCol == 2, "Sweeping back to 1 cell must land cleanly at col 2.");
-                    // Small tremor around the 0.16 deadband AND around 0.50 midpoint must NOT oscillate!
-                    moving.MovePointer((int)(0.25 * Cell), 0); // snaps to col 2 (step 1)
+                    // Small tremor around the 0.44..0.56 midpoint hysteresis deadband must NOT oscillate!
+                    moving.MovePointer((int)(0.58 * Cell), 0); // snaps to col 2 (step 1)
                     int settledStepCol = moving.Config.OuterCol;
                     for (int t = 0; t < 4; t++)
                     {
-                        moving.MovePointer((int)(0.20 * Cell), 0);
-                        Check(moving.Config.OuterCol == settledStepCol, "Tremor near 0<->1 transition deadband must not oscillate!");
-                        moving.MovePointer((int)(0.13 * Cell), 0);
-                        Check(moving.Config.OuterCol == settledStepCol, "Tremor near 0<->1 transition deadband must not oscillate!");
+                        moving.MovePointer((int)(0.52 * Cell), 0);
+                        Check(moving.Config.OuterCol == settledStepCol, "Tremor inside 0<->1 midpoint deadband must not oscillate!");
+                        moving.MovePointer((int)(0.46 * Cell), 0);
+                        Check(moving.Config.OuterCol == settledStepCol, "Tremor inside 0<->1 midpoint deadband must not oscillate!");
                     }
-                    moving.MovePointer((int)(0.58 * Cell), 0);
+                    moving.MovePointer((int)(0.42 * Cell), 0); // crosses below 0.44 -> returns cleanly to col 1
+                    Check(moving.Config.OuterCol == 1, "Crossing below 0.44 cell must return cleanly to col 1.");
                     for (int t = 0; t < 4; t++)
                     {
-                        moving.MovePointer((int)(0.52 * Cell), 0);
-                        Check(moving.Config.OuterCol == settledStepCol, "Tremor near midpoint must not oscillate!");
                         moving.MovePointer((int)(0.48 * Cell), 0);
-                        Check(moving.Config.OuterCol == settledStepCol, "Tremor near midpoint must not oscillate!");
+                        Check(moving.Config.OuterCol == 1, "Tremor inside deadband after returning to origin must not flip forward!");
+                        moving.MovePointer((int)(0.54 * Cell), 0);
+                        Check(moving.Config.OuterCol == 1, "Tremor inside deadband after returning to origin must not flip forward!");
                     }
                     moving.MovePointer(Cell, 0);
                     Check((bool)typeof(FenceChromeForm).GetField("_isDragSurfaceActive", Instance).GetValue(moving),
@@ -464,21 +478,31 @@ namespace DeskFences
         private static void CheckGridStepping()
         {
             const int c = 100;
-            // 1. Prompt initial breakout (~0.22 cell) in both directions
-            Check(FenceChromeForm.ComputeGridStep(21, c, 0) == 0, "Below 0.22 cell should stay at origin.");
-            Check(FenceChromeForm.ComputeGridStep(22, c, 0) == 1, "At 0.22 cell must immediately advance to +1.");
-            Check(FenceChromeForm.ComputeGridStep(-21, c, 0) == 0, "Above -0.22 cell should stay at origin.");
-            Check(FenceChromeForm.ComputeGridStep(-22, c, 0) == -1, "At -0.22 cell must immediately advance to -1.");
+            // 1. Uniform midpoint-anchored threshold (0.56 cell) in both directions — NO premature 0.22-cell hair-trigger!
+            Check(FenceChromeForm.ComputeGridStep(22, c, 0) == 0, "0.22-cell nudge must stay at origin (no premature downward/sideways jump).");
+            Check(FenceChromeForm.ComputeGridStep(55, c, 0) == 0, "Below 0.56 cell must stay at origin.");
+            Check(FenceChromeForm.ComputeGridStep(56, c, 0) == 1, "At 0.56 cell must cleanly advance to +1.");
+            Check(FenceChromeForm.ComputeGridStep(-22, c, 0) == 0, "-0.22-cell nudge must stay at origin.");
+            Check(FenceChromeForm.ComputeGridStep(-55, c, 0) == 0, "Above -0.56 cell must stay at origin.");
+            Check(FenceChromeForm.ComputeGridStep(-56, c, 0) == -1, "At -0.56 cell must cleanly advance to -1.");
 
             // 2. Full forward & backward pixel sweeps across -3..+3 cells must be strictly monotonic
+            //    AND every single step zone (including origin step=0!) must span an identical 1.00 cell!
             int step = -3;
+            var enterPx = new Dictionary<int, int>();
             for (int px = -3 * c; px <= 3 * c; px++)
             {
                 int next = FenceChromeForm.ComputeGridStep(px, c, step);
                 Check(next >= step, "Forward sweep oscillated backward at px=" + px + ": " + step + " -> " + next);
+                if (next != step) enterPx[next] = px;
                 step = next;
             }
             Check(step == 3, "Forward sweep must end at +3.");
+            for (int s = -1; s <= 3; s++)
+            {
+                int span = enterPx[s] - enterPx[s - 1];
+                Check(span == c, "Every grid step must have uniform 1.00-cell width (step " + (s - 1) + "->" + s + " span=" + span + "px, expected " + c + "px).");
+            }
 
             for (int px = 3 * c; px >= -3 * c; px--)
             {
@@ -488,7 +512,7 @@ namespace DeskFences
             }
             Check(step == -3, "Backward sweep must end at -3.");
 
-            // 3. Exact odd symmetry across all offsets and steps
+            // 3. Exact odd symmetry across all offsets and steps (up == down, left == right)
             for (int cur = -3; cur <= 3; cur++)
             {
                 for (int px = -350; px <= 350; px += 5)
@@ -499,8 +523,8 @@ namespace DeskFences
                 }
             }
 
-            // 4. Positive 0.12-cell hysteresis deadband at EVERY transition boundary (0<->1, 1<->2, 2<->3, and negatives)
-            int[] fwdPx = { 22, 138, 254, -22, -138, -254 };
+            // 4. Positive 0.12-cell hysteresis deadband centered at EVERY half-cell midpoint (0.50, 1.50, 2.50, and negatives)
+            int[] fwdPx = { 56, 156, 256, -56, -156, -256 };
             int[] startStep = { 0, 1, 2, 0, -1, -2 };
             int[] enteredStep = { 1, 2, 3, -1, -2, -3 };
             for (int i = 0; i < fwdPx.Length; i++)
@@ -508,14 +532,26 @@ namespace DeskFences
                 int s = FenceChromeForm.ComputeGridStep(fwdPx[i], c, startStep[i]);
                 Check(s == enteredStep[i], "Expected transition to " + enteredStep[i] + " at px=" + fwdPx[i]);
                 int sign = Math.Sign(fwdPx[i]);
-                // Tremor of 1..10px back toward origin inside the 12px deadband must NEVER flip back!
-                for (int back = 1; back <= 10; back++)
+                // Tremor of 1..11px back toward origin inside the 12px deadband must NEVER flip back!
+                for (int back = 1; back <= 11; back++)
                 {
                     int jitterPx = fwdPx[i] - sign * back;
                     Check(FenceChromeForm.ComputeGridStep(jitterPx, c, s) == s,
                         "Oscillation detected inside deadband at boundary " + fwdPx[i] + ", jitterPx=" + jitterPx);
                 }
+                // Crossing full 12px deadband (to 0.44 / 1.44 / 2.44) must cleanly return to previous step
+                Check(FenceChromeForm.ComputeGridStep(fwdPx[i] - sign * 12, c, s) == startStep[i],
+                    "Expected clean return to " + startStep[i] + " after crossing 0.12-cell deadband at " + fwdPx[i]);
             }
+
+            // 5. Realistic 122px vertical cell (125% DPI, 52px bottom-seated title bar):
+            //    must clear at least 69px (0.56*122) before moving down OR up, and sweeping -1->0->+1 gives full 122px for row 0.
+            const int ch = 122;
+            Check(FenceChromeForm.ComputeGridStep(27, ch, 0) == 0, "27px downward drag on 122px row must stay in current row.");
+            Check(FenceChromeForm.ComputeGridStep(68, ch, 0) == 0, "68px downward drag (<0.56*122=68.32) must stay in current row.");
+            Check(FenceChromeForm.ComputeGridStep(69, ch, 0) == 1, "69px downward drag (>0.56*122) must step down 1 row.");
+            Check(FenceChromeForm.ComputeGridStep(-68, ch, 0) == 0, "68px upward drag must stay in current row.");
+            Check(FenceChromeForm.ComputeGridStep(-69, ch, 0) == -1, "69px upward drag must step up 1 row.");
         }
 
         private static void CheckDiagonalResize(string[] paths)
@@ -545,8 +581,9 @@ namespace DeskFences
                 int scansBeforeResize = f.Manager.ControllerFullScanCount;
                 int comCallsBefore = f.View.Folder.PositionCalls;
 
-                // 1. Responsive 0.25-cell inward pull on Right edge immediately shrinks 5->4 AND launches icon2
-                //    into smooth direct LVM_SETITEMPOSITION32 spring motion on Frame 0 (0 full scans, 0 slow COM calls mid-anim!).
+                // 1. Small 0.25-cell nudge on Right edge stays calmly at OuterCols=5; pulling inward past
+                //    the uniform 0.56-cell midpoint immediately shrinks 5->4 AND launches icon2 into smooth
+                //    direct LVM_SETITEMPOSITION32 spring motion on Frame 0 (0 full scans, 0 slow COM calls mid-anim!).
                 Point rightEdge = new Point(chrome.Width - 2, chrome.Height / 2);
                 typeof(FenceChromeForm).GetMethod("OnMouseDown", Instance)
                     .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 1, rightEdge.X, rightEdge.Y, 0) });
@@ -563,9 +600,16 @@ namespace DeskFences
                     .SetValue(chrome, new[] { new Rectangle(0, 0, 20, 12) });
                 typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
                     .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, rightEdge.X, rightEdge.Y, 0) });
+                Check(fence.OuterCols == 5,
+                    "Small 0.25-cell inward nudge on right edge must stay at OuterCols=5! Got " + fence.OuterCols);
+
+                typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance)
+                    .SetValue(chrome, new Point(cursor.X + (int)Math.Ceiling(0.56 * Cell), cursor.Y));
+                typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance)
+                    .Invoke(chrome, new object[] { new MouseEventArgs(MouseButtons.Left, 0, rightEdge.X, rightEdge.Y, 0) });
 
                 Check(fence.OuterCols == 4,
-                    "Pulling right edge inward by 0.25 cell must immediately step to OuterCols=4! Got " + fence.OuterCols);
+                    "Pulling right edge inward past 0.56 cell must cleanly step to OuterCols=4! Got " + fence.OuterCols);
                 Check(f.View.Items[2].Position != icon2Start,
                     "Squeezed icon must immediately start animating on Frame 0 of the resize step! Still at " + f.View.Items[2].Position);
                 Check(f.View.Folder.PositionCalls == comCallsBefore,
