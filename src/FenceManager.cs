@@ -8109,6 +8109,23 @@ namespace DeskFences
             return false;
         }
 
+        private static bool IsCellInsideAnyOtherFenceInner(
+            IEnumerable<FenceConfig> fences,
+            string excludeFenceId,
+            int col, int row)
+        {
+            if (fences == null) return false;
+            foreach (var other in fences)
+            {
+                if (other == null || other.IsParkedOnCurrentDisplay) continue;
+                if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
+                    continue;
+                if (other.IsInInnerRect(col, row))
+                    return true;
+            }
+            return false;
+        }
+
         internal static void GetAdaptiveHorizontalCompact(
             IEnumerable<FenceConfig> fences,
             string excludeFenceId,
@@ -8135,8 +8152,11 @@ namespace DeskFences
                 }
             }
 
-            // 2. Flush or overlapping neighbor fence check: if another fence's inner columns occupy
-            //    our left/right side column in our visual row band -> compact!
+            // 2. Strictly horizontally FLUSH neighbor fence check (ZERO overlap!):
+            //    Only compact the touching side when another fence sits directly side-by-side
+            //    (0 empty columns between their inner icon columns) and shares vertical visual span.
+            //    An OVERLAPPING fence (e.g. a card being dragged over another card) must NEVER
+            //    falsely squeeze either card's overlapped or opposite side!
             if (fences != null && (!compactLeft || !compactRight))
             {
                 foreach (var other in fences)
@@ -8144,19 +8164,24 @@ namespace DeskFences
                     if (other == null || other.IsParkedOnCurrentDisplay) continue;
                     if (!string.IsNullOrEmpty(excludeFenceId) && string.Equals(other.Id, excludeFenceId, StringComparison.Ordinal))
                         continue;
-                    bool overlapY = (outerRow + 1 < other.OuterRow + other.OuterRows) && (other.OuterRow + 1 < outerRow + outerRows);
-                    if (!overlapY) continue;
-                    int otherInnerLeft = other.OuterCol + 1;
-                    int otherInnerRightExcl = other.OuterCol + other.OuterCols - 1;
-                    if (!compactLeft && otherInnerLeft <= leftSideCol && leftSideCol < otherInnerRightExcl)
-                        compactLeft = true;
-                    if (!compactRight && otherInnerLeft <= rightSideCol && rightSideCol < otherInnerRightExcl)
+                    bool selfIsLeftOfOther;
+                    if (!FenceConfig.AreHorizontallyFlush(
+                        outerCol, outerRow, outerCols, outerRows,
+                        other.OuterCol, other.OuterRow, other.OuterCols, other.OuterRows,
+                        out selfIsLeftOfOther))
+                        continue;
+                    if (selfIsLeftOfOther)
                         compactRight = true;
+                    else
+                        compactLeft = true;
                     if (compactLeft && compactRight) break;
                 }
             }
 
-            // 3. Adjacent desktop icon check: any icon occupying the left/right side column -> compact!
+            // 3. Adjacent LOOSE desktop icon check: only unowned desktop icons occupying our left/right
+            //    side column trigger compaction. Icons inside any active fence's inner grid are already
+            //    governed by Step 2's strict flush check, so overlapping a neighbor's member icons never
+            //    falsely squeezes an edge.
             if (otherIconCells != null && (!compactLeft || !compactRight))
             {
                 int rowMin = outerRow;
@@ -8164,6 +8189,9 @@ namespace DeskFences
                 foreach (var cell in otherIconCells)
                 {
                     if (cell.Y < rowMin || cell.Y >= rowMaxExcl) continue;
+                    if (cell.X != leftSideCol && cell.X != rightSideCol) continue;
+                    if (IsCellInsideAnyOtherFenceInner(fences, excludeFenceId, cell.X, cell.Y))
+                        continue;
                     if (!compactLeft && cell.X == leftSideCol) compactLeft = true;
                     if (!compactRight && cell.X == rightSideCol) compactRight = true;
                     if (compactLeft && compactRight) break;
@@ -8181,30 +8209,16 @@ namespace DeskFences
                 ? MonitorGrid.GetAreas(metrics)
                 : null;
 
-            // Exclude our own member icons AND the member icons of any other fence currently being
-            // dragged or resized: those icons logically travel with their active fence (whose live
-            // grid footprint is already evaluated in Step 2), so stationary neighbors expand smoothly
-            // in real time as soon as a flush card is dragged or resized away!
+            // Exclude member icons of ALL active (non-parked) fences from Step 3: every active fence's
+            // footprint is already evaluated as a whole via Step 2's strict AreHorizontallyFlush check,
+            // so neither stationary nor moving fence members can falsely squeeze an overlapping card!
             HashSet<string> excludedMemberIds = null;
             if (Config != null && Config.Fences != null)
             {
                 foreach (var fc in Config.Fences)
                 {
-                    if (fc == null || fc.MemberIconIds == null || fc.MemberIconIds.Count == 0)
+                    if (fc == null || fc.IsParkedOnCurrentDisplay || fc.MemberIconIds == null || fc.MemberIconIds.Count == 0)
                         continue;
-                    bool isSelf = !string.IsNullOrEmpty(fenceId) && string.Equals(fc.Id, fenceId, StringComparison.Ordinal);
-                    bool isLiveMovingSibling = false;
-                    if (!isSelf && _forms != null)
-                    {
-                        FenceChromeForm otherForm;
-                        if (_forms.TryGetValue(fc.Id, out otherForm) &&
-                            otherForm != null && !otherForm.IsDisposed &&
-                            (otherForm.IsActivelyDragging || otherForm.IsActivelyResizing))
-                        {
-                            isLiveMovingSibling = true;
-                        }
-                    }
-                    if (!isSelf && !isLiveMovingSibling) continue;
                     if (excludedMemberIds == null)
                         excludedMemberIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     for (int i = 0; i < fc.MemberIconIds.Count; i++)
@@ -8219,9 +8233,18 @@ namespace DeskFences
             IEnumerable<Point> otherCells = null;
             if (_knownIconCells != null && _knownIconCells.Count > 0)
             {
-                otherCells = excludedMemberIds == null
-                    ? (IEnumerable<Point>)_knownIconCells.Values
-                    : _knownIconCells.Where(kv => !excludedMemberIds.Contains(kv.Key)).Select(kv => kv.Value);
+                var pts = new List<Point>(_knownIconCells.Count);
+                foreach (var kv in _knownIconCells)
+                {
+                    if (excludedMemberIds != null && excludedMemberIds.Contains(kv.Key))
+                        continue;
+                    LiveOutsiderTrack tr;
+                    if (_liveOutsiderTracks != null && _liveOutsiderTracks.TryGetValue(kv.Key, out tr) && tr != null)
+                        pts.Add(new Point(tr.TargetCol, tr.TargetRow));
+                    else
+                        pts.Add(kv.Value);
+                }
+                otherCells = pts;
             }
             else
             {
@@ -8233,7 +8256,12 @@ namespace DeskFences
                     {
                         if (excludedMemberIds != null && !string.IsNullOrEmpty(ic.Identity) && excludedMemberIds.Contains(ic.Identity))
                             continue;
-                        pts.Add(new Point(ic.GridCol(metrics), ic.GridRow(metrics)));
+                        LiveOutsiderTrack tr;
+                        if (_liveOutsiderTracks != null && !string.IsNullOrEmpty(ic.Identity) &&
+                            _liveOutsiderTracks.TryGetValue(ic.Identity, out tr) && tr != null)
+                            pts.Add(new Point(tr.TargetCol, tr.TargetRow));
+                        else
+                            pts.Add(new Point(ic.GridCol(metrics), ic.GridRow(metrics)));
                     }
                     otherCells = pts;
                 }

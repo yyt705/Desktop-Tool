@@ -1410,8 +1410,10 @@ namespace DeskFences
                             "Interior body pixels over stationary Backdrop core must stay strictly Alpha==0 (zero double-glass)! Got A=" + clearPx.A);
                     }
 
-                    // Mid-drag re-dock right back to flush (OuterCol=5) and into overlap (OuterCol=6) WITHOUT releasing:
-                    // stationary must compact right back to seamX and NEVER twitch outward while overlapped — STILL ZERO SetWindowPos!
+                    // Mid-drag re-dock right back to flush (OuterCol=5), cross into overlap (OuterCol=6),
+                    // return to flush (OuterCol=5), and leave to 1-col gap (OuterCol=4) WITHOUT releasing:
+                    // ONLY strictly flush neighbors compact to seamX; overlapping MUST NOT falsely squeeze stationary!
+                    // Entire sequence STILL incurs ZERO Backdrop SetWindowPos calls!
                     moving.MovePointer(0, 0);
                     stationary.SettleInteraction(true, false);
                     Check(stationary.Bounds.Left == seamX && stationary.Bounds.Right == statSpaciousBounds.Right,
@@ -1419,8 +1421,13 @@ namespace DeskFences
 
                     moving.MovePointer(1 * Cell, 0);
                     stationary.SettleInteraction(true, false);
-                    Check(stationary.Bounds.Left == seamX,
-                        "Dragging across stationary (overlapping from left) must keep stationary compact at seamX without twitching outward! Got " + stationary.Bounds);
+                    Check(stationary.Bounds == statSpaciousBounds,
+                        "Overlapping stationary (no longer flush) must NOT falsely squeeze stationary's left edge! Got " + stationary.Bounds);
+
+                    moving.MovePointer(0, 0);
+                    stationary.SettleInteraction(true, false);
+                    Check(stationary.Bounds.Left == seamX && stationary.Bounds.Right == statSpaciousBounds.Right,
+                        "Returning from overlap back to flush must cleanly re-compact stationary to seamX! Got " + stationary.Bounds);
 
                     // Drag back left to OuterCol=4 -> stationary immediately expands mid-drag again!
                     moving.MovePointer(-1 * Cell, 0);
@@ -1428,7 +1435,7 @@ namespace DeskFences
                     Check(stationary.Bounds == statSpaciousBounds,
                         "Dragging left away again mid-drag must immediately re-expand stationary to spacious! Got " + stationary.Bounds);
                     Check(stationary.Backdrop.SyncSetWindowPosCount == swpBeforeExpand,
-                        "Entire expand -> re-dock -> overlap -> re-expand sequence MUST incur ZERO Backdrop SetWindowPos calls before release!");
+                        "Entire expand -> re-dock -> overlap -> flush -> re-expand sequence MUST incur ZERO Backdrop SetWindowPos calls before release!");
 
                     moving.Release();
                     moving.SettleInteraction(true, true);

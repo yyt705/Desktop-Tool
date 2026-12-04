@@ -121,6 +121,60 @@ namespace DeskFences
                 realAreas, realMetrics, new[] { new Point(7, 1) }, out cL, out cR);
             Check(cL && !cR, "When a loose desktop icon sits in middle col 7, fence B's left edge must also adapt to compact.");
 
+            // Overlapping fences must NEVER falsely squeeze each other!
+            // Reproduces real screenshot layout:
+            //   net (1,0,6x4), office (1,3,6x4), dragged tools (5,1,8x5 -> flush with net/office, overlapping AI!),
+            //   bottom-right AI (6,4,8x3 -> inner cols 7..12, row 5), right dev (13,4,6x3 -> inner cols 14..18, row 5).
+            var fNet = new FenceConfig { Id = "net", OuterCol = 1, OuterRow = 0, OuterCols = 6, OuterRows = 4 };
+            var fOffice = new FenceConfig { Id = "office", OuterCol = 1, OuterRow = 3, OuterCols = 6, OuterRows = 4 };
+            var fTools = new FenceConfig { Id = "tools", OuterCol = 5, OuterRow = 1, OuterCols = 8, OuterRows = 5 };
+            var fAi = new FenceConfig { Id = "ai", OuterCol = 6, OuterRow = 4, OuterCols = 8, OuterRows = 3 };
+            var fDev = new FenceConfig { Id = "dev", OuterCol = 13, OuterRow = 4, OuterCols = 6, OuterRows = 3 };
+            var layout = new[] { fNet, fOffice, fTools, fAi, fDev };
+            // Include member icons of AI (12,5) and tools (6,2) in otherIconCells to confirm fence members never leak into loose-icon compaction!
+            var memberIconPts = new[] { new Point(6, 2), new Point(12, 5) };
+            FenceManager.GetAdaptiveHorizontalCompact(layout, fNet.Id, fNet.OuterCol, fNet.OuterRow, fNet.OuterCols, fNet.OuterRows,
+                realAreas, realMetrics, memberIconPts, out cL, out cR);
+            Check(!cL && cR, "Left-top fence flush with dragged tools must compact its right edge.");
+            FenceManager.GetAdaptiveHorizontalCompact(layout, fOffice.Id, fOffice.OuterCol, fOffice.OuterRow, fOffice.OuterCols, fOffice.OuterRows,
+                realAreas, realMetrics, memberIconPts, out cL, out cR);
+            Check(!cL && cR, "Left-bottom fence flush with dragged tools must compact its right edge.");
+            FenceManager.GetAdaptiveHorizontalCompact(layout, fAi.Id, fAi.OuterCol, fAi.OuterRow, fAi.OuterCols, fAi.OuterRows,
+                realAreas, realMetrics, memberIconPts, out cL, out cR);
+            Check(!cL && !cR, "Bottom-right AI overlapped by dragged tools must NOT falsely squeeze its left edge!");
+            FenceManager.GetAdaptiveHorizontalCompact(layout, fTools.Id, fTools.OuterCol, fTools.OuterRow, fTools.OuterCols, fTools.OuterRows,
+                realAreas, realMetrics, memberIconPts, out cL, out cR);
+            Check(cL && !cR, "Dragged tools must compact left (flush with net/office) but MUST NOT falsely compact right due to overlapping AI or AI's member icon!");
+
+            // Mirror case: tools dragged 1 col right (7,1,8x5 -> overlapping AI on left, flush with dev on right!)
+            var fToolsRight = new FenceConfig { Id = "tools", OuterCol = 7, OuterRow = 1, OuterCols = 8, OuterRows = 5 };
+            var layoutRight = new[] { fNet, fOffice, fToolsRight, fAi, fDev };
+            var aiLeftMember = new[] { new Point(7, 5) };
+            FenceManager.GetAdaptiveHorizontalCompact(layoutRight, fAi.Id, fAi.OuterCol, fAi.OuterRow, fAi.OuterCols, fAi.OuterRows,
+                realAreas, realMetrics, aiLeftMember, out cL, out cR);
+            Check(!cL && !cR, "Overlapped AI must NOT falsely squeeze its right edge when tools overlaps cols 8..12.");
+            FenceManager.GetAdaptiveHorizontalCompact(layoutRight, fToolsRight.Id, fToolsRight.OuterCol, fToolsRight.OuterRow, fToolsRight.OuterCols, fToolsRight.OuterRows,
+                realAreas, realMetrics, aiLeftMember, out cL, out cR);
+            Check(!cL && cR, "Dragged tools overlapping AI on left & flush with dev on right must compact ONLY its right edge.");
+            FenceManager.GetAdaptiveHorizontalCompact(layoutRight, fDev.Id, fDev.OuterCol, fDev.OuterRow, fDev.OuterCols, fDev.OuterRows,
+                realAreas, realMetrics, aiLeftMember, out cL, out cR);
+            Check(cL && !cR, "Dev fence strictly flush on right of tools must compact its left edge.");
+
+            // Fully overlapped left neighbors: tools dragged to col 4 (inner 5..10) overlaps net/office AND AI -> NONE compact!
+            var fToolsOverlapAll = new FenceConfig { Id = "tools", OuterCol = 4, OuterRow = 1, OuterCols = 8, OuterRows = 5 };
+            var layoutAll = new[] { fNet, fOffice, fToolsOverlapAll, fAi };
+            FenceManager.GetAdaptiveHorizontalCompact(layoutAll, fNet.Id, fNet.OuterCol, fNet.OuterRow, fNet.OuterCols, fNet.OuterRows,
+                realAreas, realMetrics, new Point[0], out cL, out cR);
+            Check(!cL && !cR, "Overlapping net by 1 inner col must NOT compact net's right edge.");
+            FenceManager.GetAdaptiveHorizontalCompact(layoutAll, fToolsOverlapAll.Id, fToolsOverlapAll.OuterCol, fToolsOverlapAll.OuterRow, fToolsOverlapAll.OuterCols, fToolsOverlapAll.OuterRows,
+                realAreas, realMetrics, new Point[0], out cL, out cR);
+            Check(!cL && !cR, "Card overlapping neighbors on both sides must NOT falsely compact either side.");
+
+            // Genuine loose desktop icon at (6, 5) next to AI (when tools is not covering col 6) MUST still compact AI's left edge!
+            FenceManager.GetAdaptiveHorizontalCompact(new[] { fNet, fOffice, fAi }, fAi.Id, fAi.OuterCol, fAi.OuterRow, fAi.OuterCols, fAi.OuterRows,
+                realAreas, realMetrics, new[] { new Point(6, 5) }, out cL, out cR);
+            Check(cL && !cR, "Genuine loose unowned desktop icon in col 6 beside AI must still trigger AI compactLeft.");
+
             int seamX = realMetrics.OriginX + 7 * realMetrics.CellWidth;
             int hhFlushA, hhFlushB, hhSandwiched;
             Rectangle flushA = FenceChromeForm.ComputeGridBounds(1, 0, 7, 4, realMetrics, 1f, realWork, out hhFlushA, false, true);

@@ -5936,9 +5936,10 @@ namespace DeskFences
             int targetLeftPad = (_dragMetrics.OriginX + (Config.OuterCol + 1) * _dragMetrics.CellWidth) - targetBounds.X;
             _targetDragIconOffsetX = targetLeftPad - _dragStartLeftPad;
             AnimateToBounds(targetBounds);
-            _manager.SyncAllFenceAdaptiveBounds(_dragMetrics, true, Config.Id);
-            // Real-time live outsider icon evasion & automatic return-to-home while holding the dragged card!
+            // Real-time live outsider icon evasion & automatic return-to-home BEFORE sibling adaptive bounds
+            // sync so neighbor fences immediately reflect live evaded outsider target positions too.
             _manager.UpdateLiveDragOutsiders(this, _capturedMembers, target.X, target.Y, _dragWorkAreas, _dragMetrics, true);
+            _manager.SyncAllFenceAdaptiveBounds(_dragMetrics, true, Config.Id);
             if (!_perfLoggedFirstStep && (target.X != _dragStartOuterCol || target.Y != _dragStartOuterRow))
             {
                 _perfLoggedFirstStep = true;
