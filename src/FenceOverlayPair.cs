@@ -2232,6 +2232,7 @@ namespace DeskFences
         private int _perfFirstStepDy;
         private double _perfFirstStepAnimMs;
         private Point _dragStartMouse;
+        private int _dragStartGrabOffsetY;
         private Rectangle _dragStartBounds;
         private int _dragStartLeftPad;
         private double _curDragIconOffsetX;
@@ -5471,6 +5472,7 @@ namespace DeskFences
                 _perfLoggedFirstStep = false;
                 _dragPending = true;
                 _dragStartMouse = Cursor.Position;
+                _dragStartGrabOffsetY = (e.Y * 2 - HeaderHeight) / 2;
                 Capture = true;
                 // Never block OnMouseDown with synchronous GetAllIcons or PrintWindow!
                 // On real Explorer (out-of-process), kick off a non-blocking background capture if not already warm.
@@ -5584,6 +5586,7 @@ namespace DeskFences
 
             _isDragging = true;
             _dragStartLeftPad = (_dragMetrics.OriginX + (_dragStartOuterCol + 1) * _dragMetrics.CellWidth) - _dragStartBounds.X;
+            _dragStartGrabOffsetY = ClampDragGrabOffsetY(_dragStartGrabOffsetY, _dragMetrics.CellHeight);
             _curDragIconOffsetX = 0.0;
             _velDragIconOffsetX = 0.0;
             _targetDragIconOffsetX = 0.0;
@@ -5654,8 +5657,8 @@ namespace DeskFences
                 Point cur = Cursor.Position;
                 int cw = Math.Max(1, _resizeMetrics.CellWidth);
                 int ch = Math.Max(1, _resizeMetrics.CellHeight);
-                // Uniform midpoint-anchored grid stepping (0.56-cell advance / 0.44-cell retreat =
-                // exact 1.00-cell zone per step + 0.12-cell positive Schmitt-trigger hysteresis).
+                // Uniform midpoint-anchored grid stepping (0.53-cell advance / 0.47-cell retreat =
+                // exact 1.00-cell zone per step + 0.06-cell positive Schmitt-trigger hysteresis).
                 _resizeStepCol = ComputeGridStep(cur.X - _resizeStartMouse.X, cw, _resizeStepCol);
                 _resizeStepRow = ComputeGridStep(cur.Y - _resizeStartMouse.Y, ch, _resizeStepRow);
                 int dCol = _resizeStepCol;
@@ -5893,12 +5896,14 @@ namespace DeskFences
             if (cw <= 0 || ch <= 0) return;
 
             int dx = cursor.X - _dragStartMouse.X;
-            int dy = cursor.Y - _dragStartMouse.Y;
+            // Anchor vertical stepping to the title bar's vertical center (independent of whether the user
+            // clicked the top, middle, or bottom of the title bar), so the row divider ALWAYS sits at the
+            // exact geometric midpoint between two adjacent rows' title bars!
+            int dy = (cursor.Y - _dragStartMouse.Y) + _dragStartGrabOffsetY;
 
-            // Strict desktop grid stepping with uniform 1.00-cell snap zones centered on each grid step:
-            // advances at (step + 0.56) and retreats at (step - 0.56), giving a balanced 0.12-cell
-            // positive Schmitt-trigger deadband centered strictly at every half-cell midpoint (k + 0.50).
-            // Prevents accidental downward/sideways jumps when nudging near the bottom-seated title bar.
+            // Strict desktop grid stepping with uniform 1.00-cell snap zones centered on each title bar:
+            // advances at (step + 0.53) and retreats at (step - 0.53), giving a crisp 0.06-cell (~6-8px)
+            // positive Schmitt-trigger deadband centered strictly at the midpoint between adjacent title bars.
             _dragStepCol = ComputeGridStep(dx, cw, _dragStepCol);
             _dragStepRow = ComputeGridStep(dy, ch, _dragStepRow);
             var desired = new Point(_dragStartOuterCol + _dragStepCol, _dragStartOuterRow + _dragStepRow);
@@ -5945,10 +5950,20 @@ namespace DeskFences
             }
         }
 
-        // Exact integer arithmetic avoids IEEE-754 ULP drift (e.g. -1.0 + 0.56 != -0.44):
-        // advances at (step + 56/100) cells and retreats at (step - 56/100) cells =>
-        // exact 1.00-cell zone for EVERY step and exact 0.12-cell Schmitt-trigger deadband centered at k + 0.50.
-        internal const int GridStepAdvancePercent = 56;
+        // Exact integer arithmetic avoids IEEE-754 ULP drift (e.g. -1.0 + 0.53 != -0.47):
+        // advances at (step + 53/100) cells and retreats at (step - 53/100) cells =>
+        // exact 1.00-cell zone for EVERY step and crisp 0.06-cell (~6-8px) Schmitt-trigger deadband
+        // centered strictly at k + 0.50 (the exact midpoint between two adjacent title bars).
+        internal const int GridStepAdvancePercent = 53;
+
+        internal static int ClampDragGrabOffsetY(int grabOffsetY, int cellHeight)
+        {
+            if (cellHeight <= 0) return 0;
+            int maxSafe = (cellHeight * 45) / 100;
+            if (grabOffsetY > maxSafe) return maxSafe;
+            if (grabOffsetY < -maxSafe) return -maxSafe;
+            return grabOffsetY;
+        }
 
         internal static int ComputeGridStep(int deltaPx, int cellPx, int currentStep)
         {
