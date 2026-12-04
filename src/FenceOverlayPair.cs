@@ -1470,7 +1470,7 @@ namespace DeskFences
         private int _lastDstX = int.MinValue, _lastDstY = int.MinValue, _lastW = -1, _lastH = -1, _lastCornerR = -1;
         private bool _lastVisible;
         private bool _hidingIntentionally;
-        private Bitmap _opticalBmp;
+        private bool _hasOpticalCache;
         private Rectangle _optCardRect;
         private Rectangle _optBodyRect;
         private string _optThemeId;
@@ -1490,6 +1490,13 @@ namespace DeskFences
         internal int LastCornerRadius { get { return _lastCornerR > 0 ? _lastCornerR : 4; } }
         internal int SyncSetWindowPosCount { get; private set; }
         internal int AttachCount { get; private set; }
+        internal bool HasPaintDib { get { return _paintDib != null && _paintDib.IsReady; } }
+        internal int PaintDibWidth { get { return _paintSrcW; } }
+        internal int PaintDibHeight { get { return _paintSrcH; } }
+        internal Color SamplePaintDibPixel(int x, int y)
+        {
+            return _paintDib != null ? _paintDib.SamplePixel(x, y) : Color.Empty;
+        }
 
         public FenceBackdropForm()
         {
@@ -1551,7 +1558,7 @@ namespace DeskFences
                         g.DrawImage(opticalBmp, new Rectangle(0, 0, dstW, dstH), 0, 0, opticalBmp.Width, opticalBmp.Height, GraphicsUnit.Pixel, ia);
                     }
                 }
-            }))
+            }, true))
             {
                 // Stamp exact 1:1 bottom-left & bottom-right rounded corner cutouts to RGB(0,0,0) hardware colorkey
                 _paintDib.ApplyBottomRoundedColorKey(dstW, dstH, cornerRadius);
@@ -1581,7 +1588,7 @@ namespace DeskFences
                 }
                 if (_useGrain)
                     g.FillRectangle(FrostedGlassTexture.GetBrush(), r);
-            }))
+            }, true))
             {
                 _paintDib.ApplyBottomRoundedColorKey(w, h, cornerRadius);
                 _paintSrcW = w;
@@ -1862,52 +1869,51 @@ namespace DeskFences
             if (hasOptical)
             {
                 int targetDownscale = isAnimating ? 4 : 1;
-                bool cacheValid = _opticalBmp != null &&
+                bool cacheValid = _hasOpticalCache &&
+                    !cornerChanged &&
+                    !_hasInPlaceCrop &&
+                    _paintSrcW == w &&
+                    _paintSrcH == h &&
+                    _paintDib != null &&
+                    _paintDib.IsReady &&
                     _optCardRect == cardScreenRect &&
                     _optBodyRect == bodyScreenRect &&
                     _optThemeId == theme.Id &&
                     _optOpacityPct == opacityPercent &&
                     _optSurfaceGen == opticalSurface.Generation &&
                     _optDownscale == targetDownscale;
-                // Always render exact world-coordinate-locked optical glass (at ultra-fast 1/4-res ~0.5-0.7ms
-                // during squeeze/resize animation, and crisp 1:1 native resolution on settle!) uploaded at
-                // exact 1:1 size with hardware LWA_COLORKEY bottom rounded corners (ZERO SetWindowRgn, ZERO black corners!).
+                // Render optical slice straight into _paintDib and dispose transient Bitmap immediately
+                // (eliminates ~8-12 MB of duplicate idle GDI+ Bitmaps across all icon fences!).
                 if (!cacheValid)
                 {
                     Rectangle localSlice = new Rectangle(
                         bodyScreenRect.X - cardScreenRect.X,
                         bodyScreenRect.Y - cardScreenRect.Y,
                         w, h);
-                    Bitmap nextBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                        opticalSurface, cardScreenRect, localSlice, cr + 1, theme, opacityPercent, dpiScale, false, true, targetDownscale);
-                    if (nextBmp != null)
+                    using (Bitmap nextBmp = LiquidGlassOpticalEngine.RenderCardSlice(
+                        opticalSurface, cardScreenRect, localSlice, cr + 1, theme, opacityPercent, dpiScale, false, true, targetDownscale))
                     {
-                        if (_opticalBmp != null) _opticalBmp.Dispose();
-                        _opticalBmp = nextBmp;
-                        _optCardRect = cardScreenRect;
-                        _optBodyRect = bodyScreenRect;
-                        _optThemeId = theme.Id;
-                        _optOpacityPct = opacityPercent;
-                        _optSurfaceGen = opticalSurface.Generation;
-                        _optDownscale = targetDownscale;
-                        UploadOpticalToPaintDib(_opticalBmp, w, h, cr);
-                        _lastCornerR = cr;
-                        opticalUpdated = true;
+                        if (nextBmp != null)
+                        {
+                            UploadOpticalToPaintDib(nextBmp, w, h, cr);
+                            _hasOpticalCache = true;
+                            _optCardRect = cardScreenRect;
+                            _optBodyRect = bodyScreenRect;
+                            _optThemeId = theme.Id;
+                            _optOpacityPct = opacityPercent;
+                            _optSurfaceGen = opticalSurface.Generation;
+                            _optDownscale = targetDownscale;
+                            _lastCornerR = cr;
+                            opticalUpdated = true;
+                        }
                     }
-                }
-                else if (cornerChanged || _hasInPlaceCrop || _paintSrcW != w || _paintSrcH != h || _paintDib == null || !_paintDib.IsReady)
-                {
-                    UploadOpticalToPaintDib(_opticalBmp, w, h, cr);
-                    _lastCornerR = cr;
-                    opticalUpdated = true;
                 }
             }
             else
             {
-                if (_opticalBmp != null)
+                if (_hasOpticalCache)
                 {
-                    _opticalBmp.Dispose();
-                    _opticalBmp = null;
+                    _hasOpticalCache = false;
                     _optDownscale = 0;
                     opticalUpdated = true;
                 }
@@ -1981,25 +1987,6 @@ namespace DeskFences
         {
             if (Width <= 0 || Height <= 0) return;
             Rectangle r = new Rectangle(0, 0, Width, Height);
-            if (_opticalBmp != null)
-            {
-                e.Graphics.CompositingMode = CompositingMode.SourceCopy;
-                if (_opticalBmp.Width == Width && _opticalBmp.Height == Height)
-                {
-                    e.Graphics.DrawImageUnscaled(_opticalBmp, 0, 0);
-                }
-                else
-                {
-                    e.Graphics.InterpolationMode = InterpolationMode.Bilinear;
-                    e.Graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                    using (var ia = new ImageAttributes())
-                    {
-                        ia.SetWrapMode(WrapMode.TileFlipXY);
-                        e.Graphics.DrawImage(_opticalBmp, r, 0, 0, _opticalBmp.Width, _opticalBmp.Height, GraphicsUnit.Pixel, ia);
-                    }
-                }
-                return;
-            }
             using (LinearGradientBrush b = new LinearGradientBrush(r, _topColor, _botColor, 90f))
             {
                 b.InterpolationColors = new ColorBlend(3)
@@ -2017,11 +2004,7 @@ namespace DeskFences
         {
             if (disposing)
             {
-                if (_opticalBmp != null)
-                {
-                    _opticalBmp.Dispose();
-                    _opticalBmp = null;
-                }
+                _hasOpticalCache = false;
                 if (_paintDib != null)
                 {
                     _paintDib.Dispose();
@@ -2326,19 +2309,85 @@ namespace DeskFences
                 _renamePopup = null;
         }
 
-        internal void OnWidgetTick()
+        internal bool NeedsWidgetRefreshOnReveal { get; set; }
+
+        internal void OnWidgetTick(bool occluded = false)
         {
             if (IsDisposed || !IsHandleCreated || !_desktopVisible || !Config.IsWidgetCard || IsInteracting)
                 return;
+            string kind = CardKinds.Normalize(Config.CardKind);
+            if (occluded)
+            {
+                // When completely covered by a maximized foreground app (e.g. browser/IDE/video/game),
+                // skip GDI+ rendering & DWM UpdateLayeredWindow uploads! Only keep running Pomodoro countdowns ticking.
+                if (kind == CardKinds.SysMon)
+                {
+                    NeedsWidgetRefreshOnReveal = true;
+                    return;
+                }
+                if (kind == CardKinds.Clock && (_widgetState == null || !_widgetState.PomodoroRunning))
+                {
+                    NeedsWidgetRefreshOnReveal = true;
+                    return;
+                }
+            }
             string toastTitle, toastBody;
             bool needRedraw = DesktopWidgetRenderer.TickOneSecond(Config, _widgetState, out toastTitle, out toastBody);
             if (!string.IsNullOrEmpty(toastTitle))
             {
-                _manager.SaveConfig();
-                _manager.ShowWidgetToast(toastTitle, toastBody);
+                if (_manager != null)
+                {
+                    _manager.SaveConfig();
+                    _manager.ShowWidgetToast(toastTitle, toastBody);
+                }
             }
             if (needRedraw)
-                RedrawLayeredSurface();
+            {
+                if (occluded)
+                    NeedsWidgetRefreshOnReveal = true;
+                else
+                {
+                    NeedsWidgetRefreshOnReveal = false;
+                    RedrawLayeredSurface();
+                }
+            }
+        }
+
+        internal void RefreshWidgetOnRevealIfNeeded()
+        {
+            if (!NeedsWidgetRefreshOnReveal || IsDisposed || !IsHandleCreated || !_desktopVisible || !Config.IsWidgetCard || IsInteracting)
+                return;
+            NeedsWidgetRefreshOnReveal = false;
+            if (CardKinds.Normalize(Config.CardKind) == CardKinds.SysMon)
+                SystemTelemetrySampler.Sample(true);
+            RedrawLayeredSurface();
+        }
+
+        internal bool HasLayeredDib { get { return _layeredDib != null && _layeredDib.IsReady; } }
+        internal bool HasDragPreWarm { get { return _dragPreWarm != null; } }
+
+        internal int TrimIdleMemory(long nowMs)
+        {
+            int trimmed = 0;
+            if (_dragPreWarm != null && !IsInteracting && (nowMs - _dragPreWarm.CapturedAtMs) > 12000)
+            {
+                ClearDragPreWarm();
+                trimmed++;
+            }
+            bool isLiveTickingWidget = Config != null && Config.IsWidgetCard &&
+                (CardKinds.Normalize(Config.CardKind) == CardKinds.Clock ||
+                 CardKinds.Normalize(Config.CardKind) == CardKinds.SysMon);
+            if (!isLiveTickingWidget && !IsInteracting && !IsAnimating && !_isDragSurfaceActive &&
+                (_hoverFxTimer == null || !_hoverFxTimer.Enabled) &&
+                _layeredDib != null && (nowMs - _lastLayeredDrawMs) > 15000)
+            {
+                // UpdateLayeredWindow already uploaded pixels into DWM's compositor surface;
+                // release the idle GDI DIB section to keep RAM lean (~1.5 MB freed per stationary fence).
+                _layeredDib.Dispose();
+                _layeredDib = null;
+                trimmed++;
+            }
+            return trimmed;
         }
 
         // Smooth frame-rate-independent critically damped 2nd-order spring animation
@@ -2368,6 +2417,7 @@ namespace DeskFences
         private int _widgetOptSurfaceGen;
         private int _widgetOptDownscale;
         private NativeMethods.ReusableLayeredDib _layeredDib;
+        private long _lastLayeredDrawMs;
         private ContextMenuStrip _activeContextMenu;
         private int _lastMenuClosedTickMs = int.MinValue;
         private bool _hasOldSlotGlassBridge;
@@ -4037,6 +4087,7 @@ namespace DeskFences
             if (_manager != null && _manager.IsWinDDiagActive)
                 _manager.RecordWinDDiag("REDRAW title=" + (Config != null ? Config.Title : "?") + " fast=" + (fastAnim ? 1 : 0));
             _lastLayeredWasFastAnim = fastAnim;
+            if (_manager != null) _lastLayeredDrawMs = _manager.SessionElapsedMs;
             if (_layeredDib == null) _layeredDib = new NativeMethods.ReusableLayeredDib();
             bool ok = _layeredDib.DrawAndPresent(
                 Handle,

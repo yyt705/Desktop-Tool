@@ -391,16 +391,17 @@ namespace DeskFences
         private IntPtr _mouseHook = IntPtr.Zero;
         private NativeMethods.WinEventDelegate _winEventProc;
         private IntPtr _winEventHook = IntPtr.Zero;
+        private IntPtr _createWinEventHook = IntPtr.Zero;
         private IntPtr _menuWinEventHook = IntPtr.Zero;
         private IntPtr _burstWinEventHook = IntPtr.Zero;
         private uint _desktopHookPid;
         private uint _desktopHookTid;
         private NativeMethods.WinEventDelegate _fgWinEventProc;
         private IntPtr _fgWinEventHook = IntPtr.Zero;
-        private NativeMethods.WinEventDelegate _reorderWinEventProc;
-        private IntPtr _reorderWinEventHook = IntPtr.Zero;
         private NativeMethods.WinEventDelegate _minWinEventProc;
         private IntPtr _minWinEventHook = IntPtr.Zero;
+        private readonly Dictionary<IntPtr, FenceChromeForm> _zOrderCheckScratch = new Dictionary<IntPtr, FenceChromeForm>(16);
+        private long _lastIdleTrimMs;
         private Timer _zOrderRepairTimer;
         private Timer _winDBurstTimer;
         private double _winDBurstUntilMs = -1;
@@ -2527,8 +2528,9 @@ namespace DeskFences
                 _desktopHookTid = tid;
 
                 _winEventProc = OnDesktopWinEvent;
-                // Narrow permanent Explorer desktop hooks (NEVER permanently hook EVENT_OBJECT_LOCATIONCHANGE or
-                // EVENT_OBJECT_STATECHANGE at rest, eliminating hundreds of idle context switches/sec!):
+                // Ultra-narrow permanent Explorer desktop hooks (ONLY MENUEND..MENUPOPUPSTART, OBJECT_CREATE,
+                // and OBJECT_REORDER on the desktop thread — zero idle DESTROY/SHOW/HIDE/LOCATIONCHANGE wakeups
+                // and zero cross-199-thread Explorer reorder storms!).
                 _menuWinEventHook = NativeMethods.SetWinEventHook(
                     NativeMethods.EVENT_SYSTEM_MENUEND,
                     NativeMethods.EVENT_SYSTEM_MENUPOPUPSTART,
@@ -2538,8 +2540,17 @@ namespace DeskFences
                     tid,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
-                _winEventHook = NativeMethods.SetWinEventHook(
+                _createWinEventHook = NativeMethods.SetWinEventHook(
                     NativeMethods.EVENT_OBJECT_CREATE,
+                    NativeMethods.EVENT_OBJECT_CREATE,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    pid,
+                    tid,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+                _winEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_OBJECT_REORDER,
                     NativeMethods.EVENT_OBJECT_REORDER,
                     IntPtr.Zero,
                     _winEventProc,
@@ -2556,18 +2567,6 @@ namespace DeskFences
                     IntPtr.Zero,
                     _fgWinEventProc,
                     0,
-                    0,
-                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
-
-                // Explorer-scoped desktop shell reorder hook: catches Explorer's Win+D top-level desktop reorder
-                // WITHOUT subscribing to global (pid=0) EVENT_OBJECT_REORDER storms from Chrome/Electron/VSCode!
-                _reorderWinEventProc = OnDesktopReorderWinEvent;
-                _reorderWinEventHook = NativeMethods.SetWinEventHook(
-                    NativeMethods.EVENT_OBJECT_REORDER,
-                    NativeMethods.EVENT_OBJECT_REORDER,
-                    IntPtr.Zero,
-                    _reorderWinEventProc,
-                    pid,
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
@@ -2595,7 +2594,7 @@ namespace DeskFences
                 try
                 {
                     _burstWinEventHook = NativeMethods.SetWinEventHook(
-                        NativeMethods.EVENT_OBJECT_FOCUS,
+                        NativeMethods.EVENT_OBJECT_SHOW,
                         NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
                         IntPtr.Zero,
                         _winEventProc,
@@ -2620,6 +2619,11 @@ namespace DeskFences
                 try { NativeMethods.UnhookWinEvent(_menuWinEventHook); } catch { }
                 _menuWinEventHook = IntPtr.Zero;
             }
+            if (_createWinEventHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWinEvent(_createWinEventHook); } catch { }
+                _createWinEventHook = IntPtr.Zero;
+            }
             if (_winEventHook != IntPtr.Zero)
             {
                 try { NativeMethods.UnhookWinEvent(_winEventHook); } catch { }
@@ -2631,11 +2635,6 @@ namespace DeskFences
             {
                 try { NativeMethods.UnhookWinEvent(_fgWinEventHook); } catch { }
                 _fgWinEventHook = IntPtr.Zero;
-            }
-            if (_reorderWinEventHook != IntPtr.Zero)
-            {
-                try { NativeMethods.UnhookWinEvent(_reorderWinEventHook); } catch { }
-                _reorderWinEventHook = IntPtr.Zero;
             }
             if (_minWinEventHook != IntPtr.Zero)
             {
@@ -2732,28 +2731,6 @@ namespace DeskFences
             }
         }
 
-        private void OnDesktopReorderWinEvent(
-            IntPtr hWinEventHook,
-            uint eventType,
-            IntPtr hwnd,
-            int idObject,
-            int idChild,
-            uint dwEventThread,
-            uint dwmsEventTime)
-        {
-            if (hWinEventHook != _reorderWinEventHook || _exiting || !DesktopReady || _forms.Count == 0)
-                return;
-            if (_isMutatingFence || _isDrawingRegion) return;
-            // React only to top-level desktop window reorders (ignore ListView/control child item reorders)
-            if (idObject != 0) return;
-            IntPtr rootDesktop = NativeMethods.GetDesktopWindow();
-            if (hwnd != IntPtr.Zero && hwnd != rootDesktop && hwnd != _controller.DesktopOwner && hwnd != _controller.DefView)
-                return;
-            if (IsWinDDiagActive)
-                RecordWinDDiag("REORDER hwnd=" + DescribeWindowBrief(hwnd));
-            EnsureChromeAboveDesktop(false, "reorder");
-        }
-
         private void OnMinimizeWinEvent(
             IntPtr hWinEventHook,
             uint eventType,
@@ -2768,7 +2745,9 @@ namespace DeskFences
             if (_isMutatingFence || _isDrawingRegion) return;
             if (IsWinDDiagActive)
                 RecordWinDDiag("MIN evt=" + (eventType == NativeMethods.EVENT_SYSTEM_MINIMIZESTART ? "START" : "END") + " hwnd=" + DescribeWindowBrief(hwnd));
+            SyncWatchTimerInterval(true);
             EnsureChromeAboveDesktop(false, "min");
+            RefreshRevealedWidgetsIfNeeded();
             ScheduleZOrderRepairFollowUp(false);
         }
 
@@ -2799,11 +2778,17 @@ namespace DeskFences
             if (IsWinDDiagActive)
                 RecordWinDDiag("FG hwnd=" + DescribeWindowBrief(hwnd) + " isDesk=" + (isDesktopFg ? 1 : 0));
 
+            if (isDesktopFg)
+                SyncWatchTimerInterval(true);
+
             // Repair ONLY windows that actually slipped out of Z-order (never force-churn already-aligned
             // fences, avoiding any 1-frame flicker during Win+D's atomic owned-window raise).
             EnsureChromeAboveDesktop(false, isDesktopFg ? "fgDesk" : "fgApp");
             if (isDesktopFg)
+            {
                 StartWinDBurstWatch(95.0);
+                RefreshRevealedWidgetsIfNeeded();
+            }
             ScheduleZOrderRepairFollowUp(isDesktopFg);
         }
 
@@ -3222,7 +3207,8 @@ namespace DeskFences
             int behindCnt = 0, aboveAppCnt = 0, minCnt = 0, hidCnt = 0, ownOkCnt = 0, bdTouch = 0;
             IntPtr firstBlocker = IntPtr.Zero;
             List<FenceChromeForm> batchLift = null;
-            Dictionary<IntPtr, FenceChromeForm> remaining = null;
+            var remaining = _zOrderCheckScratch ?? new Dictionary<IntPtr, FenceChromeForm>(_forms.Count);
+            remaining.Clear();
             foreach (var form in _forms.Values)
             {
                 if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting)
@@ -3250,14 +3236,13 @@ namespace DeskFences
                 }
                 else
                 {
-                    if (remaining == null) remaining = new Dictionary<IntPtr, FenceChromeForm>(_forms.Count);
                     remaining[form.Handle] = form;
                 }
             }
 
             // Single-pass O(local_distance) Z-order verification around DesktopOwner for ALL forms at once:
             // replaces O(F * 1500) redundant GetWindow + DWM ALPC IPC walks!
-            if (remaining != null && remaining.Count > 0)
+            if (remaining.Count > 0)
             {
                 // Pass 1: Walk DOWNWARD from owner (usually 0-5 windows at bottom of Z-order) -> catch behind-desktop cards!
                 IntPtr down = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDNEXT);
@@ -3405,7 +3390,7 @@ namespace DeskFences
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (hWinEventHook != _winEventHook && hWinEventHook != _menuWinEventHook && hWinEventHook != _burstWinEventHook) return;
+            if (hWinEventHook != _winEventHook && hWinEventHook != _createWinEventHook && hWinEventHook != _menuWinEventHook && hWinEventHook != _burstWinEventHook) return;
             if (eventType == NativeMethods.EVENT_SYSTEM_MENUEND)
             {
                 _highlightedItem = null;
@@ -3682,6 +3667,7 @@ namespace DeskFences
             if (!DesktopReady || _isMutatingFence || _isDrawingRegion || _forms.Count == 0) return;
             _desktopDirty = true;
             _burstUntilMs = _sessionClock.ElapsedMilliseconds + 450;
+            SyncWatchTimerInterval(true);
             SyncBurstWinEventHook(true);
             if (!_burstWatchTimer.Enabled)
                 _burstWatchTimer.Start();
@@ -5128,14 +5114,67 @@ namespace DeskFences
                 _widgetTimer.Stop();
         }
 
+        internal static bool IsRectOccludedByForegroundRect(Rectangle cardBounds, Rectangle fgRect)
+        {
+            if (cardBounds.Width <= 0 || cardBounds.Height <= 0 || fgRect.Width <= 0 || fgRect.Height <= 0)
+                return false;
+            // Shrink card check by 2px margin for subtle window shadow tolerance
+            return fgRect.Left <= cardBounds.Left + 2 &&
+                   fgRect.Top <= cardBounds.Top + 2 &&
+                   fgRect.Right >= cardBounds.Right - 2 &&
+                   fgRect.Bottom >= cardBounds.Bottom - 2;
+        }
+
+        private bool TryGetForegroundOccluderRect(out Rectangle fgRect)
+        {
+            fgRect = Rectangle.Empty;
+            if (!_controller.IsOutOfProcessHost()) return false;
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero || fg == _controller.DesktopOwner || fg == _controller.DefView || fg == _controller.ListView)
+                return false;
+            if (!IsExternalNormalAppWindow(fg, IsOwnOverlayWindow))
+                return false;
+            NativeMethods.RECT rc;
+            if (!NativeMethods.GetWindowRect(fg, out rc) || rc.Right <= rc.Left || rc.Bottom <= rc.Top)
+                return false;
+            // Shrink by 8px horizontally / bottom for Win11 invisible DWM resize borders so non-maximized
+            // windows right near a card edge never falsely mark it occluded.
+            fgRect = Rectangle.FromLTRB(rc.Left + 8, rc.Top + 2, rc.Right - 8, rc.Bottom - 8);
+            return fgRect.Width > 0 && fgRect.Height > 0;
+        }
+
+        private void RefreshRevealedWidgetsIfNeeded()
+        {
+            if (_exiting || !DesktopReady || _fencesHiddenByUser || !_lastDesktopVisible || _forms == null || _forms.Count == 0)
+                return;
+            Rectangle fgRect;
+            bool hasOccluder = TryGetForegroundOccluderRect(out fgRect);
+            foreach (var form in _forms.Values)
+            {
+                if (form == null || form.IsDisposed || !form.Config.IsWidgetCard || !form.NeedsWidgetRefreshOnReveal)
+                    continue;
+                if (!hasOccluder || !IsRectOccludedByForegroundRect(form.Bounds, fgRect))
+                    form.RefreshWidgetOnRevealIfNeeded();
+            }
+        }
+
         private void OnWidgetTimerTick(object sender, EventArgs e)
         {
             if (_exiting || !DesktopReady || _fencesHiddenByUser || !_lastDesktopVisible || _isMutatingFence || _isEnforcing)
                 return;
+            Rectangle fgRect;
+            bool hasOccluder = TryGetForegroundOccluderRect(out fgRect);
             foreach (var form in _forms.Values.ToList())
             {
-                if (form != null && !form.IsDisposed && form.Config.IsWidgetCard)
-                    form.OnWidgetTick();
+                if (form == null || form.IsDisposed || !form.Config.IsWidgetCard)
+                    continue;
+                bool occluded = hasOccluder && IsRectOccludedByForegroundRect(form.Bounds, fgRect);
+                bool wasPendingReveal = !occluded && form.NeedsWidgetRefreshOnReveal;
+                if (wasPendingReveal && CardKinds.Normalize(form.Config.CardKind) == CardKinds.SysMon)
+                    SystemTelemetrySampler.Sample(true);
+                form.OnWidgetTick(occluded);
+                if (wasPendingReveal && form.NeedsWidgetRefreshOnReveal)
+                    form.RefreshWidgetOnRevealIfNeeded();
             }
         }
 
@@ -6609,6 +6648,32 @@ namespace DeskFences
             EnforceAllRules(false, false);
         }
 
+        internal void SyncWatchTimerInterval(bool activeDesktop)
+        {
+            if (_watchTimer == null || _exiting) return;
+            int desired = activeDesktop ? 350 : 1500;
+            if (_watchTimer.Interval != desired)
+                _watchTimer.Interval = desired;
+        }
+
+        private bool IsForegroundDesktopShell()
+        {
+            if (!_controller.IsOutOfProcessHost()) return true;
+            IntPtr fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return true;
+            if (fg == _controller.DesktopOwner || fg == _controller.DefView || fg == _controller.ListView)
+                return true;
+            if (IsOwnOverlayWindow(fg)) return true;
+            var sb = new System.Text.StringBuilder(64);
+            if (NativeMethods.GetClassName(fg, sb, sb.Capacity) > 0)
+            {
+                string cls = sb.ToString();
+                return cls == "Progman" || cls == "WorkerW" || cls == "SHELLDLL_DefView" ||
+                       cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd";
+            }
+            return false;
+        }
+
         private void OnWatchTimerTick(object sender, EventArgs e)
         {
             if (_exiting) return;
@@ -6620,7 +6685,19 @@ namespace DeskFences
             RetryPendingSave();
             FlushWinDDiagIfDue(false);
             RefreshDesktopHostHandles(false);
-            foreach (var form in _forms.Values.ToList()) form.RecoverMissedMouseUp();
+            bool anyInteracting = false;
+            foreach (var form in _forms.Values)
+            {
+                if (form != null && !form.IsDisposed && form.IsInteracting)
+                {
+                    anyInteracting = true;
+                    break;
+                }
+            }
+            if (anyInteracting)
+            {
+                foreach (var form in _forms.Values.ToList()) form.RecoverMissedMouseUp();
+            }
             if (_displaySwitchPending) return;
             if (!DesktopReady || _isMutatingFence || _isEnforcing || _isAnimatingIcons || _isDrawingRegion || _forms.Count == 0)
                 return;
@@ -6677,6 +6754,20 @@ namespace DeskFences
                 }
             }
 
+            // Periodic idle memory trimmer: evicts expired >12s hover pre-warm bitmaps, idle stationary
+            // chrome DIB sections (>15s), and idle decoded 4K wallpaper bitmaps (>30s) -> keeps RAM ultra-lean!
+            if ((nowMs - _lastIdleTrimMs) >= 25000)
+            {
+                _lastIdleTrimMs = nowMs;
+                foreach (var form in _forms.Values)
+                {
+                    if (form != null && !form.IsDisposed)
+                        form.TrimIdleMemory(nowMs);
+                }
+                if (_controller.IsOutOfProcessHost())
+                    DesktopWallpaperCache.TrimIdleDecodedImageCache(30);
+            }
+
             bool guardActive = _expectedSwitchCells != null && nowMs <= _postSwitchGuardUntilMs;
             bool activeTracking = guardActive
                 || _desktopMenu.FenceId != null
@@ -6689,7 +6780,12 @@ namespace DeskFences
                 || (!string.IsNullOrEmpty(_recentRightClickFenceId) && _recentRightClickMs >= 0 && (nowMs - _recentRightClickMs) <= 12000)
                 || nowMs <= _burstUntilMs;
             SyncBurstWinEventHook(needBurstHook);
-            bool periodicCheck = (nowMs - _lastFullScanMs) >= 10000;
+
+            bool desktopFg = IsForegroundDesktopShell();
+            SyncWatchTimerInterval(desktopFg || activeTracking || needBurstHook || _desktopDirty);
+
+            long driftIntervalMs = desktopFg ? 10000 : 30000;
+            bool periodicCheck = (nowMs - _lastFullScanMs) >= driftIntervalMs;
             if (!_desktopDirty && !activeTracking)
             {
                 if (!periodicCheck) return;

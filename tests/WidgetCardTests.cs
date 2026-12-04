@@ -2364,10 +2364,11 @@ namespace DeskFences
                         var theme = FenceTheme.Resolve(iconCfg);
                         Rectangle bodyRect = new Rectangle(cardRect.X + 1, cardRect.Y + iconForm.HeaderHeight, cardRect.Width - 2, cardRect.Height - iconForm.HeaderHeight - 1);
                         backdrop.SyncVisuals(cardRect, bodyRect, theme, iconCfg.EffectiveOpacityPercent, theme.GetCornerRadius(1f) - 1, 1f, false, gotBlue);
-                        var bdBmpField = typeof(FenceBackdropForm).GetField("_opticalBmp", Instance);
-                        Bitmap bdBmpBlue = (Bitmap)bdBmpField.GetValue(backdrop);
-                        Check(bdBmpBlue != null, "FenceBackdropForm must render optical glass bitmap over blue wallpaper.");
-                        bdBlue = bdBmpBlue.GetPixel(bdBmpBlue.Width / 2, bdBmpBlue.Height / 2);
+                        Check(typeof(FenceBackdropForm).GetField("_opticalBmp", Instance) == null,
+                            "FenceBackdropForm must NOT keep a duplicate _opticalBmp alongside _paintDib.");
+                        Check(backdrop.HasPaintDib && backdrop.PaintDibWidth > 0 && backdrop.PaintDibHeight > 0,
+                            "FenceBackdropForm must render optical glass directly into _paintDib over blue wallpaper.");
+                        bdBlue = backdrop.SamplePaintDibPixel(backdrop.PaintDibWidth / 2, backdrop.PaintDibHeight / 2);
                         Check(hdrBlue.B > hdrBlue.R + 20 && widBlue.B > widBlue.R + 20 && bdBlue.B > bdBlue.R + 20,
                             string.Format("Before wallpaper switch, header/widget/backdrop must reflect blue wallpaper! hdr={0} wid={1} bd={2}", hdrBlue, widBlue, bdBlue));
 
@@ -2395,9 +2396,9 @@ namespace DeskFences
                             widOrange = b.GetPixel(150, cardRect.Height - 24);
                         }
                         backdrop.SyncVisuals(cardRect, bodyRect, theme, iconCfg.EffectiveOpacityPercent, theme.GetCornerRadius(1f) - 1, 1f, false, gotOrange);
-                        Bitmap bdBmpOrange = (Bitmap)bdBmpField.GetValue(backdrop);
-                        Check(bdBmpOrange != null, "FenceBackdropForm must re-render optical glass bitmap after Generation bump.");
-                        bdOrange = bdBmpOrange.GetPixel(bdBmpOrange.Width / 2, bdBmpOrange.Height / 2);
+                        Check(backdrop.HasPaintDib && backdrop.PaintDibWidth > 0 && backdrop.PaintDibHeight > 0,
+                            "FenceBackdropForm must re-render optical glass into _paintDib after Generation bump.");
+                        bdOrange = backdrop.SamplePaintDibPixel(backdrop.PaintDibWidth / 2, backdrop.PaintDibHeight / 2);
                         Check(hdrOrange.R > hdrOrange.B + 20 && widOrange.R > widOrange.B + 20 && bdOrange.R > bdOrange.B + 20,
                             string.Format("After wallpaper switch, header/widget/backdrop MUST reflect new orange wallpaper (ZERO stale blue cache)! hdr={0} wid={1} bd={2}",
                                 hdrOrange, widOrange, bdOrange));
@@ -3316,6 +3317,113 @@ namespace DeskFences
                 Check(zCtrl.TryRefreshSelectionInPlace(snap), "TryRefreshSelectionInPlace must succeed when count and positions are unchanged.");
                 Check(!snap[0].Selected && snap[1].Selected && snap[2].Selected && zCtrl.FullScanCount == fullScansBefore,
                     "TryRefreshSelectionInPlace must accurately update Selected flags with ZERO FullScanCount increment.");
+
+                // 6. v1.22.4 4K Optical Surface Downscale + LOH Cap + Decoded Image Cache Trim
+                using (var wp4k = new Bitmap(3840, 2400, PixelFormat.Format24bppRgb))
+                {
+                    using (var g4k = Graphics.FromImage(wp4k))
+                        g4k.Clear(Color.FromArgb(255, 62, 132, 208));
+                    var surf4k = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wp4k, new Rectangle(0, 0, 1536, 960));
+                    Check(surf4k != null && surf4k.Scale >= 3 && surf4k.Width <= 1280 && surf4k.Height <= 800,
+                        string.Format("4K wallpaper optical surface must downscale to <=1280x800 (got scale={0}, {1}x{2}).",
+                            surf4k != null ? surf4k.Scale : 0, surf4k != null ? surf4k.Width : 0, surf4k != null ? surf4k.Height : 0));
+                    long totalOpticalBytes = (long)surf4k.SharpBgr.Length + surf4k.CrystalBgr.Length + surf4k.BlurBgr.Length;
+                    Check(totalOpticalBytes < 10 * 1024 * 1024,
+                        "4K optical pyramid total LOH footprint must stay under 10 MB (got " + totalOpticalBytes + " bytes).");
+                    Check(surf4k.SharpBgr[0] > 180 && surf4k.BlurBgr[0] > 180,
+                        "In-place sharpBgr & downscaled blurBgr must preserve exact BGR wallpaper color.");
+                }
+                DesktopWallpaperCache.ClearDecodedImagesKeepCalibration();
+                Check(DesktopWallpaperCache.CachedImageCount == 0,
+                    "ClearDecodedImagesKeepCalibration must leave zero decoded wallpaper bitmaps in cache.");
+                Check(DesktopWallpaperCache.TrimIdleDecodedImageCache(0) == 0 && DesktopWallpaperCache.CachedImageCount == 0,
+                    "TrimIdleDecodedImageCache must safely evict idle decoded bitmaps.");
+
+                // 7. v1.22.4 Exact-Size ReusableLayeredDib (eliminates +64..+127px backdrop DIB bloat)
+                using (var exactDib = new NativeMethods.ReusableLayeredDib())
+                {
+                    Check(exactDib.EnsureCapacity(320, 240, true) &&
+                          exactDib.CapacityWidth == 320 && exactDib.CapacityHeight == 240,
+                        "Exact-size ReusableLayeredDib must allocate exact requested dimensions with zero over-allocation.");
+                    Check(exactDib.EnsureCapacity(160, 120, true) &&
+                          exactDib.CapacityWidth == 160 && exactDib.CapacityHeight == 120,
+                        "Exact-size ReusableLayeredDib must shrink when resized down by >64px.");
+                }
+
+                // 8. v1.22.4 Idle Memory Trimmer (evicts expired >12s _dragPreWarm & >15s stationary icon _layeredDib)
+                var fClk = new FenceConfig { Id = "z_clk", Title = "时钟", CardKind = CardKinds.Clock, OuterCol = 0, OuterRow = 4, OuterCols = 4, OuterRows = 3, ThemeId = "acrylic_auto", GlassOpacityPercent = 55 };
+                zCfg.Fences.Add(fClk);
+                using (var icoTrim = new FenceChromeForm(zMgr, fIcon))
+                using (var clkTrim = new FenceChromeForm(zMgr, fClk))
+                using (var sysTrim = new FenceChromeForm(zMgr, fSys))
+                {
+                    icoTrim.Bounds = new Rectangle(40, 40, 260, 200);
+                    clkTrim.Bounds = new Rectangle(320, 40, 260, 200);
+                    sysTrim.Bounds = new Rectangle(600, 40, 260, 200);
+                    icoTrim.Show();
+                    clkTrim.Show();
+                    sysTrim.Show();
+                    icoTrim.RedrawLayeredSurface();
+                    clkTrim.RedrawLayeredSurface();
+                    sysTrim.RedrawLayeredSurface();
+                    Application.DoEvents();
+
+                    // Inject stale DragPreWarm (age > 12s) and old _lastLayeredDrawMs (> 15s ago)
+                    var preWarmType = typeof(FenceChromeForm).GetNestedType("DragPreWarm", Instance);
+                    object preWarm = Activator.CreateInstance(preWarmType);
+                    preWarmType.GetField("CapturedAtMs").SetValue(preWarm, 1000L);
+                    preWarmType.GetField("Layer").SetValue(preWarm, new Bitmap(32, 32, PixelFormat.Format32bppPArgb));
+                    typeof(FenceChromeForm).GetField("_dragPreWarm", Instance).SetValue(icoTrim, preWarm);
+                    typeof(FenceChromeForm).GetField("_lastLayeredDrawMs", Instance).SetValue(icoTrim, 1000L);
+                    typeof(FenceChromeForm).GetField("_lastLayeredDrawMs", Instance).SetValue(clkTrim, 1000L);
+                    typeof(FenceChromeForm).GetField("_lastLayeredDrawMs", Instance).SetValue(sysTrim, 1000L);
+
+                    Check(icoTrim.HasLayeredDib && icoTrim.HasDragPreWarm, "Precondition: icon fence has layered DIB and stale pre-warm.");
+                    int trimmedIcon = icoTrim.TrimIdleMemory(25000L);
+                    Check(trimmedIcon >= 2 && !icoTrim.HasDragPreWarm && !icoTrim.HasLayeredDib,
+                        "TrimIdleMemory must dispose stale >12s _dragPreWarm and idle >15s stationary icon _layeredDib.");
+                    Check(clkTrim.TrimIdleMemory(25000L) == 0 && clkTrim.HasLayeredDib,
+                        "TrimIdleMemory must keep live ticking Clock _layeredDib allocated to avoid per-second GDI churn.");
+                    Check(sysTrim.TrimIdleMemory(25000L) == 0 && sysTrim.HasLayeredDib,
+                        "TrimIdleMemory must keep live ticking SysMon _layeredDib allocated to avoid per-2s GDI churn.");
+
+                    // 9. v1.22.4 Occlusion-Aware Widget Pausing + Pomodoro Continuity + Reveal Refresh
+                    Check(FenceManager.IsRectOccludedByForegroundRect(new Rectangle(40, 40, 300, 220), new Rectangle(0, 0, 1536, 912)),
+                        "Maximized foreground window must mark covered desktop widget occluded.");
+                    Check(!FenceManager.IsRectOccludedByForegroundRect(new Rectangle(40, 40, 300, 220), new Rectangle(240, 0, 1296, 912)),
+                        "Partially overlapping foreground window must NOT falsely mark visible widget occluded.");
+
+                    sysTrim.NeedsWidgetRefreshOnReveal = false;
+                    sysTrim.OnWidgetTick(true);
+                    Check(sysTrim.NeedsWidgetRefreshOnReveal,
+                        "Occluded SysMon tick must defer DWM redraw and flag NeedsWidgetRefreshOnReveal.");
+                    sysTrim.RefreshWidgetOnRevealIfNeeded();
+                    Check(!sysTrim.NeedsWidgetRefreshOnReveal,
+                        "RefreshWidgetOnRevealIfNeeded must immediately redraw and clear pending reveal flag.");
+
+                    clkTrim.WidgetState.PomodoroInitialized = true;
+                    clkTrim.WidgetState.PomodoroRunning = true;
+                    clkTrim.WidgetState.PomodoroTotalSec = 1500;
+                    clkTrim.WidgetState.PomodoroRemainingSec = 120;
+                    clkTrim.NeedsWidgetRefreshOnReveal = false;
+                    clkTrim.OnWidgetTick(true);
+                    Check(clkTrim.WidgetState.PomodoroRemainingSec == 119 && clkTrim.NeedsWidgetRefreshOnReveal,
+                        "Occluded Clock with running Pomodoro must keep counting down accurately while deferring DWM redraw.");
+                }
+
+                // 10. v1.22.4 Adaptive Idle Watch Timer + Removed 199-Thread Explorer Reorder Hook
+                Check(typeof(FenceManager).GetField("_reorderWinEventHook", Instance) == null,
+                    "Unused cross-thread Explorer _reorderWinEventHook must stay removed.");
+                using (var testWatchTimer = new Timer { Interval = 350 })
+                {
+                    typeof(FenceManager).GetField("_watchTimer", Instance).SetValue(zMgr, testWatchTimer);
+                    zMgr.SyncWatchTimerInterval(false);
+                    Check(testWatchTimer.Interval == 1500,
+                        "Background idle desktop must relax _watchTimer to 1500ms.");
+                    zMgr.SyncWatchTimerInterval(true);
+                    Check(testWatchTimer.Interval == 350,
+                        "Active desktop / user interaction must snap _watchTimer immediately back to 350ms.");
+                }
             }
         }
 

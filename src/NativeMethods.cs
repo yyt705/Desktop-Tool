@@ -691,15 +691,20 @@ namespace DeskFences
             public IntPtr Bits { get { return _bits; } }
             public bool IsReady { get { return !_disposed && _memDc != IntPtr.Zero && _hBitmap != IntPtr.Zero && _bits != IntPtr.Zero; } }
 
-            public bool EnsureCapacity(int width, int height)
+            public bool EnsureCapacity(int width, int height, bool exactSize = false)
             {
                 if (_disposed || width <= 0 || height <= 0) return false;
-                if (IsReady && width <= _capW && height <= _capH) return true;
+                if (IsReady && width <= _capW && height <= _capH &&
+                    (!exactSize || (width >= _capW - 64 && height >= _capH - 64)))
+                    return true;
 
-                int nextW = Math.Max(width, _capW);
-                int nextH = Math.Max(height, _capH);
-                if (width > _capW) nextW = ((width + 63) & ~63) + 64;
-                if (height > _capH) nextH = ((height + 63) & ~63) + 64;
+                int nextW = exactSize ? width : Math.Max(width, _capW);
+                int nextH = exactSize ? height : Math.Max(height, _capH);
+                if (!exactSize)
+                {
+                    if (width > _capW) nextW = ((width + 63) & ~63) + 64;
+                    if (height > _capH) nextH = ((height + 63) & ~63) + 64;
+                }
 
                 ReleaseGdi();
 
@@ -738,15 +743,26 @@ namespace DeskFences
                 }
             }
 
-            public bool Draw(int width, int height, Action<Graphics> drawAction)
+            public bool Draw(int width, int height, Action<Graphics> drawAction, bool exactSize = false)
             {
-                if (drawAction == null || !EnsureCapacity(width, height)) return false;
+                if (drawAction == null || !EnsureCapacity(width, height, exactSize)) return false;
                 using (var bmp = new Bitmap(width, height, _capW * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, _bits))
                 using (var g = Graphics.FromImage(bmp))
                 {
                     drawAction(g);
                 }
                 return true;
+            }
+
+            public Color SamplePixel(int x, int y)
+            {
+                if (!IsReady || x < 0 || y < 0 || x >= _capW || y >= _capH) return Color.Empty;
+                int off = (y * _capW + x) * 4;
+                byte b = Marshal.ReadByte(_bits, off);
+                byte g = Marshal.ReadByte(_bits, off + 1);
+                byte r = Marshal.ReadByte(_bits, off + 2);
+                byte a = Marshal.ReadByte(_bits, off + 3);
+                return Color.FromArgb(a, r, g, b);
             }
 
             public bool DrawAndPresent(IntPtr hwnd, int x, int y, int width, int height, Action<Graphics> drawAction)

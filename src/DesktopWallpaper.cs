@@ -69,6 +69,7 @@ namespace DeskFences
             public string Path;
             public long LastWriteUtcTicks;
             public long FileLength;
+            public long LastAccessUtcTicks;
             public Bitmap Image;
         }
 
@@ -148,6 +149,62 @@ namespace DeskFences
             new Dictionary<string, CachedImage>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<string, CachedCalibration> CalibrationCache =
             new Dictionary<string, CachedCalibration>(StringComparer.OrdinalIgnoreCase);
+
+        internal static int CachedImageCount
+        {
+            get { lock (CacheLock) return ImageCache.Count; }
+        }
+
+        internal static void ClearDecodedImagesKeepCalibration()
+        {
+            lock (CacheLock)
+            {
+                foreach (var entry in ImageCache.Values)
+                {
+                    if (entry.Image != null)
+                    {
+                        try { entry.Image.Dispose(); } catch { }
+                    }
+                }
+                ImageCache.Clear();
+            }
+        }
+
+        internal static int TrimIdleDecodedImageCache(int maxIdleSeconds = 30)
+        {
+            long cutoffTicks = DateTime.UtcNow.Ticks - (long)Math.Max(0, maxIdleSeconds) * TimeSpan.TicksPerSecond;
+            int evicted = 0;
+            lock (CacheLock)
+            {
+                if (ImageCache.Count == 0) return 0;
+                List<string> stale = null;
+                foreach (var kv in ImageCache)
+                {
+                    if (maxIdleSeconds <= 0 || kv.Value.LastAccessUtcTicks <= cutoffTicks)
+                    {
+                        if (stale == null) stale = new List<string>();
+                        stale.Add(kv.Key);
+                    }
+                }
+                if (stale != null)
+                {
+                    for (int i = 0; i < stale.Count; i++)
+                    {
+                        CachedImage entry;
+                        if (ImageCache.TryGetValue(stale[i], out entry))
+                        {
+                            if (entry.Image != null)
+                            {
+                                try { entry.Image.Dispose(); } catch { }
+                            }
+                            ImageCache.Remove(stale[i]);
+                            evicted++;
+                        }
+                    }
+                }
+            }
+            return evicted;
+        }
 
         internal static void ClearDecodedCachesOnly()
         {
@@ -384,7 +441,13 @@ namespace DeskFences
             }
 
             if (nextSurfaces.Count == 0) return false;
+            bool hadPrev = LiquidGlassOpticalEngine.SurfaceCount > 0;
             LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(nextSurfaces);
+            // Release multi-megabyte decoded 4K source bitmaps once optical pyramids are built
+            // (CalibrationCache stays intact; drag pre-warm reloads off-thread on demand).
+            ClearDecodedImagesKeepCalibration();
+            if (hadPrev)
+                LiquidGlassOpticalEngine.TryCompactReplacedLohBackground();
             return true;
         }
 
@@ -430,9 +493,11 @@ namespace DeskFences
                 }
             }
 
+            ClearDecodedImagesKeepCalibration();
             if (needSwap && nextSurfaces.Count > 0)
             {
                 LiquidGlassOpticalEngine.ReplaceSurfacesAtomically(nextSurfaces);
+                LiquidGlassOpticalEngine.TryCompactReplacedLohBackground();
                 return true;
             }
             return false;
@@ -1682,6 +1747,7 @@ namespace DeskFences
                         existing.LastWriteUtcTicks == writeTicks &&
                         existing.FileLength == fileLength)
                     {
+                        existing.LastAccessUtcTicks = DateTime.UtcNow.Ticks;
                         return existing.Image;
                     }
                 }
@@ -1703,7 +1769,7 @@ namespace DeskFences
 
                 lock (CacheLock)
                 {
-                    if (ImageCache.Count >= 6)
+                    if (ImageCache.Count >= 2)
                     {
                         foreach (var old in ImageCache.Values)
                         {
@@ -1721,6 +1787,7 @@ namespace DeskFences
                         Path = path,
                         LastWriteUtcTicks = writeTicks,
                         FileLength = fileLength,
+                        LastAccessUtcTicks = DateTime.UtcNow.Ticks,
                         Image = decoded
                     };
                     return decoded;
@@ -1837,6 +1904,22 @@ namespace DeskFences
         public static int Generation
         {
             get { lock (SurfaceLock) return _generation; }
+        }
+
+        internal static int SurfaceCount
+        {
+            get { lock (SurfaceLock) return Surfaces.Count; }
+        }
+
+        internal static void TryCompactReplacedLohBackground()
+        {
+            try
+            {
+                System.Runtime.GCSettings.LargeObjectHeapCompactionMode =
+                    System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(2, GCCollectionMode.Optimized, false);
+            }
+            catch { }
         }
 
         public static void Invalidate()
@@ -1992,6 +2075,7 @@ namespace DeskFences
                     return null;
                 }
                 OpticalSurface built = BuildSurfaceFromBitmap(wp, monBounds);
+                DesktopWallpaperCache.ClearDecodedImagesKeepCalibration();
                 if (built == null) return null;
                 lock (SurfaceLock)
                 {
@@ -2005,7 +2089,13 @@ namespace DeskFences
         internal static OpticalSurface BuildSurfaceFromBitmap(Bitmap wallpaper, Rectangle screenBounds)
         {
             if (wallpaper == null || wallpaper.Width < 4 || wallpaper.Height < 4) return null;
-            int scale = (wallpaper.Width >= 900 || wallpaper.Height >= 600) ? 2 : 1;
+            int scale = 1;
+            if (wallpaper.Width >= 900 || wallpaper.Height >= 600)
+            {
+                int sx = (int)Math.Ceiling(wallpaper.Width / 1280.0);
+                int sy = (int)Math.Ceiling(wallpaper.Height / 800.0);
+                scale = Math.Max(2, Math.Max(sx, sy));
+            }
             int sw = Math.Max(4, wallpaper.Width / scale);
             int sh = Math.Max(4, wallpaper.Height / scale);
 
@@ -2022,35 +2112,30 @@ namespace DeskFences
                 try
                 {
                     int stride = Math.Abs(bd.Stride);
-                    byte[] raw = new byte[stride * sh];
-                    Marshal.Copy(bd.Scan0, raw, 0, raw.Length);
+                    // Copy scanlines row-by-row with a tiny Gen-0 row buffer instead of a multi-MB LOH full-frame array!
+                    byte[] rowBuf = new byte[stride];
                     for (int y = 0; y < sh; y++)
                     {
-                        int srcRow = y * stride;
+                        Marshal.Copy(IntPtr.Add(bd.Scan0, y * stride), rowBuf, 0, stride);
                         int dstRow = y * sw * 3;
                         for (int x = 0; x < sw; x++)
                         {
-                            int si = srcRow + x * 4;
+                            int si = x * 4;
                             int di = dstRow + x * 3;
-                            sharpBgr[di]     = raw[si];
-                            sharpBgr[di + 1] = raw[si + 1];
-                            sharpBgr[di + 2] = raw[si + 2];
+                            sharpBgr[di]     = rowBuf[si];
+                            sharpBgr[di + 1] = rowBuf[si + 1];
+                            sharpBgr[di + 2] = rowBuf[si + 2];
                         }
                     }
                 }
                 finally { small.UnlockBits(bd); }
             }
 
-            // Light 1-pass smoothing on SharpBgr (r=1) prevents pixel-staircase shimmer during edge refraction
             byte[] temp = new byte[sw * sh * 3];
-            byte[] refBgr = (byte[])sharpBgr.Clone();
-            BoxBlurPass(refBgr, temp, sw, sh, 1);
 
             // CrystalBgr: authentic Apple iOS 26 low-blur optical crystal (~6.5-7px Gaussian sigma) + high vibrancy!
-            // Dissolves fine wallpaper grain so icons remain crisp while preserving macroscopic shapes & colors
-            // clearly through the glass — making Snell's Law curved edge refraction genuinely liquid & unmistakable.
             byte[] crystalBgr = (byte[])sharpBgr.Clone();
-            int crystalRad = scale == 2 ? (sw >= 1400 ? 4 : 3) : 6;
+            int crystalRad = scale >= 2 ? Math.Max(2, (int)Math.Round(6.0 / scale)) : 6;
             BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
             BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
             BoxBlurPass(crystalBgr, temp, sw, sh, crystalRad);
@@ -2058,11 +2143,14 @@ namespace DeskFences
 
             // True 3-pass separable O(W*H) Gaussian blur (~21px screen sigma) + Apple Vibrancy saturation boost
             byte[] blurBgr = (byte[])sharpBgr.Clone();
-            int blurRad = Math.Max(3, scale == 2 ? 10 : 14);
+            int blurRad = Math.Max(3, (int)Math.Round(20.0 / scale));
             BoxBlurPass(blurBgr, temp, sw, sh, blurRad);
             BoxBlurPass(blurBgr, temp, sw, sh, blurRad);
             BoxBlurPass(blurBgr, temp, sw, sh, Math.Max(2, blurRad - 2));
             ApplyVibrancyBoost(blurBgr, 1.24f);
+
+            // Light 1-pass smoothing IN-PLACE on sharpBgr (eliminates 1 extra multi-MB LOH clone!)
+            BoxBlurPass(sharpBgr, temp, sw, sh, 1);
 
             return new OpticalSurface
             {
@@ -2070,7 +2158,7 @@ namespace DeskFences
                 Scale = scale,
                 Width = sw,
                 Height = sh,
-                SharpBgr = refBgr,
+                SharpBgr = sharpBgr,
                 CrystalBgr = crystalBgr,
                 BlurBgr = blurBgr,
                 IsLiveWallpaper = false
@@ -2490,7 +2578,7 @@ namespace DeskFences
 
         private static byte[] AcquireRenderScratch(int requiredBytes, bool clearBytes)
         {
-            const int maxRetainedBytes = 16 * 1024 * 1024;
+            const int maxRetainedBytes = 2 * 1024 * 1024;
             byte[] buf = _renderScratchBuf;
             if (buf == null || buf.Length < requiredBytes)
             {
