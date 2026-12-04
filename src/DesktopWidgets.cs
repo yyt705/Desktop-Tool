@@ -216,6 +216,12 @@ namespace DeskFences
         private static bool _hasPrevCpu;
         private static ulong _prevIdle, _prevKernel, _prevUser;
         private static long _lastSampleTick = -10000;
+        private static long _lastDiskTick = -60000;
+        private static bool _hasDiskSample;
+        private static string _cachedDiskDrive = "C:";
+        private static double _cachedDiskTotalGb;
+        private static double _cachedDiskFreeGb;
+        private static float _cachedDiskPercent;
         private static readonly Queue<float> _cpuHistory = new Queue<float>();
         private static SystemTelemetrySnapshot _latest;
 
@@ -277,17 +283,29 @@ namespace DeskFences
 
                 try
                 {
-                    string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
-                    if (string.IsNullOrEmpty(sysRoot)) sysRoot = "C:\\";
-                    var di = new DriveInfo(sysRoot);
-                    if (di.IsReady && di.TotalSize > 0)
+                    if (!_hasDiskSample || unchecked((uint)(now - _lastDiskTick)) >= 20000u)
                     {
-                        const double gb = 1024.0 * 1024.0 * 1024.0;
-                        snap.DiskDrive = sysRoot.TrimEnd('\\');
-                        snap.DiskTotalGb = di.TotalSize / gb;
-                        snap.DiskFreeGb = di.AvailableFreeSpace / gb;
-                        double used = Math.Max(0.0, di.TotalSize - di.AvailableFreeSpace);
-                        snap.DiskPercent = (float)Math.Max(0.0, Math.Min(100.0, used * 100.0 / di.TotalSize));
+                        _lastDiskTick = now;
+                        string sysRoot = Path.GetPathRoot(Environment.SystemDirectory);
+                        if (string.IsNullOrEmpty(sysRoot)) sysRoot = "C:\\";
+                        var di = new DriveInfo(sysRoot);
+                        if (di.IsReady && di.TotalSize > 0)
+                        {
+                            const double gb = 1024.0 * 1024.0 * 1024.0;
+                            _cachedDiskDrive = sysRoot.TrimEnd('\\');
+                            _cachedDiskTotalGb = di.TotalSize / gb;
+                            _cachedDiskFreeGb = di.AvailableFreeSpace / gb;
+                            double used = Math.Max(0.0, di.TotalSize - di.AvailableFreeSpace);
+                            _cachedDiskPercent = (float)Math.Max(0.0, Math.Min(100.0, used * 100.0 / di.TotalSize));
+                            _hasDiskSample = true;
+                        }
+                    }
+                    if (_hasDiskSample)
+                    {
+                        snap.DiskDrive = _cachedDiskDrive;
+                        snap.DiskTotalGb = _cachedDiskTotalGb;
+                        snap.DiskFreeGb = _cachedDiskFreeGb;
+                        snap.DiskPercent = _cachedDiskPercent;
                     }
                 }
                 catch { }

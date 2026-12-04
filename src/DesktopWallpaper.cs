@@ -2485,6 +2485,25 @@ namespace DeskFences
             }
         }
 
+        [ThreadStatic]
+        private static byte[] _renderScratchBuf;
+
+        private static byte[] AcquireRenderScratch(int requiredBytes, bool clearBytes)
+        {
+            const int maxRetainedBytes = 16 * 1024 * 1024;
+            byte[] buf = _renderScratchBuf;
+            if (buf == null || buf.Length < requiredBytes)
+            {
+                buf = new byte[requiredBytes];
+                if (requiredBytes <= maxRetainedBytes)
+                    _renderScratchBuf = buf;
+                return buf;
+            }
+            if (clearBytes)
+                Array.Clear(buf, 0, requiredBytes);
+            return buf;
+        }
+
         /// <summary>
         /// Renders an optical glass / acrylic / matte slice of a card into a 32-bit premultiplied ARGB bitmap.
         /// Card-level rounded-rect SDF ensures seamless refraction continuity between header and body slices.
@@ -2596,17 +2615,26 @@ namespace DeskFences
             try
             {
                 int stride = Math.Abs(bd.Stride);
-                byte[] dst = new byte[stride * outH];
-                // Exact Apple continuous squircle corner metrics (matches AppleCornerGeometry to <0.2px!)
-                float crEff, cornerSmooth, cornerLead;
-                AppleCornerGeometry.ComputeCornerMetrics(halfW, halfH, cr, out crEff, out cornerSmooth, out cornerLead);
-                bool useSquircleSdf = cornerSmooth > 0.01f && cornerLead > 1.5f;
-                float sqBoxX = halfW - (useSquircleSdf ? cornerLead : crEff);
-                float sqBoxY = halfH - (useSquircleSdf ? cornerLead : crEff);
-                float invLead = useSquircleSdf ? (1f / cornerLead) : 0f;
-                double sqN = 2.0 + 2.10 * cornerSmooth; // 3.26 at s=0.60 => matches Apple continuous corner to <0.2px!
-                double sqNm1 = sqN - 1.0;
-                double sqInvN = 1.0 / sqN;
+                int byteCount = stride * outH;
+                bool applySdfClip = !opaqueOutput && clipSdfAlpha;
+                bool needSdf = isLiquid || applySdfClip;
+                byte[] dst = AcquireRenderScratch(byteCount, applySdfClip);
+                // Exact Apple continuous squircle corner metrics (only computed when Liquid refraction or SDF alpha clip is active!)
+                float crEff = cr, cornerSmooth = 0f, cornerLead = 0f;
+                bool useSquircleSdf = false;
+                float sqBoxX = 0f, sqBoxY = 0f, invLead = 0f;
+                double sqN = 2.0, sqNm1 = 1.0, sqInvN = 0.5;
+                if (needSdf)
+                {
+                    AppleCornerGeometry.ComputeCornerMetrics(halfW, halfH, cr, out crEff, out cornerSmooth, out cornerLead);
+                    useSquircleSdf = cornerSmooth > 0.01f && cornerLead > 1.5f;
+                    sqBoxX = halfW - (useSquircleSdf ? cornerLead : crEff);
+                    sqBoxY = halfH - (useSquircleSdf ? cornerLead : crEff);
+                    invLead = useSquircleSdf ? (1f / cornerLead) : 0f;
+                    sqN = 2.0 + 2.10 * cornerSmooth; // 3.26 at s=0.60 => matches Apple continuous corner to <0.2px!
+                    sqNm1 = sqN - 1.0;
+                    sqInvN = 1.0 / sqN;
+                }
 
                 for (int y = 0; y < outH; y++)
                 {
@@ -2629,7 +2657,7 @@ namespace DeskFences
                         : 0f;
 
                     double nb = 0.0, nbM1 = 0.0;
-                    if (useSquircleSdf && oy > 0f)
+                    if (needSdf && useSquircleSdf && oy > 0f)
                     {
                         double bNorm = oy * invLead;
                         nb = Math.Pow(bNorm, sqN);
@@ -2639,57 +2667,64 @@ namespace DeskFences
                     for (int x = 0; x < outW; x++)
                     {
                         float cx = sliceLocalRect.X + (step == 1 ? (x + 0.5f) : ((x + 0.5f) * stepScaleX));
-                        float dx = cx - halfW;
-                        float adx = dx < 0f ? -dx : dx;
-                        float qx = adx - sqBoxX;
-
-                        // Apple continuous squircle SDF (negative strictly inside, exact G^2 continuous at corners!)
-                        float ox = qx > 0f ? qx : 0f;
-                        float sd;
+                        float dx = 0f;
+                        float qx = 0f;
+                        float distIn = 0f;
+                        float edgeAlpha = 1f;
                         float cornerNx = 0f, cornerNy = 0f;
-                        bool inCornerBox = ox > 0f && oy > 0f;
-                        if (inCornerBox)
+                        bool inCornerBox = false;
+                        if (needSdf)
                         {
-                            if (useSquircleSdf)
+                            dx = cx - halfW;
+                            float adx = dx < 0f ? -dx : dx;
+                            qx = adx - sqBoxX;
+
+                            // Apple continuous squircle SDF (negative strictly inside, exact G^2 continuous at corners!)
+                            float ox = qx > 0f ? qx : 0f;
+                            float sd;
+                            inCornerBox = ox > 0f && oy > 0f;
+                            if (inCornerBox)
                             {
-                                double aNorm = ox * invLead;
-                                double na = Math.Pow(aNorm, sqN);
-                                double naM1 = Math.Pow(aNorm, sqNm1);
-                                double sum = na + nb;
-                                double gVal = Math.Pow(sum, sqInvN);
-                                double gradNorm = Math.Sqrt(naM1 * naM1 + nbM1 * nbM1);
-                                double gPowNm1 = sum / Math.Max(1e-7, gVal);
-                                sd = gradNorm > 1e-7 ? (float)(cornerLead * (gVal - 1.0) * gPowNm1 / gradNorm) : -cornerLead;
-                                if (gradNorm > 1e-7)
+                                if (useSquircleSdf)
                                 {
+                                    double aNorm = ox * invLead;
+                                    double na = Math.Pow(aNorm, sqN);
+                                    double naM1 = Math.Pow(aNorm, sqNm1);
+                                    double sum = na + nb;
+                                    double gVal = Math.Pow(sum, sqInvN);
+                                    double gradNorm = Math.Sqrt(naM1 * naM1 + nbM1 * nbM1);
+                                    double gPowNm1 = sum / Math.Max(1e-7, gVal);
+                                    sd = gradNorm > 1e-7 ? (float)(cornerLead * (gVal - 1.0) * gPowNm1 / gradNorm) : -cornerLead;
+                                    if (gradNorm > 1e-7)
+                                    {
+                                        float sxSign = dx >= 0f ? 1f : -1f;
+                                        cornerNx = (float)(sxSign * naM1 / gradNorm);
+                                        cornerNy = (float)(sySign * nbM1 / gradNorm);
+                                    }
+                                }
+                                else
+                                {
+                                    float len = (float)Math.Sqrt(ox * ox + oy * oy);
+                                    sd = len - crEff;
+                                    float invLen = len > 0.0001f ? (1f / len) : 0f;
                                     float sxSign = dx >= 0f ? 1f : -1f;
-                                    cornerNx = (float)(sxSign * naM1 / gradNorm);
-                                    cornerNy = (float)(sySign * nbM1 / gradNorm);
+                                    cornerNx = sxSign * ox * invLen;
+                                    cornerNy = sySign * oy * invLen;
                                 }
                             }
                             else
                             {
-                                float len = (float)Math.Sqrt(ox * ox + oy * oy);
-                                sd = len - crEff;
-                                float invLen = len > 0.0001f ? (1f / len) : 0f;
-                                float sxSign = dx >= 0f ? 1f : -1f;
-                                cornerNx = sxSign * ox * invLen;
-                                cornerNy = sySign * oy * invLen;
+                                float edgeSpan = useSquircleSdf ? cornerLead : crEff;
+                                sd = (qx > qy ? qx : qy) - edgeSpan;
                             }
-                        }
-                        else
-                        {
-                            float edgeSpan = useSquircleSdf ? cornerLead : crEff;
-                            sd = (qx > qy ? qx : qy) - edgeSpan;
-                        }
 
-                        float distIn = -sd;
-                        bool applySdfClip = !opaqueOutput && clipSdfAlpha;
-                        if (applySdfClip && distIn <= -0.5f)
-                            continue;
+                            distIn = -sd;
+                            if (applySdfClip && distIn <= -0.5f)
+                                continue;
 
-                        float edgeAlpha = !applySdfClip ? 1f : (distIn >= 0.5f ? 1f : (distIn + 0.5f));
-                        if (edgeAlpha <= 0f) continue;
+                            edgeAlpha = !applySdfClip ? 1f : (distIn >= 0.5f ? 1f : (distIn + 0.5f));
+                            if (edgeAlpha <= 0f) continue;
+                        }
 
                         float baseSx = (offX + cx) * invScale;
                         float r, g, b;
@@ -2954,7 +2989,7 @@ namespace DeskFences
                         dst[di + 3] = (byte)aOut;
                     }
                 }
-                Marshal.Copy(dst, 0, bd.Scan0, dst.Length);
+                Marshal.Copy(dst, 0, bd.Scan0, byteCount);
             }
             finally
             {

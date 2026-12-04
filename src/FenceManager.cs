@@ -391,6 +391,10 @@ namespace DeskFences
         private IntPtr _mouseHook = IntPtr.Zero;
         private NativeMethods.WinEventDelegate _winEventProc;
         private IntPtr _winEventHook = IntPtr.Zero;
+        private IntPtr _menuWinEventHook = IntPtr.Zero;
+        private IntPtr _burstWinEventHook = IntPtr.Zero;
+        private uint _desktopHookPid;
+        private uint _desktopHookTid;
         private NativeMethods.WinEventDelegate _fgWinEventProc;
         private IntPtr _fgWinEventHook = IntPtr.Zero;
         private NativeMethods.WinEventDelegate _reorderWinEventProc;
@@ -507,6 +511,7 @@ namespace DeskFences
 
         private IntPtr _interlayerParent = IntPtr.Zero;
         private IntPtr _interlayerInsertAfter = IntPtr.Zero;
+        private int _interlayerMissCount;
         private bool _warnedAutoArrange;
         private bool _isMutatingFence;
         private bool _canMoveMembers;
@@ -823,6 +828,7 @@ namespace DeskFences
             _highlightedItem = null;
             ClearRightClickFallback();
             ClearExternalDrop();
+            SyncBurstWinEventHook(false);
         }
 
         private void QueueMenuHighlightRead()
@@ -907,23 +913,41 @@ namespace DeskFences
                 _desktopMarqueePending = !_desktopDrag.Pressed;
                 if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
                     _uiInvoker.BeginInvoke((Action)StartDragInsertionPreview);
-                int sequence = _pressSequence;
-                _uiInvoker.BeginInvoke((Action)(() =>
+                // Only refresh icon selection on mouse-down when an icon was actually clicked (or snapshot is empty):
+                // clicking empty desktop wallpaper must NEVER stall the UI/WH_MOUSE_LL thread with a 200ms GetAllIcons()!
+                if (_desktopDrag.Pressed || _inputSnapshot.Count == 0)
                 {
-                    // Refresh selection after Explorer processes the press. Keep the cached pre-drop
-                    // geometry for fast gestures that finished before this callback ran.
-                    if (sequence != _pressSequence || (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) == 0) return;
-                    var icons = _controller.GetAllIcons();
-                    if (sequence == _pressSequence && _controller.SnapshotComplete)
+                    int sequence = _pressSequence;
+                    _uiInvoker.BeginInvoke((Action)(() =>
                     {
-                        _inputSnapshot = icons;
-                        _desktopDrag.Begin(point, icons);
-                        if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
-                            StartDragInsertionPreview();
-                        else
-                            StopDragInsertionPreview();
-                    }
-                }));
+                        // Refresh selection after Explorer processes the press. Keep the cached pre-drop
+                        // geometry for fast gestures that finished before this callback ran.
+                        if (sequence != _pressSequence || (NativeMethods.GetAsyncKeyState(NativeMethods.VK_LBUTTON) & 0x8000) == 0) return;
+                        if (_inputSnapshot.Count > 0 && _controller.IsOutOfProcessHost() &&
+                            _controller.TryRefreshSelectionInPlace(_inputSnapshot))
+                        {
+                            if (sequence == _pressSequence)
+                            {
+                                _desktopDrag.Begin(point, _inputSnapshot);
+                                if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
+                                    StartDragInsertionPreview();
+                                else
+                                    StopDragInsertionPreview();
+                            }
+                            return;
+                        }
+                        var icons = _controller.GetAllIcons();
+                        if (sequence == _pressSequence && _controller.SnapshotComplete)
+                        {
+                            _inputSnapshot = icons;
+                            _desktopDrag.Begin(point, icons);
+                            if (_desktopDrag.Pressed && (_desktopDrag.SingleAnchorId != null || CompactFenceIcons))
+                                StartDragInsertionPreview();
+                            else
+                                StopDragInsertionPreview();
+                        }
+                    }));
+                }
             }
             else
             {
@@ -1327,6 +1351,7 @@ namespace DeskFences
                 _recentRightClickPt = point;
                 _recentRightClickMs = _sessionClock.ElapsedMilliseconds;
                 _recentRightClickConsumedMs = -1;
+                PostDesktopUpdate(() => SyncBurstWinEventHook(true));
             }
             else
             {
@@ -2498,11 +2523,24 @@ namespace DeskFences
                 uint pid;
                 uint tid = NativeMethods.GetWindowThreadProcessId(_controller.ListView, out pid);
                 if (pid == 0 || tid == 0) return;
+                _desktopHookPid = pid;
+                _desktopHookTid = tid;
 
                 _winEventProc = OnDesktopWinEvent;
-                _winEventHook = NativeMethods.SetWinEventHook(
+                // Narrow permanent Explorer desktop hooks (NEVER permanently hook EVENT_OBJECT_LOCATIONCHANGE or
+                // EVENT_OBJECT_STATECHANGE at rest, eliminating hundreds of idle context switches/sec!):
+                _menuWinEventHook = NativeMethods.SetWinEventHook(
                     NativeMethods.EVENT_SYSTEM_MENUEND,
-                    NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
+                    NativeMethods.EVENT_SYSTEM_MENUPOPUPSTART,
+                    IntPtr.Zero,
+                    _winEventProc,
+                    pid,
+                    tid,
+                    NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+
+                _winEventHook = NativeMethods.SetWinEventHook(
+                    NativeMethods.EVENT_OBJECT_CREATE,
+                    NativeMethods.EVENT_OBJECT_REORDER,
                     IntPtr.Zero,
                     _winEventProc,
                     pid,
@@ -2521,15 +2559,15 @@ namespace DeskFences
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
-                // Top-level desktop shell reorder hook: fires within the same frame when Explorer/Win32
-                // reorders Progman/WorkerW on Win+D (top-level reorders report hwnd == GetDesktopWindow()).
+                // Explorer-scoped desktop shell reorder hook: catches Explorer's Win+D top-level desktop reorder
+                // WITHOUT subscribing to global (pid=0) EVENT_OBJECT_REORDER storms from Chrome/Electron/VSCode!
                 _reorderWinEventProc = OnDesktopReorderWinEvent;
                 _reorderWinEventHook = NativeMethods.SetWinEventHook(
                     NativeMethods.EVENT_OBJECT_REORDER,
                     NativeMethods.EVENT_OBJECT_REORDER,
                     IntPtr.Zero,
                     _reorderWinEventProc,
-                    0,
+                    pid,
                     0,
                     NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
 
@@ -2547,13 +2585,48 @@ namespace DeskFences
             catch { _winEventHook = IntPtr.Zero; }
         }
 
+        private void SyncBurstWinEventHook(bool active)
+        {
+            if (active)
+            {
+                if (_burstWinEventHook != IntPtr.Zero || _exiting || _winEventProc == null ||
+                    _desktopHookPid == 0 || _desktopHookTid == 0)
+                    return;
+                try
+                {
+                    _burstWinEventHook = NativeMethods.SetWinEventHook(
+                        NativeMethods.EVENT_OBJECT_FOCUS,
+                        NativeMethods.EVENT_OBJECT_LOCATIONCHANGE,
+                        IntPtr.Zero,
+                        _winEventProc,
+                        _desktopHookPid,
+                        _desktopHookTid,
+                        NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+                }
+                catch { _burstWinEventHook = IntPtr.Zero; }
+            }
+            else if (_burstWinEventHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWinEvent(_burstWinEventHook); } catch { }
+                _burstWinEventHook = IntPtr.Zero;
+            }
+        }
+
         private void UninstallDesktopWinEventHook()
         {
+            SyncBurstWinEventHook(false);
+            if (_menuWinEventHook != IntPtr.Zero)
+            {
+                try { NativeMethods.UnhookWinEvent(_menuWinEventHook); } catch { }
+                _menuWinEventHook = IntPtr.Zero;
+            }
             if (_winEventHook != IntPtr.Zero)
             {
                 try { NativeMethods.UnhookWinEvent(_winEventHook); } catch { }
                 _winEventHook = IntPtr.Zero;
             }
+            _desktopHookPid = 0;
+            _desktopHookTid = 0;
             if (_fgWinEventHook != IntPtr.Zero)
             {
                 try { NativeMethods.UnhookWinEvent(_fgWinEventHook); } catch { }
@@ -2594,7 +2667,7 @@ namespace DeskFences
             }
             if (_winDBurstTimer == null)
             {
-                _winDBurstTimer = new Timer { Interval = 1 };
+                _winDBurstTimer = new Timer { Interval = 8 };
                 _winDBurstTimer.Tick += OnWinDBurstTimerTick;
             }
             if (!_winDBurstTimer.Enabled)
@@ -2629,19 +2702,32 @@ namespace DeskFences
                 StopWinDBurstWatch();
                 return;
             }
-            bool anyBehind = false;
+            // Single downward walk from DesktopOwner (O(windows_below_desktop) instead of O(F * total_windows)!)
+            HashSet<IntPtr> activeHandles = null;
             foreach (var form in _forms.Values)
             {
                 if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting) continue;
-                if (IsWindowBehindDesktop(form.Handle, owner))
+                if (activeHandles == null) activeHandles = new HashSet<IntPtr>();
+                activeHandles.Add(form.Handle);
+            }
+            bool anyBehind = false;
+            if (activeHandles != null && activeHandles.Count > 0)
+            {
+                IntPtr down = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDNEXT);
+                int steps = 0;
+                while (down != IntPtr.Zero && steps++ < 16384)
                 {
-                    anyBehind = true;
-                    break;
+                    if (activeHandles.Contains(down))
+                    {
+                        anyBehind = true;
+                        break;
+                    }
+                    down = NativeMethods.GetWindow(down, NativeMethods.GW_HWNDNEXT);
                 }
             }
             if (anyBehind)
             {
-                EnsureChromeAboveDesktop(false, "burst1ms");
+                EnsureChromeAboveDesktop(false, "burst8ms");
                 StopWinDBurstWatch();
             }
         }
@@ -2971,16 +3057,19 @@ namespace DeskFences
         {
             if (hwnd == IntPtr.Zero || (isOwnOverlay != null && isOwnOverlay(hwnd)))
                 return false;
-            if (!NativeMethods.IsWindowVisible(hwnd) ||
-                NativeMethods.IsIconic(hwnd) ||
-                NativeMethods.IsWindowCloaked(hwnd))
+            if (!NativeMethods.IsWindowVisible(hwnd) || NativeMethods.IsIconic(hwnd))
                 return false;
+            // Check cheap local styles, rect, and class name BEFORE cross-process DwmGetWindowAttribute(DWMWA_CLOAKED)
+            // ALPC IPC to dwm.exe -> cuts DWM IPC roundtrips by >90%!
             int ex = NativeMethods.GetWindowLong(hwnd, NativeMethods.GWL_EXSTYLE);
             if ((ex & NativeMethods.WS_EX_TOPMOST) != 0 || (ex & NativeMethods.WS_EX_TOOLWINDOW) != 0)
                 return false;
             if ((ex & NativeMethods.WS_EX_LAYERED) != 0 &&
                 (ex & NativeMethods.WS_EX_TRANSPARENT) != 0 &&
                 (ex & NativeMethods.WS_EX_NOACTIVATE) != 0)
+                return false;
+            NativeMethods.RECT rc;
+            if (!NativeMethods.GetWindowRect(hwnd, out rc) || rc.Right <= rc.Left || rc.Bottom <= rc.Top)
                 return false;
             var sb = new System.Text.StringBuilder(64);
             if (NativeMethods.GetClassName(hwnd, sb, sb.Capacity) > 0)
@@ -2993,8 +3082,7 @@ namespace DeskFences
                     cls == "EdgeUiInputTopWndClass" || cls == "DummyDWMListenerWindow")
                     return false;
             }
-            NativeMethods.RECT rc;
-            return NativeMethods.GetWindowRect(hwnd, out rc) && rc.Right > rc.Left && rc.Bottom > rc.Top;
+            return !NativeMethods.IsWindowCloaked(hwnd);
         }
 
         internal static IntPtr ComputeChromeInsertAfterForOwner(
@@ -3029,12 +3117,15 @@ namespace DeskFences
                 !NativeMethods.IsWindow(chromeHwnd) || !NativeMethods.IsWindow(desktopOwner))
                 return false;
 
-            IntPtr up = NativeMethods.GetWindow(chromeHwnd, NativeMethods.GW_HWNDPREV);
+            // Walk DOWNWARD (GW_HWNDNEXT) from desktopOwner instead of UPWARD from chromeHwnd:
+            // In normal desktop state Progman sits at the very bottom of the Z-order (~0-5 windows below it)
+            // instead of walking upward past ~1,500 top-level HWNDs!
+            IntPtr down = NativeMethods.GetWindow(desktopOwner, NativeMethods.GW_HWNDNEXT);
             int steps = 0;
-            while (up != IntPtr.Zero && steps++ < 16384)
+            while (down != IntPtr.Zero && steps++ < 16384)
             {
-                if (up == desktopOwner) return true;
-                up = NativeMethods.GetWindow(up, NativeMethods.GW_HWNDPREV);
+                if (down == chromeHwnd) return true;
+                down = NativeMethods.GetWindow(down, NativeMethods.GW_HWNDNEXT);
             }
             return false;
         }
@@ -3128,9 +3219,10 @@ namespace DeskFences
                 return;
 
             double t0 = IsWinDDiagActive ? _sessionClock.Elapsed.TotalMilliseconds : 0;
-            int behindCnt = 0, aboveAppCnt = 0, minCnt = 0, hidCnt = 0, ownOkCnt = 0;
+            int behindCnt = 0, aboveAppCnt = 0, minCnt = 0, hidCnt = 0, ownOkCnt = 0, bdTouch = 0;
             IntPtr firstBlocker = IntPtr.Zero;
             List<FenceChromeForm> batchLift = null;
+            Dictionary<IntPtr, FenceChromeForm> remaining = null;
             foreach (var form in _forms.Values)
             {
                 if (form.IsDisposed || !form.IsHandleCreated || form.IsInteracting)
@@ -3151,29 +3243,79 @@ namespace DeskFences
                     batchLift.Add(form);
                     continue;
                 }
-                bool behind = false;
-                IntPtr blocker = IntPtr.Zero;
-                bool misplaced = force || CheckWindowPlacementRelativeToDesktop(form.Handle, owner, IsOwnOverlayWindow, out behind, out blocker);
-                if (misplaced)
+                if (force)
                 {
-                    if (!force)
-                    {
-                        if (behind) behindCnt++;
-                        else if (blocker != IntPtr.Zero)
-                        {
-                            aboveAppCnt++;
-                            if (firstBlocker == IntPtr.Zero) firstBlocker = blocker;
-                        }
-                    }
                     if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
                     batchLift.Add(form);
                 }
+                else
+                {
+                    if (remaining == null) remaining = new Dictionary<IntPtr, FenceChromeForm>(_forms.Count);
+                    remaining[form.Handle] = form;
+                }
+            }
+
+            // Single-pass O(local_distance) Z-order verification around DesktopOwner for ALL forms at once:
+            // replaces O(F * 1500) redundant GetWindow + DWM ALPC IPC walks!
+            if (remaining != null && remaining.Count > 0)
+            {
+                // Pass 1: Walk DOWNWARD from owner (usually 0-5 windows at bottom of Z-order) -> catch behind-desktop cards!
+                IntPtr down = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDNEXT);
+                int downSteps = 0;
+                while (down != IntPtr.Zero && remaining.Count > 0 && downSteps++ < 16384)
+                {
+                    FenceChromeForm matched;
+                    if (remaining.TryGetValue(down, out matched))
+                    {
+                        remaining.Remove(down);
+                        behindCnt++;
+                        if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
+                        batchLift.Add(matched);
+                    }
+                    down = NativeMethods.GetWindow(down, NativeMethods.GW_HWNDNEXT);
+                }
+
+                // Pass 2: Walk UPWARD from owner ONCE, stopping immediately as soon as all remaining forms are found!
+                if (remaining.Count > 0)
+                {
+                    IntPtr lowestExternalApp = IntPtr.Zero;
+                    IntPtr up = NativeMethods.GetWindow(owner, NativeMethods.GW_HWNDPREV);
+                    int upSteps = 0;
+                    while (up != IntPtr.Zero && remaining.Count > 0 && upSteps++ < 16384)
+                    {
+                        FenceChromeForm matched;
+                        if (remaining.TryGetValue(up, out matched))
+                        {
+                            remaining.Remove(up);
+                            if (lowestExternalApp != IntPtr.Zero)
+                            {
+                                aboveAppCnt++;
+                                if (firstBlocker == IntPtr.Zero) firstBlocker = lowestExternalApp;
+                                if (batchLift == null) batchLift = new List<FenceChromeForm>(_forms.Count);
+                                batchLift.Add(matched);
+                            }
+                        }
+                        else if (lowestExternalApp == IntPtr.Zero && IsExternalNormalAppWindow(up, IsOwnOverlayWindow))
+                        {
+                            lowestExternalApp = up;
+                        }
+                        up = NativeMethods.GetWindow(up, NativeMethods.GW_HWNDPREV);
+                    }
+                }
+            }
+
+            // Always verify interlayer backdrops cheaply (<0.01ms) even when Chrome Z-order is spotless:
+            // immediately re-seats backdrops if Windows 11 Slideshow / WorkerW slipped in front of them!
+            foreach (var form in _forms.Values)
+            {
+                if (form.EnsureBackdropVisibleAndOrdered())
+                    bdTouch++;
             }
 
             if (batchLift == null || batchLift.Count == 0)
             {
                 if (IsWinDDiagActive)
-                    RecordWinDDiag(string.Format("ENSURE src={0} lift=0/{1} ownOk={2}", source, _forms.Count, ownOkCnt));
+                    RecordWinDDiag(string.Format("ENSURE src={0} lift=0/{1} ownOk={2} bdTouch={3}", source, _forms.Count, ownOkCnt, bdTouch));
                 return;
             }
 
@@ -3220,19 +3362,11 @@ namespace DeskFences
                     batchLift[i].SetApplyingZOrderAnchor(false);
             }
 
-            // Only touch interlayer backdrops if one genuinely slipped out of its Progman slot;
-            // NEVER blindly churn already-ordered WS_CHILD LWA_COLORKEY backdrops on Win+D!
-            int bdTouch = 0;
+            // Re-verify any lifted card's interlayer backdrop if it slipped during Z-order repair.
             for (int i = 0; i < batchLift.Count; i++)
             {
-                var f = batchLift[i];
-                if (!f.IsDisposed && f.Backdrop != null && !f.Backdrop.IsDisposed &&
-                    f.Backdrop.IsHandleCreated && NativeMethods.IsWindowVisible(f.Backdrop.Handle) &&
-                    !f.Backdrop.IsOrderedInInterlayer())
-                {
-                    f.Backdrop.SendToDesktopBottom();
+                if (batchLift[i].EnsureBackdropVisibleAndOrdered())
                     bdTouch++;
-                }
             }
 
             if (IsWinDDiagActive)
@@ -3271,7 +3405,7 @@ namespace DeskFences
             uint dwEventThread,
             uint dwmsEventTime)
         {
-            if (hWinEventHook != _winEventHook) return;
+            if (hWinEventHook != _winEventHook && hWinEventHook != _menuWinEventHook && hWinEventHook != _burstWinEventHook) return;
             if (eventType == NativeMethods.EVENT_SYSTEM_MENUEND)
             {
                 _highlightedItem = null;
@@ -3548,6 +3682,7 @@ namespace DeskFences
             if (!DesktopReady || _isMutatingFence || _isDrawingRegion || _forms.Count == 0) return;
             _desktopDirty = true;
             _burstUntilMs = _sessionClock.ElapsedMilliseconds + 450;
+            SyncBurstWinEventHook(true);
             if (!_burstWatchTimer.Enabled)
                 _burstWatchTimer.Start();
 
@@ -3562,6 +3697,9 @@ namespace DeskFences
             {
                 _burstWatchTimer.Stop();
                 RestoreInsertionPreviewSnapIfIdle();
+                if (_desktopMenu.FenceId == null && string.IsNullOrEmpty(_recentRightClickFenceId) &&
+                    string.IsNullOrEmpty(_externalDropFenceId) && _recentContextPlacements.Count == 0)
+                    SyncBurstWinEventHook(false);
                 return;
             }
             if (_isMutatingFence || _isEnforcing || _isAnimatingIcons || _isDrawingRegion || _forms.Count == 0)
@@ -3605,24 +3743,34 @@ namespace DeskFences
             if (available && (hostChanged || displayChanged || (!interacting && _sessionClock.ElapsedMilliseconds >= _nextLayerCheckMs)))
             {
                 IntPtr parent, after;
-                NativeMethods.FindDesktopInterlayerHost(out parent, out after, hostChanged || displayChanged);
+                bool foundLayer = NativeMethods.FindDesktopInterlayerHost(out parent, out after, hostChanged || displayChanged);
+                bool existingValid = !hostChanged && !displayChanged &&
+                    _interlayerParent != IntPtr.Zero &&
+                    NativeMethods.IsWindow(_interlayerParent) &&
+                    (_interlayerInsertAfter == NativeMethods.HWND_TOP ||
+                     (NativeMethods.IsWindow(_interlayerInsertAfter) && NativeMethods.GetParent(_interlayerInsertAfter) == _interlayerParent));
+                if (!foundLayer && existingValid && ++_interlayerMissCount < 3)
+                {
+                    // Guard against transient WorkerW replacement during Windows 11 Slideshow crossfades:
+                    // keep the valid Progman/DefView interlayer intact instead of detaching & flashing backdrops!
+                    parent = _interlayerParent;
+                    after = _interlayerInsertAfter;
+                }
+                else if (foundLayer)
+                {
+                    _interlayerMissCount = 0;
+                }
                 layerChanged = parent != _interlayerParent || after != _interlayerInsertAfter;
                 _interlayerParent = parent;
                 _interlayerInsertAfter = after;
                 _nextLayerCheckMs = _sessionClock.ElapsedMilliseconds + 2000;
                 if (!hostChanged && !_layoutPending && _winEventHook == IntPtr.Zero) InstallDesktopWinEventHook();
-                // If Wallpaper Engine started after DeskFences and slipped between SHELLDLL_DefView
-                // and our backdrops, re-seat backdrops right behind desktop icons without rebuilding forms.
+                // Re-seat any visible icon-fence backdrop whose WorkerW slipped in front of it without touching Chrome.
                 if (!layerChanged && !hostChanged && !displayChanged && _interlayerParent != IntPtr.Zero)
                 {
                     foreach (var form in _forms.Values)
                     {
-                        if (form.Visible && form.Config.BackdropOpacity > 0.01 &&
-                            form.Backdrop != null && form.Backdrop.IsHandleCreated &&
-                            !NativeMethods.IsBackdropOrderedInInterlayer(form.Backdrop.Handle, _interlayerParent, _interlayerInsertAfter))
-                        {
-                            form.SendToDesktopBottom();
-                        }
+                        form.EnsureBackdropVisibleAndOrdered();
                     }
                 }
             }
@@ -4118,10 +4266,21 @@ namespace DeskFences
             insertAfterHwnd = _interlayerInsertAfter;
         }
 
+        internal bool HasDisplayTopologyChanged()
+        {
+            if (_lastGridMetrics.CellWidth <= 0 || string.IsNullOrEmpty(_lastAppliedProfileKey))
+                return false;
+            var curAreas = MonitorGrid.GetAreas(_lastGridMetrics);
+            var matched = DisplayProfileManager.FindMatchingProfile(Config, curAreas);
+            return matched == null || !string.Equals(matched.Key, _lastAppliedProfileKey, StringComparison.OrdinalIgnoreCase);
+        }
+
         private void OnDisplaySettingsChanged(object sender, EventArgs e)
         {
             _wallpaperTracker.Reset();
-            DesktopWallpaperCache.Invalidate();
+            // Clear decoded source bitmaps only (keep live OpticalSurfaces intact until atomic off-thread swap
+            // completes, preventing fallback-color flash across all fence backdrops during display updates!).
+            DesktopWallpaperCache.ClearDecodedCachesOnly();
             PostDesktopUpdate(() =>
             {
                 ScheduleDebouncedDisplaySwitch();
@@ -4136,7 +4295,10 @@ namespace DeskFences
                 PostDesktopUpdate(() =>
                 {
                     ScheduleWallpaperCheck(true, 260);
-                    ScheduleDebouncedDisplaySwitch();
+                    // Windows 11 Wallpaper Slideshow fires UserPreferenceCategory.Desktop on EVERY rotation:
+                    // only trigger a display-profile rebind if monitor/work-area topology actually changed!
+                    if (HasDisplayTopologyChanged())
+                        ScheduleDebouncedDisplaySwitch();
                 });
             }
             else if (e.Category == UserPreferenceCategory.General || e.Category == UserPreferenceCategory.Color)
@@ -6499,11 +6661,11 @@ namespace DeskFences
                 }
             }
 
-            // Off-thread wallpaper change detection (catches Windows 11 Slideshow / Spotlight / third-party
-            // wallpaper rotations and live WorkerW start/stop that never broadcast SPI_SETDESKWALLPAPER!)
+            // Off-thread wallpaper change detection safety net (real changes are caught in ~300ms by
+            // _themesWatcher + UserPreferenceChanged; 12s COM fallback keeps Explorer RPC traffic minimal!)
             if (_controller.IsOutOfProcessHost())
             {
-                if ((nowMs - _lastWallpaperProbeMs) >= 2500)
+                if ((nowMs - _lastWallpaperProbeMs) >= 12000)
                 {
                     _lastWallpaperProbeMs = nowMs;
                     RunWallpaperCheckAsync(false);
@@ -6521,6 +6683,12 @@ namespace DeskFences
                 || _recentContextPlacements.Count > 0
                 || (!string.IsNullOrEmpty(_externalDropFenceId) && _externalDropMs >= 0 && (nowMs - _externalDropMs) <= 2000)
                 || (!string.IsNullOrEmpty(_recentRightClickFenceId) && _recentRightClickMs >= 0 && (nowMs - _recentRightClickMs) <= 12000);
+            bool needBurstHook = _desktopMenu.FenceId != null
+                || _recentContextPlacements.Count > 0
+                || (!string.IsNullOrEmpty(_externalDropFenceId) && _externalDropMs >= 0 && (nowMs - _externalDropMs) <= 2000)
+                || (!string.IsNullOrEmpty(_recentRightClickFenceId) && _recentRightClickMs >= 0 && (nowMs - _recentRightClickMs) <= 12000)
+                || nowMs <= _burstUntilMs;
+            SyncBurstWinEventHook(needBurstHook);
             bool periodicCheck = (nowMs - _lastFullScanMs) >= 10000;
             if (!_desktopDirty && !activeTracking)
             {

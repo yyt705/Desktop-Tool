@@ -1469,6 +1469,7 @@ namespace DeskFences
         private byte _lastAlpha = 0;
         private int _lastDstX = int.MinValue, _lastDstY = int.MinValue, _lastW = -1, _lastH = -1, _lastCornerR = -1;
         private bool _lastVisible;
+        private bool _hidingIntentionally;
         private Bitmap _opticalBmp;
         private Rectangle _optCardRect;
         private Rectangle _optBodyRect;
@@ -1488,6 +1489,7 @@ namespace DeskFences
         internal Rectangle VisibleScreenBodyRect { get { return _visibleScreenBodyRect; } }
         internal int LastCornerRadius { get { return _lastCornerR > 0 ? _lastCornerR : 4; } }
         internal int SyncSetWindowPosCount { get; private set; }
+        internal int AttachCount { get; private set; }
 
         public FenceBackdropForm()
         {
@@ -1630,42 +1632,73 @@ namespace DeskFences
                 m.Result = IntPtr.Zero;
                 return;
             }
-            if (logDiag && m.Msg == NativeMethods.WM_SHOWWINDOW)
+            if (m.Msg == NativeMethods.WM_SHOWWINDOW)
             {
-                WinDDiagSink(string.Format("BD_SHOW title={0} show={1} reason={2}", DiagTitle ?? "?", m.WParam.ToInt64(), m.LParam.ToInt64()));
+                bool blockHide = m.WParam == IntPtr.Zero && _lastVisible && !_hidingIntentionally && !Disposing && !IsDisposed;
+                if (logDiag)
+                    WinDDiagSink(string.Format("BD_SHOW title={0} show={1} reason={2} blocked={3}", DiagTitle ?? "?", m.WParam.ToInt64(), m.LParam.ToInt64(), blockHide ? 1 : 0));
+                if (blockHide)
+                {
+                    m.Result = IntPtr.Zero;
+                    return;
+                }
             }
             if (m.Msg == NativeMethods.WM_WINDOWPOSCHANGING)
             {
+                var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
+                bool modified = false;
+                if (_lastVisible && !_hidingIntentionally && !Disposing && !IsDisposed && (wp.flags & NativeMethods.SWP_HIDEWINDOW) != 0)
+                {
+                    wp.flags &= ~NativeMethods.SWP_HIDEWINDOW;
+                    modified = true;
+                }
                 if (logDiag)
                 {
-                    var dwp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
-                    if ((dwp.flags & NativeMethods.SWP_NOZORDER) == 0 || (dwp.flags & (NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_SHOWWINDOW)) != 0)
-                        WinDDiagSink(string.Format("BD_WPC title={0} flags=0x{1:X} after=0x{2:X} emb={3}", DiagTitle ?? "?", dwp.flags, dwp.hwndInsertAfter.ToInt64(), _isEmbeddedInInterlayer ? 1 : 0));
+                    if ((wp.flags & NativeMethods.SWP_NOZORDER) == 0 || (wp.flags & (NativeMethods.SWP_HIDEWINDOW | NativeMethods.SWP_SHOWWINDOW)) != 0 || modified)
+                        WinDDiagSink(string.Format("BD_WPC title={0} flags=0x{1:X} after=0x{2:X} emb={3} stripH={4}", DiagTitle ?? "?", wp.flags, wp.hwndInsertAfter.ToInt64(), _isEmbeddedInInterlayer ? 1 : 0, modified ? 1 : 0));
                 }
                 if (!_isEmbeddedInInterlayer)
                 {
-                    var wp = (NativeMethods.WINDOWPOS)Marshal.PtrToStructure(m.LParam, typeof(NativeMethods.WINDOWPOS));
                     wp.hwndInsertAfter = NativeMethods.HWND_BOTTOM;
                     wp.flags &= ~NativeMethods.SWP_NOZORDER;
                     wp.flags |= NativeMethods.SWP_NOACTIVATE;
-                    Marshal.StructureToPtr(wp, m.LParam, false);
+                    modified = true;
                 }
+                if (modified)
+                    Marshal.StructureToPtr(wp, m.LParam, false);
             }
             base.WndProc(ref m);
         }
 
         public void AttachToInterlayer(IntPtr parentHwnd, IntPtr insertAfterHwnd, IntPtr fallbackOwner)
         {
-            _lastDstX = int.MinValue;
-            _lastVisible = false;
-            _hwndScreenBodyRect = Rectangle.Empty;
-            _visibleScreenBodyRect = Rectangle.Empty;
-            _hasInPlaceCrop = false;
             if (!IsHandleCreated)
             {
                 var ensure = Handle;
             }
 
+            // Idempotent fast path: if already embedded in the exact same valid interlayer parent & anchor,
+            // NEVER reset _lastVisible / _lastAlpha / SetParent / SWP_FRAMECHANGED (prevents alpha/vanish flash!).
+            if (_isEmbeddedInInterlayer &&
+                parentHwnd != IntPtr.Zero &&
+                _interlayerParent == parentHwnd &&
+                _interlayerInsertAfter == insertAfterHwnd &&
+                NativeMethods.IsWindow(parentHwnd) &&
+                NativeMethods.GetParent(Handle) == parentHwnd)
+            {
+                if (!IsOrderedInInterlayer())
+                    SendToDesktopBottom();
+                return;
+            }
+
+            AttachCount++;
+            _lastDstX = int.MinValue;
+            _lastVisible = false;
+            _hwndScreenBodyRect = Rectangle.Empty;
+            _visibleScreenBodyRect = Rectangle.Empty;
+            _hasInPlaceCrop = false;
+
+            byte initAlpha = _lastAlpha > 0 ? _lastAlpha : (byte)52;
             if (NativeMethods.IsWindow(parentHwnd) &&
                 (insertAfterHwnd == NativeMethods.HWND_TOP || NativeMethods.GetParent(insertAfterHwnd) == parentHwnd))
             {
@@ -1682,8 +1715,8 @@ namespace DeskFences
                 int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
                 exStyle |= NativeMethods.WS_EX_LAYERED | NativeMethods.WS_EX_TRANSPARENT | NativeMethods.WS_EX_TOOLWINDOW | NativeMethods.WS_EX_NOACTIVATE;
                 NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
-                NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
-                _lastAlpha = 52;
+                NativeMethods.SetLayeredWindowAttributes(Handle, 0, initAlpha, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
+                _lastAlpha = initAlpha;
 
                 if (NativeMethods.GetParent(Handle) == parentHwnd)
                 {
@@ -1704,8 +1737,8 @@ namespace DeskFences
                 NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWL_STYLE, new IntPtr(unchecked((int)fallbackStyle)));
             }
             NativeMethods.SetWindowLongPtr(Handle, NativeMethods.GWLP_HWNDPARENT, fallbackOwner);
-            NativeMethods.SetLayeredWindowAttributes(Handle, 0, 52, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
-            _lastAlpha = 52;
+            NativeMethods.SetLayeredWindowAttributes(Handle, 0, initAlpha, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
+            _lastAlpha = initAlpha;
             SendToDesktopBottom();
         }
 
@@ -1716,7 +1749,9 @@ namespace DeskFences
             _visibleScreenBodyRect = Rectangle.Empty;
             _hasInPlaceCrop = false;
             if (!IsHandleCreated) return;
-            NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE);
+            _hidingIntentionally = true;
+            try { NativeMethods.ShowWindow(Handle, NativeMethods.SW_HIDE); }
+            finally { _hidingIntentionally = false; }
         }
 
         /// <summary>
@@ -2316,6 +2351,15 @@ namespace DeskFences
         private Rectangle _animTargetBounds;
         private bool _releasePending;
         private bool _completingInteraction;
+        private Bitmap _headerOpticalBmp;
+        private Rectangle _headerOptCardRect;
+        private Rectangle _headerOptSliceRect;
+        private string _headerOptThemeId;
+        private int _headerOptOpacityPct = -1;
+        private int _headerOptSurfaceGen;
+        private int _headerOptDownscale;
+        private float _headerOptDpiScale;
+        internal int HeaderOpticalRenderCount { get; private set; }
         private Bitmap _widgetOpticalBmp;
         private Rectangle _widgetOptCardRect;
         private Rectangle _widgetOptBodyRect;
@@ -3376,6 +3420,27 @@ namespace DeskFences
             return _manager.GetOpticalWallpaperSurface(cardBounds);
         }
 
+        internal bool EnsureBackdropVisibleAndOrdered()
+        {
+            if (IsDisposed || !IsHandleCreated || !_desktopVisible || Config == null || Config.IsWidgetCard ||
+                Config.EffectiveOpacityPercent <= 0 || _oldSlotMaskActive || IsInteracting ||
+                Backdrop == null || Backdrop.IsDisposed || !Backdrop.IsHandleCreated)
+            {
+                return false;
+            }
+            if (!NativeMethods.IsWindowVisible(Backdrop.Handle))
+            {
+                SyncBackdrop(false);
+                return true;
+            }
+            if (Backdrop.IsEmbeddedInInterlayer && !Backdrop.IsOrderedInInterlayer())
+            {
+                Backdrop.SendToDesktopBottom();
+                return true;
+            }
+            return false;
+        }
+
         public void SyncBackdrop(bool isAnimating = false)
         {
             if (Backdrop == null || Backdrop.IsDisposed) return;
@@ -4064,32 +4129,61 @@ namespace DeskFences
             if (opticalSurface != null && opacityPct > 0)
             {
                 int hdrDownscale = fastAnim ? 3 : 1;
-                using (Bitmap hdrBmp = LiquidGlassOpticalEngine.RenderCardSlice(
-                    opticalSurface, cardBounds, hdrOpticalRect, cr, theme, opacityPct, DpiScale, true, false, hdrDownscale, false))
+                bool hCacheValid = _headerOpticalBmp != null &&
+                    _headerOptCardRect == cardBounds &&
+                    _headerOptSliceRect == hdrOpticalRect &&
+                    _headerOptThemeId == theme.Id &&
+                    _headerOptOpacityPct == opacityPct &&
+                    _headerOptSurfaceGen == opticalSurface.Generation &&
+                    _headerOptDownscale == hdrDownscale &&
+                    Math.Abs(_headerOptDpiScale - DpiScale) < 0.001f;
+                if (!hCacheValid)
                 {
-                    if (hdrBmp != null)
+                    Bitmap nextHdrOpt = LiquidGlassOpticalEngine.RenderCardSlice(
+                        opticalSurface, cardBounds, hdrOpticalRect, cr, theme, opacityPct, DpiScale, true, false, hdrDownscale, false);
+                    if (nextHdrOpt != null)
                     {
-                        GraphicsState saved = g.Save();
-                        g.SetClip(fullSurfPath, CombineMode.Intersect);
-                        g.SetClip(hdrBandRect, CombineMode.Intersect);
-                        if (hdrBmp.Width == hdrOpticalRect.Width && hdrBmp.Height == hdrOpticalRect.Height)
-                        {
-                            g.DrawImageUnscaled(hdrBmp, 0, 0);
-                        }
-                        else
-                        {
-                            g.InterpolationMode = InterpolationMode.Bilinear;
-                            g.PixelOffsetMode = PixelOffsetMode.Half;
-                            using (var ia = new ImageAttributes())
-                            {
-                                ia.SetWrapMode(WrapMode.TileFlipXY);
-                                g.DrawImage(hdrBmp, hdrOpticalRect, 0, 0, hdrBmp.Width, hdrBmp.Height, GraphicsUnit.Pixel, ia);
-                            }
-                        }
-                        g.Restore(saved);
-                        drewOpticalHeader = true;
+                        if (_headerOpticalBmp != null) _headerOpticalBmp.Dispose();
+                        _headerOpticalBmp = nextHdrOpt;
+                        _headerOptCardRect = cardBounds;
+                        _headerOptSliceRect = hdrOpticalRect;
+                        _headerOptThemeId = theme.Id;
+                        _headerOptOpacityPct = opacityPct;
+                        _headerOptSurfaceGen = opticalSurface.Generation;
+                        _headerOptDownscale = hdrDownscale;
+                        _headerOptDpiScale = DpiScale;
+                        HeaderOpticalRenderCount++;
                     }
                 }
+                Bitmap hdrBmp = _headerOpticalBmp;
+                if (hdrBmp != null)
+                {
+                    GraphicsState saved = g.Save();
+                    g.SetClip(fullSurfPath, CombineMode.Intersect);
+                    g.SetClip(hdrBandRect, CombineMode.Intersect);
+                    if (hdrBmp.Width == hdrOpticalRect.Width && hdrBmp.Height == hdrOpticalRect.Height)
+                    {
+                        g.DrawImageUnscaled(hdrBmp, 0, 0);
+                    }
+                    else
+                    {
+                        g.InterpolationMode = InterpolationMode.Bilinear;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        using (var ia = new ImageAttributes())
+                        {
+                            ia.SetWrapMode(WrapMode.TileFlipXY);
+                            g.DrawImage(hdrBmp, hdrOpticalRect, 0, 0, hdrBmp.Width, hdrBmp.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                    g.Restore(saved);
+                    drewOpticalHeader = true;
+                }
+            }
+            else if (_headerOpticalBmp != null)
+            {
+                _headerOpticalBmp.Dispose();
+                _headerOpticalBmp = null;
+                _headerOptDownscale = 0;
             }
             if (!drewOpticalHeader)
             {
@@ -6632,6 +6726,11 @@ namespace DeskFences
                     _renamePopup = null;
                 }
                 if (_titleFont != null) _titleFont.Dispose();
+                if (_headerOpticalBmp != null)
+                {
+                    _headerOpticalBmp.Dispose();
+                    _headerOpticalBmp = null;
+                }
                 if (_widgetOpticalBmp != null)
                 {
                     _widgetOpticalBmp.Dispose();

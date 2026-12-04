@@ -3117,6 +3117,208 @@ namespace DeskFences
             }
         }
 
+        private static void CheckPerformanceAndBackdropStability()
+        {
+            // 1. FenceBackdropForm AttachToInterlayer idempotency, alpha preservation, and external hide guard
+            using (var mockProgman = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(20, 20, 420, 320) })
+            using (var mockDefView = new Panel { Bounds = new Rectangle(0, 0, 420, 320) })
+            using (var backdrop = new FenceBackdropForm())
+            {
+                mockProgman.Controls.Add(mockDefView);
+                mockProgman.Show();
+                Application.DoEvents();
+
+                backdrop.AttachToInterlayer(mockProgman.Handle, mockDefView.Handle, mockProgman.Handle);
+                Check(backdrop.AttachCount == 1 && backdrop.IsEmbeddedInInterlayer && backdrop.IsOrderedInInterlayer(),
+                    "Initial AttachToInterlayer must embed backdrop behind DefView inside Progman.");
+
+                // Sync visuals at high alpha (255) so backdrop becomes visible
+                var theme = FenceTheme.Resolve("acrylic_auto");
+                using (var wpBmp = new Bitmap(420, 320, PixelFormat.Format32bppPArgb))
+                {
+                    using (var g = Graphics.FromImage(wpBmp))
+                        g.Clear(Color.FromArgb(255, 72, 132, 198));
+                    var surf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wpBmp, new Rectangle(20, 20, 420, 320));
+                    surf.Generation = 1;
+                    backdrop.SyncVisuals(new Rectangle(40, 40, 220, 180), new Rectangle(41, 80, 218, 139), theme, 55, 10, 1.0f, false, surf);
+                    Check(NativeMethods.IsWindowVisible(backdrop.Handle), "Synced backdrop must be visible.");
+
+                    // Repeated AttachToInterlayer with identical (parent, insertAfter) MUST be an idempotent no-op!
+                    int attachBefore = backdrop.AttachCount;
+                    int swpBefore = backdrop.SyncSetWindowPosCount;
+                    backdrop.AttachToInterlayer(mockProgman.Handle, mockDefView.Handle, mockProgman.Handle);
+                    backdrop.AttachToInterlayer(mockProgman.Handle, mockDefView.Handle, mockProgman.Handle);
+                    Check(backdrop.AttachCount == attachBefore && backdrop.SyncSetWindowPosCount == swpBefore,
+                        "Idempotent AttachToInterlayer must perform ZERO reparent/SetWindowPos churn (prevents alpha=52 flash!).");
+                    Check(NativeMethods.IsWindowVisible(backdrop.Handle),
+                        "Idempotent AttachToInterlayer must never hide an already-visible backdrop.");
+
+                    // Spurious external SWP_HIDEWINDOW / WM_SHOWWINDOW(FALSE) MUST be blocked while visible!
+                    NativeMethods.SetWindowPos(backdrop.Handle, IntPtr.Zero, 0, 0, 0, 0,
+                        NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER |
+                        NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_HIDEWINDOW);
+                    Check(NativeMethods.IsWindowVisible(backdrop.Handle),
+                        "FenceBackdropForm must block spurious external SWP_HIDEWINDOW while intentionally visible.");
+
+                    // Intentional HideBackdrop() MUST still hide cleanly
+                    backdrop.HideBackdrop();
+                    Check(!NativeMethods.IsWindowVisible(backdrop.Handle),
+                        "Intentional HideBackdrop() must still hide FenceBackdropForm cleanly.");
+                }
+            }
+
+            // 2. Header optical slice caching on FenceChromeForm (0 redundant RenderCardSlice calls on steady-state redraws!)
+            var mgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            var cfg = new AppConfig();
+            typeof(FenceManager).GetProperty("Config").SetValue(mgr, cfg, null);
+            var clockCfg = new FenceConfig { Id = "perf_clk", Title = "时钟", CardKind = CardKinds.Clock, OuterCol = 1, OuterRow = 1, OuterCols = 4, OuterRows = 4, ThemeId = "acrylic_auto", GlassOpacityPercent = 55 };
+            var iconCfg = new FenceConfig { Id = "perf_ico", Title = "工具", CardKind = CardKinds.Icons, OuterCol = 5, OuterRow = 1, OuterCols = 6, OuterRows = 4, ThemeId = "acrylic_auto", GlassOpacityPercent = 55 };
+            cfg.Fences.Add(clockCfg);
+            cfg.Fences.Add(iconCfg);
+
+            using (var wpBmp = new Bitmap(1024, 640, PixelFormat.Format32bppPArgb))
+            {
+                using (var g = Graphics.FromImage(wpBmp))
+                    g.Clear(Color.FromArgb(255, 84, 146, 206));
+                var surf1 = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wpBmp, new Rectangle(0, 0, 1024, 640));
+                surf1.Generation = 10;
+
+                using (var clkForm = new FenceChromeForm(mgr, clockCfg))
+                {
+                    clkForm.Bounds = new Rectangle(40, 40, 320, 300);
+                    clkForm.TestOpticalSurfaceOverride = surf1;
+                    using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        for (int k = 0; k < 8; k++)
+                            clkForm.DrawLayeredSurface(g);
+                    }
+                    Check(clkForm.HeaderOpticalRenderCount == 1,
+                        "Repeated steady-state widget redraws (Clock/SysMon ticks) must reuse cached _headerOpticalBmp (got " + clkForm.HeaderOpticalRenderCount + " renders).");
+
+                    // Wallpaper generation bump MUST invalidate and re-render header slice cleanly
+                    var surf2 = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wpBmp, new Rectangle(0, 0, 1024, 640));
+                    surf2.Generation = 11;
+                    clkForm.TestOpticalSurfaceOverride = surf2;
+                    using (var bmp = new Bitmap(clkForm.Width, clkForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                    {
+                        clkForm.DrawLayeredSurface(g);
+                        clkForm.DrawLayeredSurface(g);
+                    }
+                    Check(clkForm.HeaderOpticalRenderCount == 2,
+                        "OpticalSurface generation bump must invalidate header cache once and reuse on subsequent paints (got " + clkForm.HeaderOpticalRenderCount + ").");
+                }
+
+                // 3. Pooled scratch buffer + non-Liquid SDF-skip fast path across large -> small -> large sizes
+                var acrylicTh = FenceTheme.Resolve("acrylic_auto");
+                var skeuoTh = FenceTheme.Resolve("skeuo_linen");
+                using (var big = LiquidGlassOpticalEngine.RenderCardSlice(surf1, new Rectangle(40, 40, 640, 400), new Rectangle(0, 40, 638, 358), 10, acrylicTh, 55, 1.0f, false, true, 1, false))
+                using (var small = LiquidGlassOpticalEngine.RenderCardSlice(surf1, new Rectangle(40, 40, 220, 160), new Rectangle(0, 0, 220, 38), 10, acrylicTh, 55, 1.0f, true, false, 1, false))
+                using (var skeuo = LiquidGlassOpticalEngine.RenderCardSlice(surf1, new Rectangle(40, 40, 420, 280), new Rectangle(0, 40, 418, 238), 10, skeuoTh, 75, 1.0f, false, true, 1, false))
+                {
+                    Check(big != null && big.Width == 638 && big.Height == 358 && big.GetPixel(300, 180).A == 255,
+                        "Non-Liquid opaque RenderCardSlice fast path must produce exact full-size opaque bitmap.");
+                    Check(small != null && small.Width == 220 && small.Height == 38 && small.GetPixel(100, 18).A > 0,
+                        "Smaller slice after larger slice must safely reuse ThreadStatic scratch buffer copying exact byteCount.");
+                    Check(skeuo != null && skeuo.Width == 418 && skeuo.Height == 238 && skeuo.GetPixel(200, 120).A == 255,
+                        "Skeuomorphic non-Liquid fast path must preserve surface shading.");
+                }
+            }
+
+            // 4. Single-pass EnsureChromeAboveDesktop + EnsureBackdropVisibleAndOrdered + Widget backdrop skip
+            using (var mockDesktop = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(10, 10, 300, 220) })
+            using (var mockDef = new Panel { Bounds = new Rectangle(0, 0, 300, 220) })
+            using (var mockLv = new ListView { Bounds = new Rectangle(0, 0, 300, 220), View = View.LargeIcon })
+            using (var mockApp = new Form { FormBorderStyle = FormBorderStyle.Sizable, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(50, 50, 220, 160) })
+            {
+                mockDef.Controls.Add(mockLv);
+                mockDesktop.Controls.Add(mockDef);
+                mockDesktop.Show();
+                mockApp.Show();
+                Application.DoEvents();
+
+                var zMgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                var zCtrl = new DesktopIconController();
+                typeof(DesktopIconController).GetProperty("DesktopOwner").SetValue(zCtrl, mockDesktop.Handle, null);
+                typeof(DesktopIconController).GetProperty("DefView").SetValue(zCtrl, mockDef.Handle, null);
+                typeof(DesktopIconController).GetProperty("ListView").SetValue(zCtrl, mockLv.Handle, null);
+                uint curPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+                typeof(DesktopIconController).GetField("_hostPid", Instance).SetValue(zCtrl, curPid);
+                typeof(FenceManager).GetField("_controller", Instance).SetValue(zMgr, zCtrl);
+                typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(zMgr, System.Diagnostics.Stopwatch.StartNew());
+                typeof(FenceManager).GetField("_winDDiagLines", Instance).SetValue(zMgr, new List<string>());
+                typeof(FenceManager).GetField("_winDDiagLock", Instance).SetValue(zMgr, new object());
+                typeof(FenceManager).GetField("_winDDiagUntilMs", Instance).SetValue(zMgr, -1.0);
+                typeof(FenceManager).GetField("_attachedGeneration", Instance).SetValue(zMgr, zCtrl.HostGeneration);
+                typeof(FenceManager).GetField("_lastDesktopVisible", Instance).SetValue(zMgr, true);
+                typeof(FenceManager).GetField("_interlayerParent", Instance).SetValue(zMgr, mockDesktop.Handle);
+                typeof(FenceManager).GetField("_interlayerInsertAfter", Instance).SetValue(zMgr, mockDef.Handle);
+                var zForms = new Dictionary<string, FenceChromeForm>();
+                typeof(FenceManager).GetField("_forms", Instance).SetValue(zMgr, zForms);
+                var zCfg = new AppConfig();
+                var fIcon = new FenceConfig { Id = "z_ico", Title = "分区", CardKind = CardKinds.Icons, OuterCol = 0, OuterRow = 0, OuterCols = 4, OuterRows = 3, ThemeId = "acrylic_auto", GlassOpacityPercent = 55 };
+                var fSys = new FenceConfig { Id = "z_sys", Title = "系统", CardKind = CardKinds.SysMon, OuterCol = 4, OuterRow = 0, OuterCols = 4, OuterRows = 3, ThemeId = "acrylic_auto", GlassOpacityPercent = 55 };
+                zCfg.Fences.Add(fIcon);
+                zCfg.Fences.Add(fSys);
+                typeof(FenceManager).GetProperty("Config").SetValue(zMgr, zCfg, null);
+
+                using (var icoForm = new FenceChromeForm(zMgr, fIcon))
+                using (var sysForm = new FenceChromeForm(zMgr, fSys))
+                {
+                    zForms[fIcon.Id] = icoForm;
+                    zForms[fSys.Id] = sysForm;
+                    icoForm.Bounds = new Rectangle(20, 20, 160, 120);
+                    sysForm.Bounds = new Rectangle(190, 20, 160, 120);
+                    icoForm.Show();
+                    sysForm.Show();
+                    icoForm.SyncBackdrop();
+                    sysForm.SyncBackdrop();
+                    Application.DoEvents();
+
+                    Check(NativeMethods.IsWindowVisible(icoForm.Backdrop.Handle), "Icon fence backdrop must be visible.");
+                    Check(!NativeMethods.IsWindowVisible(sysForm.Backdrop.Handle), "Widget card backdrop must stay hidden.");
+                    Check(!sysForm.EnsureBackdropVisibleAndOrdered(),
+                        "EnsureBackdropVisibleAndOrdered must be a no-op for widget cards (never show widget backdrop!).");
+
+                    // Force icon backdrop hidden externally via HideBackdrop, then confirm EnsureChromeAboveDesktop auto-restores it!
+                    icoForm.Backdrop.HideBackdrop();
+                    Check(!NativeMethods.IsWindowVisible(icoForm.Backdrop.Handle), "Precondition: backdrop hidden.");
+                    zMgr.EnsureChromeAboveDesktop(false, "testRestoreBd");
+                    Check(NativeMethods.IsWindowVisible(icoForm.Backdrop.Handle),
+                        "EnsureChromeAboveDesktop must immediately restore an icon fence backdrop that became hidden.");
+
+                    // Verify single-pass above-app detection drops BOTH cards cleanly below mockApp
+                    NativeMethods.SetWindowPos(mockDesktop.Handle, NativeMethods.HWND_BOTTOM, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    NativeMethods.SetWindowPos(mockApp.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE);
+                    NativeMethods.SetWindowPos(icoForm.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    NativeMethods.SetWindowPos(sysForm.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER);
+                    zMgr.EnsureChromeAboveDesktop(false, "testSinglePass");
+                    Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(icoForm.Handle, mockDesktop.Handle, zMgr.IsOwnOverlayWindow) &&
+                          !FenceManager.IsWindowMisplacedRelativeToDesktop(sysForm.Handle, mockDesktop.Handle, zMgr.IsOwnOverlayWindow),
+                        "Single-pass EnsureChromeAboveDesktop must keep all cards strictly below open apps and above DesktopOwner.");
+                }
+
+                // 5. DesktopIconController.TryRefreshSelectionInPlace (O(selected) zero-FullScan refresh!)
+                mockLv.Items.Add(new ListViewItem("A") { Position = new Point(10, 10) });
+                mockLv.Items.Add(new ListViewItem("B") { Position = new Point(110, 10) });
+                mockLv.Items.Add(new ListViewItem("C") { Position = new Point(210, 10) });
+                Application.DoEvents();
+                var snap = new List<DesktopIconInfo>
+                {
+                    new DesktopIconInfo { Index = 0, Identity = "idA", ClientPosition = mockLv.Items[0].Position, Selected = false },
+                    new DesktopIconInfo { Index = 1, Identity = "idB", ClientPosition = mockLv.Items[1].Position, Selected = false },
+                    new DesktopIconInfo { Index = 2, Identity = "idC", ClientPosition = mockLv.Items[2].Position, Selected = false }
+                };
+                mockLv.Items[1].Selected = true;
+                mockLv.Items[2].Selected = true;
+                int fullScansBefore = zCtrl.FullScanCount;
+                Check(zCtrl.TryRefreshSelectionInPlace(snap), "TryRefreshSelectionInPlace must succeed when count and positions are unchanged.");
+                Check(!snap[0].Selected && snap[1].Selected && snap[2].Selected && zCtrl.FullScanCount == fullScansBefore,
+                    "TryRefreshSelectionInPlace must accurately update Selected flags with ZERO FullScanCount increment.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -3124,6 +3326,7 @@ namespace DeskFences
             CheckTodoSchedulesAndCalendarIntegration(dir);
             CheckUnifiedStoreTransitionsAndResponsiveFixes(dir);
             CheckNoteZOrderMenuDismissConfirmAndAnimations(dir);
+            CheckPerformanceAndBackdropStability();
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);

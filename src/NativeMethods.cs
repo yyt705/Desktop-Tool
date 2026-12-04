@@ -145,8 +145,10 @@ namespace DeskFences
         public const int VK_ESCAPE = 0x1B;
         public const uint GA_ROOT = 2;
         public const uint EVENT_SYSTEM_MENUEND = 0x0005;
+        public const uint EVENT_SYSTEM_MENUPOPUPSTART = 0x0006;
         public const int LVM_GETNEXTITEM = LVM_FIRST + 12;
         public const int LVNI_FOCUSED = 1;
+        public const int LVNI_SELECTED = 2;
 
         [StructLayout(LayoutKind.Sequential)]
         private struct MENUBARINFO
@@ -271,6 +273,7 @@ namespace DeskFences
         public const uint EVENT_OBJECT_SHOW = 0x8002;
         public const uint EVENT_OBJECT_REORDER = 0x8004;
         public const uint EVENT_OBJECT_FOCUS = 0x8005;
+        public const uint EVENT_OBJECT_SELECTION = 0x8006;
         public const uint EVENT_OBJECT_LOCATIONCHANGE = 0x800B;
         public const uint WINEVENT_OUTOFCONTEXT = 0x0000;
         public const uint WINEVENT_SKIPOWNPROCESS = 0x0002;
@@ -1863,9 +1866,23 @@ namespace DeskFences
             IntPtr progman = FindWindow("Progman", null);
             if (progman == IntPtr.Zero) return false;
 
+            // Probe existing interlayer FIRST without sending 0x052C: on Win11 24H2/26300 Raised Desktop,
+            // redundant WM_SPAWN_WORKER messages cause Explorer to re-shuffle WorkerW in front of our backdrops!
+            if (TryFindExistingDesktopInterlayer(progman, out parentHwnd, out insertAfterHwnd))
+                return true;
+
+            if (!requestWorker)
+                return false;
+
             IntPtr dummy;
-            if (requestWorker)
-                SendMessageTimeout(progman, WM_SPAWN_WORKER, new IntPtr(0xD), new IntPtr(0x1), SMTO_NORMAL, 1000, out dummy);
+            SendMessageTimeout(progman, WM_SPAWN_WORKER, new IntPtr(0xD), new IntPtr(0x1), SMTO_NORMAL, 1000, out dummy);
+            return TryFindExistingDesktopInterlayer(progman, out parentHwnd, out insertAfterHwnd);
+        }
+
+        private static bool TryFindExistingDesktopInterlayer(IntPtr progman, out IntPtr parentHwnd, out IntPtr insertAfterHwnd)
+        {
+            parentHwnd = IntPtr.Zero;
+            insertAfterHwnd = IntPtr.Zero;
 
             // Case 1: Windows 11 24H2 / Build 26100+ / 26300 Raised Desktop
             // Both SHELLDLL_DefView (icons) and WorkerW (wallpaper) are direct children of Progman.
@@ -2068,6 +2085,58 @@ namespace DeskFences
         }
 
         internal int FullScanCount { get; private set; }
+
+        internal bool TryRefreshSelectionInPlace(List<DesktopIconInfo> snapshot)
+        {
+            if (snapshot == null || snapshot.Count == 0 || !HasCurrentHandles()) return false;
+            int count = GetDesktopItemCount();
+            if (count != snapshot.Count) return false;
+
+            int ptSize = Marshal.SizeOf(typeof(NativeMethods.POINT));
+            if (!EnsureRemoteBuffer(ptSize)) return false;
+
+            var selectedSet = new HashSet<int>();
+            int idx = -1;
+            int guard = 0;
+            while (guard++ < count)
+            {
+                int next = (int)NativeMethods.SendMessage(
+                    ListView, NativeMethods.LVM_GETNEXTITEM, new IntPtr(idx), new IntPtr(NativeMethods.LVNI_SELECTED));
+                if (next < 0 || next >= count || next <= idx) break;
+                selectedSet.Add(next);
+                idx = next;
+            }
+
+            // Verify selected items still sit at their cached positions (O(selected) ~0.2ms instead of O(N) 200ms full scan!)
+            IntPtr hProc = _hProc;
+            IntPtr remoteMem = _remoteMem;
+            IntPtr localMem = _localMem;
+            foreach (int selIdx in selectedSet)
+            {
+                if (NativeMethods.SendMessage(ListView, NativeMethods.LVM_GETITEMPOSITION, new IntPtr(selIdx), remoteMem) == IntPtr.Zero)
+                    return false;
+                UIntPtr readBytes;
+                if (!NativeMethods.ReadProcessMemory(hProc, remoteMem, localMem, (UIntPtr)ptSize, out readBytes))
+                    return false;
+                var pt = (NativeMethods.POINT)Marshal.PtrToStructure(localMem, typeof(NativeMethods.POINT));
+                if (snapshot[selIdx].Index != selIdx ||
+                    snapshot[selIdx].ClientPosition.X != pt.X ||
+                    snapshot[selIdx].ClientPosition.Y != pt.Y)
+                    return false;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                bool isSel = selectedSet.Contains(i);
+                if (snapshot[i].Selected != isSel)
+                {
+                    var copy = snapshot[i];
+                    copy.Selected = isSel;
+                    snapshot[i] = copy;
+                }
+            }
+            return true;
+        }
 
         internal bool HasAnyItemPositionChanged(List<DesktopIconInfo> snapshot)
         {
