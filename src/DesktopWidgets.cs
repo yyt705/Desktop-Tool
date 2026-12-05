@@ -611,6 +611,47 @@ namespace DeskFences
                 .ToList();
         }
 
+        internal static List<LinkedTodoRef> CollectOverdueTodos(IList<FenceConfig> allFences, DateTime today, WidgetStoreData widgetStore = null)
+        {
+            var list = new List<LinkedTodoRef>();
+            var seenIds = new HashSet<string>(StringComparer.Ordinal);
+            if (allFences != null)
+            {
+                for (int i = 0; i < allFences.Count; i++)
+                {
+                    var fc = allFences[i];
+                    if (fc == null || !string.Equals(CardKinds.Normalize(fc.CardKind), CardKinds.Todo, StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    if (fc.WidgetData == null || fc.WidgetData.TodoItems == null) continue;
+                    for (int j = 0; j < fc.WidgetData.TodoItems.Count; j++)
+                    {
+                        var item = fc.WidgetData.TodoItems[j];
+                        if (item != null && !string.IsNullOrWhiteSpace(item.Text) && item.IsPastDayOverdue(today) && seenIds.Add(item.Id))
+                            list.Add(new LinkedTodoRef { OwnerFence = fc, Item = item });
+                    }
+                }
+            }
+            if (widgetStore != null && widgetStore.TodoItems != null)
+            {
+                for (int j = 0; j < widgetStore.TodoItems.Count; j++)
+                {
+                    var item = widgetStore.TodoItems[j];
+                    if (item != null && !string.IsNullOrWhiteSpace(item.Text) && item.IsPastDayOverdue(today) && seenIds.Add(item.Id))
+                        list.Add(new LinkedTodoRef { OwnerFence = null, Item = item });
+                }
+            }
+            return list
+                .OrderByDescending(x => x.Item.Priority)
+                .ThenBy(x =>
+                {
+                    DateTime d;
+                    if (x.Item.TryGetDueDate(out d)) return d;
+                    if (x.Item.TryGetStartDate(out d)) return d;
+                    return DateTime.MaxValue;
+                })
+                .ToList();
+        }
+
         private static Dictionary<string, List<LinkedTodoRef>> BuildMonthTodoIndex(IList<FenceConfig> allFences, DateTime gridStart, int gridDays, WidgetStoreData widgetStore = null)
         {
             var map = new Dictionary<string, List<LinkedTodoRef>>(StringComparer.Ordinal);
@@ -1137,6 +1178,7 @@ namespace DeskFences
             string selNoteText;
             bool selHasNote = data.CalendarNotes.TryGetValue(selKey, out selNoteText) && !string.IsNullOrWhiteSpace(selNoteText);
             var selTodos = CollectLinkedTodosForDate(allFences, selDay, widgetStore);
+            var overdueTodos = CollectOverdueTodos(allFences, today, widgetStore);
             var undatedTodos = CollectUndatedTodos(allFences, widgetStore);
             int activeUndatedCount = 0;
             for (int i = 0; i < undatedTodos.Count; i++)
@@ -1202,18 +1244,21 @@ namespace DeskFences
             AddHit(state, nextBtn, "cal_next");
 
             // In stacked mode:
-            // - Today ALWAYS surfaces active undated todos inline below Today's tasks so unscheduled todos stay accessible without extra header buttons.
+            // - Today ALWAYS surfaces unfinished overdue todos and active undated todos inline so nothing is forgotten.
             // - Empty non-Today dates keep the sleek single-line strip with a generous "+ 待办" button.
             int upcomingDeadlineCount = 0;
             for (int i = 0; i < selTodos.Count; i++)
                 if (selTodos[i].Item.IsUpcomingDeadlineOnDate(selDay)) upcomingDeadlineCount++;
 
+            bool showOverdueInStacked = !splitLayout && !state.CalendarShowUndated &&
+                selDay == today && overdueTodos.Count > 0;
             bool autoShowUndatedInStacked = !splitLayout && !state.CalendarShowUndated &&
                 selDay == today && activeUndatedCount > 0;
             int stackedVisibleCount = state.CalendarShowUndated
                 ? undatedTodos.Count
                 : (selEventCount + (upcomingDeadlineCount > 0 ? 1 : 0) +
-                   (autoShowUndatedInStacked ? (undatedTodos.Count + (selEventCount > 0 ? 1 : 0)) : 0));
+                   (showOverdueInStacked ? (overdueTodos.Count + 1) : 0) +
+                   (autoShowUndatedInStacked ? (undatedTodos.Count + 1) : 0));
 
             // Content-adaptive agenda height with smooth 60fps animated transition when clicking between dates:
             // - 0 items: compact single-line action strip (~35 DIP) fitting a comfortable "+ 待办" button
@@ -1473,7 +1518,7 @@ namespace DeskFences
                 : (agendaH > 0 ? new Rectangle(area.X, area.Bottom - agendaH, area.Width, agendaH) : Rectangle.Empty);
 
             if (!agendaR.IsEmpty)
-                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos, undatedTodos, splitLayout, autoShowUndatedInStacked);
+                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos, overdueTodos, undatedTodos, splitLayout, autoShowUndatedInStacked);
         }
 
         private static void DrawCalendarAgendaTodoRow(
@@ -1493,7 +1538,8 @@ namespace DeskFences
             Font fRowDone,
             Font fTag,
             StringFormat sfL,
-            StringFormat sfM)
+            StringFormat sfM,
+            bool isOverdueRow = false)
         {
             var it = lt.Item;
             string keyId = (lt.OwnerFence != null ? lt.OwnerFence.Id : "__store__") + "|" + it.Id;
@@ -1511,7 +1557,9 @@ namespace DeskFences
             Rectangle chkHit = Rectangle.Intersect(Rectangle.Inflate(chkR, 3, 3), listR);
             AddHit(state, chkHit, "cal_todo_toggle", keyId);
 
-            string timeTag = showUndatedBadge ? "未定" : it.FormatForDateAgenda(sel);
+            string timeTag = isOverdueRow
+                ? it.FormatOverdueAgendaBadge(now.Date)
+                : (showUndatedBadge ? "未定" : it.FormatForDateAgenda(sel));
             int tagW = !string.IsNullOrEmpty(timeTag)
                 ? Math.Min((int)(rr.Width * 0.42f), (int)Math.Ceiling(g.MeasureString(timeTag, fTag, PointF.Empty, sfM).Width) + (int)Math.Round(10 * dpi))
                 : 0;
@@ -1535,7 +1583,7 @@ namespace DeskFences
             }
             else
             {
-                Color ringCol = it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
+                Color ringCol = isOverdueRow || it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
                 using (Pen rp = new Pen(ringCol, Math.Max(1.4f, 1.5f * dpi)))
                     g.DrawEllipse(rp, chkR);
             }
@@ -1545,8 +1593,8 @@ namespace DeskFences
 
             if (tagW > 0)
             {
-                bool overdue = !showUndatedBadge && it.IsOverdue(now);
-                bool isDeadlineStyle = !showUndatedBadge && it.IsDeadlineSchedule;
+                bool overdue = isOverdueRow || (!showUndatedBadge && it.IsOverdue(now));
+                bool isDeadlineStyle = !isOverdueRow && !showUndatedBadge && it.IsDeadlineSchedule;
                 Color rawCol = showUndatedBadge
                     ? MutedInk(theme, 175)
                     : (overdue ? UrgentCoral : (isDeadlineStyle ? HighAmber : theme.AccentColor));
@@ -1576,21 +1624,39 @@ namespace DeskFences
             bool hasNote,
             string noteText,
             List<LinkedTodoRef> dayTodos,
+            List<LinkedTodoRef> overdueTodos,
             List<LinkedTodoRef> undatedTodos,
             bool splitLayout,
             bool autoShowUndatedInStacked)
         {
             state.CalendarAgendaRect = panelR;
+            DateTime today = DateTime.Today;
             int dayTotalCount = dayTodos.Count + (hasNote ? 1 : 0);
             int undatedCount = undatedTodos != null ? undatedTodos.Count : 0;
             bool undatedOnly = state.CalendarShowUndated && undatedCount > 0;
             bool showInlineUndatedSection = !undatedOnly && undatedCount > 0 && (splitLayout || autoShowUndatedInStacked);
 
+            // Surface unfinished past-day overdue todos on Today (always) and on Today/future dates in Wide Split,
+            // deduplicated against dayTodos so no task ever appears twice.
+            var overdueForPanel = new List<LinkedTodoRef>();
+            if (!undatedOnly && overdueTodos != null && overdueTodos.Count > 0 &&
+                (sel == today || (splitLayout && sel >= today)))
+            {
+                var dayIds = new HashSet<string>(StringComparer.Ordinal);
+                for (int i = 0; i < dayTodos.Count; i++) dayIds.Add(dayTodos[i].Item.Id);
+                for (int i = 0; i < overdueTodos.Count; i++)
+                {
+                    if (!dayIds.Contains(overdueTodos[i].Item.Id))
+                        overdueForPanel.Add(overdueTodos[i]);
+                }
+            }
+            bool showOverdueSection = overdueForPanel.Count > 0;
+
             DrawSurfaceTile(g, panelR, theme, dpi, false, 8);
             int padX = Math.Max(7, (int)Math.Round(9 * dpi));
             int padY = Math.Max(4, (int)Math.Round(5 * dpi));
             string weekShort = "周" + WeekHeaders[(int)sel.DayOfWeek];
-            string dateLbl = sel == DateTime.Today
+            string dateLbl = sel == today
                 ? string.Format("今天 · {0}", sel.ToString("M/d"))
                 : string.Format("{0} {1}", sel.ToString("M月d日"), weekShort);
 
@@ -1608,6 +1674,7 @@ namespace DeskFences
                 AddHit(state, addBtnStrip, "cal_add_todo", selKey);
 
                 string summary;
+                bool hasStripAlert = false;
                 if (dayTodos.Count > 0)
                 {
                     var first = dayTodos[0].Item;
@@ -1616,15 +1683,25 @@ namespace DeskFences
                         ? string.Format("{0} · {1}{2}", sel.ToString("M/d"), string.IsNullOrEmpty(tTag) ? "" : (tTag + " "), first.Text)
                         : string.Format("{0} · {1} 等{2}项", sel.ToString("M/d"), first.Text, dayTodos.Count);
                 }
+                else if (showOverdueSection)
+                {
+                    hasStripAlert = true;
+                    var firstOv = overdueForPanel[0].Item;
+                    summary = overdueForPanel.Count == 1
+                        ? string.Format("已逾期 · {0}", firstOv.Text)
+                        : string.Format("已逾期 · {0} 等{1}项", firstOv.Text, overdueForPanel.Count);
+                }
                 else if (hasNote)
                     summary = sel.ToString("M/d") + " · " + noteText;
                 else
                     summary = narrowPanel ? sel.ToString("M月d日") : dateLbl;
 
                 int textRight = addBtnStrip.Left - gapStrip;
-                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.2f) * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
+                bool hasStripContent = dayTotalCount > 0 || showOverdueSection;
+                Color stripInk = hasStripAlert ? ReadableAccent(UrgentCoral, theme) : (hasStripContent ? BodyInk(theme) : MutedInk(theme, 168));
+                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.2f) * dpi), hasStripContent ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Brush fb = new SolidBrush(dayTotalCount > 0 ? BodyInk(theme) : MutedInk(theme, 168)))
+                using (Brush fb = new SolidBrush(stripInk))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
                 {
                     g.DrawString(summary, fn, fb, new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, textRight - (panelR.X + padX)), panelR.Height), sfL);
@@ -1633,7 +1710,7 @@ namespace DeskFences
                 return;
             }
 
-            // Full Agenda Header + Scrollable Items (clean single prominent "+ 待办" button; no 备忘 or 未定 header clutter)
+            // Full Agenda Header + Scrollable Items (clean date title with NO parenthesized count + prominent "+ 待办" button)
             int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
             int hdrY = panelR.Y + padY;
             int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
@@ -1650,13 +1727,7 @@ namespace DeskFences
             {
                 int leftLimit = addTodoBtn.Left - btnGap;
                 Rectangle dateR = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, leftLimit - (panelR.X + padX)), hdrH);
-                string hdrText;
-                if (undatedOnly)
-                    hdrText = string.Format("未定日期 ({0})", undatedCount);
-                else if (autoShowUndatedInStacked && dayTotalCount == 0)
-                    hdrText = narrowPanel ? string.Format("未定日期 ({0})", undatedCount) : string.Format("{0} · 未定 ({1})", dateLbl, undatedCount);
-                else
-                    hdrText = dayTotalCount > 0 ? string.Format("{0} ({1})", dateLbl, dayTotalCount) : dateLbl;
+                string hdrText = undatedOnly ? "未定日期" : dateLbl;
 
                 using (Brush hb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hdrText, fHdr, hb, dateR, sfL);
@@ -1671,9 +1742,9 @@ namespace DeskFences
             Rectangle listR = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
                 Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
 
-            if (!undatedOnly && dayTotalCount == 0 && !showInlineUndatedSection)
+            if (!undatedOnly && dayTotalCount == 0 && !showOverdueSection && !showInlineUndatedSection)
             {
-                // Wide split empty state when neither dated nor undated items exist
+                // Wide split empty state when no dated, overdue, or undated items exist
                 using (Font fEmpty = new Font("Microsoft YaHei UI", Math.Max(10.8f, 12.0f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Brush eb = new SolidBrush(MutedInk(theme, 138)))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
@@ -1699,8 +1770,8 @@ namespace DeskFences
             }
             int onDayTotalCount = onDayTodos.Count + (hasNote ? 1 : 0);
             bool showUpcomingSection = !undatedOnly && upcomingDeadlines.Count > 0;
-            bool drawDayEmptyBanner = showInlineUndatedSection && splitLayout && dayTotalCount == 0;
-            bool drawUndatedSectionHeader = showInlineUndatedSection && (dayTotalCount > 0 || splitLayout);
+            bool drawDayEmptyBanner = showInlineUndatedSection && !showOverdueSection && splitLayout && dayTotalCount == 0;
+            bool drawUndatedSectionHeader = showInlineUndatedSection;
 
             int contentH = 0;
             if (undatedOnly)
@@ -1713,6 +1784,11 @@ namespace DeskFences
                     contentH += secH + rowGap;
                 if (onDayTotalCount > 0)
                     contentH += onDayTotalCount * (rowH + rowGap);
+                if (showOverdueSection)
+                {
+                    contentH += secH + rowGap;
+                    contentH += overdueForPanel.Count * (rowH + rowGap);
+                }
                 if (showUpcomingSection)
                 {
                     contentH += secH + rowGap;
@@ -1795,14 +1871,41 @@ namespace DeskFences
                             }
                         }
 
-                        // 3. Active upcoming deadlines ("截止前完成": tasks due after SelectedDate whose optional StartDate <= SelectedDate)
+                        // 3. Unfinished past-day overdue Todo items ("已逾期": never silently disappear!)
+                        if (showOverdueSection)
+                        {
+                            Rectangle sr = new Rectangle(listR.X, y, rowW, secH);
+                            y += secH + rowGap;
+                            if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
+                            {
+                                string secLabel = "已逾期";
+                                Color secCol = ReadableAccent(UrgentCoral, theme);
+                                using (Brush sb = new SolidBrush(Color.FromArgb(220, secCol)))
+                                    g.DrawString(secLabel, fSec, sb, sr, sfL);
+                                int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
+                                int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
+                                if (lineX < sr.Right - 8)
+                                {
+                                    using (Pen sp = new Pen(SubtleHairline(theme), 1f))
+                                        g.DrawLine(sp, lineX, sr.Y + sr.Height / 2, sr.Right, sr.Y + sr.Height / 2);
+                                }
+                            }
+                            foreach (var lt in overdueForPanel)
+                            {
+                                Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
+                                y += rowH + rowGap;
+                                DrawCalendarAgendaTodoRow(g, lt, rr, listR, rowH, chkSz, sel, now, false, theme, dpi, state, fRow, fRowDone, fTag, sfL, sfM, true);
+                            }
+                        }
+
+                        // 4. Active upcoming deadlines ("截止前完成": tasks due after SelectedDate whose optional StartDate <= SelectedDate)
                         if (showUpcomingSection)
                         {
                             Rectangle sr = new Rectangle(listR.X, y, rowW, secH);
                             y += secH + rowGap;
                             if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
                             {
-                                string secLabel = string.Format("截止前完成 ({0})", upcomingDeadlines.Count);
+                                string secLabel = "截止前完成";
                                 Color secCol = ReadableAccent(HighAmber, theme);
                                 using (Brush sb = new SolidBrush(Color.FromArgb(205, secCol)))
                                     g.DrawString(secLabel, fSec, sb, sr, sfL);
@@ -1822,7 +1925,7 @@ namespace DeskFences
                             }
                         }
 
-                        // 4. Unscheduled / undated Todo section (always inline in wide split, and auto-shown on empty Today in stacked)
+                        // 5. Unscheduled / undated Todo section (always inline in wide split, and auto-shown on Today in stacked)
                         if (showInlineUndatedSection)
                         {
                             if (drawUndatedSectionHeader)
@@ -1831,7 +1934,7 @@ namespace DeskFences
                                 y += secH + rowGap;
                                 if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
                                 {
-                                    string secLabel = string.Format("未定日期 ({0})", undatedCount);
+                                    string secLabel = "未定日期";
                                     using (Brush sb = new SolidBrush(MutedInk(theme, 155)))
                                         g.DrawString(secLabel, fSec, sb, sr, sfL);
                                     int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);

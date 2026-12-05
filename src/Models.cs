@@ -939,6 +939,29 @@ namespace DeskFences
             return hasTime ? (now > dueDt) : (now.Date > dueDt.Date);
         }
 
+        public bool IsPastDayOverdue(DateTime today)
+        {
+            if (Done) return false;
+            DateTime sd, dd;
+            bool hasS = TryGetStartDate(out sd);
+            bool hasD = TryGetDueDate(out dd);
+            if (!hasS && !hasD) return false;
+            DateTime endDate = hasD ? dd : sd;
+            return endDate.Date < today.Date;
+        }
+
+        public string FormatOverdueAgendaBadge(DateTime today)
+        {
+            DateTime sd, dd;
+            bool hasS = TryGetStartDate(out sd);
+            bool hasD = TryGetDueDate(out dd);
+            if (!hasS && !hasD) return "已逾期";
+            DateTime endDate = hasD ? dd : sd;
+            int days = (today.Date - endDate.Date).Days;
+            if (days <= 0) return "已逾期";
+            return string.Format("逾期{0}天", days);
+        }
+
         public bool OccursOnDate(DateTime day)
         {
             DateTime target = day.Date;

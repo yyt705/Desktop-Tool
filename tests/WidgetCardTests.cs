@@ -3954,6 +3954,99 @@ namespace DeskFences
                 Check(!DesktopWidgetRenderer.HandleWheelAt(calForm, calForm.WidgetState, -120, gridPt) &&
                       calForm.WidgetState.CalendarYear == 2026 && calForm.WidgetState.CalendarMonth == 12,
                     "Scrolling wheel outside agenda panel must still NEVER switch months!");
+
+                // 5. Overdue unfinished todos MUST surface cleanly in Calendar on Today (and in Wide Split) so nothing is forgotten!
+                var overdueCfg = new AppConfig { GlobalThemeId = "acrylic_light", GlobalOpacityPercent = 15 };
+                overdueCfg.WidgetStore.HasTodoStore = true;
+                var ovPastSingle = new TodoItemData
+                {
+                    Id = "ov_past_single",
+                    Text = "前天忘记做的事",
+                    ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                    StartDate = today.AddDays(-2).ToString("yyyy-MM-dd"),
+                    DueDate = today.AddDays(-2).ToString("yyyy-MM-dd"),
+                    Priority = 1,
+                    Done = false
+                };
+                var ovPastDeadline = new TodoItemData
+                {
+                    Id = "ov_past_deadline",
+                    Text = "昨天截止未交报告",
+                    ScheduleKind = TodoItemData.ScheduleKindDeadline,
+                    DueDate = today.AddDays(-1).ToString("yyyy-MM-dd"),
+                    Priority = 2,
+                    Done = false
+                };
+                var ovPastDone = new TodoItemData
+                {
+                    Id = "ov_past_done",
+                    Text = "前天已完成事项",
+                    ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                    StartDate = today.AddDays(-2).ToString("yyyy-MM-dd"),
+                    DueDate = today.AddDays(-2).ToString("yyyy-MM-dd"),
+                    Done = true
+                };
+                overdueCfg.WidgetStore.TodoItems = new List<TodoItemData> { ovPastSingle, ovPastDeadline, ovPastDone };
+                Check(ovPastSingle.IsPastDayOverdue(today) && ovPastSingle.FormatOverdueAgendaBadge(today) == "逾期2天" &&
+                      ovPastDeadline.IsPastDayOverdue(today) && ovPastDeadline.FormatOverdueAgendaBadge(today) == "逾期1天" &&
+                      !ovPastDone.IsPastDayOverdue(today),
+                    "IsPastDayOverdue & FormatOverdueAgendaBadge must accurately identify unfinished past-day tasks.");
+
+                var ovCollected = DesktopWidgetRenderer.CollectOverdueTodos(overdueCfg.Fences, today, overdueCfg.WidgetStore);
+                Check(ovCollected.Count == 2 && ovCollected[0].Item.Id == "ov_past_deadline" && ovCollected[1].Item.Id == "ov_past_single",
+                    "CollectOverdueTodos must return only unfinished past-day tasks ordered by priority desc.");
+
+                var ovCalCfg = new FenceConfig { Id = "ov_cal", Title = "日历", CardKind = CardKinds.Calendar, ThemeId = "acrylic_light", WidgetData = new WidgetCardData() };
+                overdueCfg.Fences.Add(ovCalCfg);
+                var ovMgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(ovMgr, overdueCfg);
+                typeof(FenceManager).GetField("_forms", Instance).SetValue(ovMgr, new Dictionary<string, FenceChromeForm>());
+                typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(ovMgr, new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase));
+                typeof(FenceManager).GetField("_exiting", Instance).SetValue(ovMgr, true);
+
+                using (var ovForm = new FenceChromeForm(ovMgr, ovCalCfg))
+                {
+                    float odpi = ovForm.DpiScale;
+                    ovForm.Size = new Size((int)Math.Ceiling(340 * odpi), (int)Math.Ceiling(340 * odpi));
+                    ovForm.WidgetState.CalendarYear = today.Year;
+                    ovForm.WidgetState.CalendarMonth = today.Month;
+                    ovForm.WidgetState.SelectedDate = today;
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+
+                    Check(ovForm.WidgetState.CalendarAgendaRect.Height > (int)Math.Round(55 * odpi),
+                        "Today with overdue unfinished todos must expand agenda automatically even when Today has 0 own tasks.");
+                    Check(ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_deadline") &&
+                          ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single") &&
+                          !ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_done"),
+                        "Today agenda must display interactive checkboxes for both unfinished overdue todos and exclude completed past todos.");
+
+                    // Checking off an overdue todo directly in Calendar clears it from overdue list!
+                    var ovChk = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_deadline");
+                    Point ovPt = new Point(ovChk.Bounds.Left + ovChk.Bounds.Width / 2, ovChk.Bounds.Top + ovChk.Bounds.Height / 2);
+                    Check(DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState, ovPt, false) && ovPastDeadline.Done,
+                        "Toggling an overdue task inside Calendar must persist Done=true.");
+                    Check(DesktopWidgetRenderer.CollectOverdueTodos(overdueCfg.Fences, today, overdueCfg.WidgetStore).Count == 1,
+                        "Completed overdue task must disappear from CollectOverdueTodos immediately.");
+
+                    // Past date renders its own task ONCE (zero duplicate with overdue section!)
+                    ovForm.Size = new Size((int)Math.Ceiling(470 * odpi), (int)Math.Ceiling(300 * odpi));
+                    ovForm.WidgetState.SelectedDate = today.AddDays(-2);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.HitRegions.Count(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single") == 1,
+                        "Viewing the past date itself must display the overdue task exactly ONCE (no duplicate).");
+
+                    // Wide Split on a future date keeps remaining overdue unfinished task visible
+                    ovForm.WidgetState.SelectedDate = today.AddDays(3);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single"),
+                        "Wide Split Calendar must keep remaining unfinished overdue tasks visible when browsing upcoming dates.");
+                }
             }
 
             // 5. BuildTodoDialog renders all 3 schedule modes cleanly in Light and Dark themes
