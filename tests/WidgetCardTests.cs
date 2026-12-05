@@ -4046,6 +4046,38 @@ namespace DeskFences
                         ovForm.DrawLayeredSurface(g);
                     Check(ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single"),
                         "Wide Split Calendar must keep remaining unfinished overdue tasks visible when browsing upcoming dates.");
+
+                    // 6. Clicking '今天' from a distant date in the same month glides smoothly with relaxed distance-scaled pacing
+                    DateTime farSameMonth = new DateTime(today.Year, today.Month, today.Day >= 16 ? 1 : 28);
+                    ovForm.WidgetState.CalendarYear = today.Year;
+                    ovForm.WidgetState.CalendarMonth = today.Month;
+                    ovForm.WidgetState.SelectedDate = farSameMonth;
+                    ovForm.WidgetState.CalSelAnimInitialized = false;
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    var todayReturnBtn = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
+                    DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
+                        new Point(todayReturnBtn.Bounds.Left + todayReturnBtn.Bounds.Width / 2, todayReturnBtn.Bounds.Top + todayReturnBtn.Bounds.Height / 2), false);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelDurationMs >= 360.0,
+                        string.Format("Returning to Today from a distant day must use relaxed distance-scaled glide (>=360ms)! animating={0} dur={1:F0}ms",
+                            ovForm.WidgetState.CalSelAnimating, ovForm.WidgetState.CalSelDurationMs));
+                    // Simulate 220ms elapsed (past old 200ms snap!) -> must still be smoothly gliding mid-flight
+                    ovForm.WidgetState.CalSelStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.22 * System.Diagnostics.Stopwatch.Frequency);
+                    Check(DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState) && ovForm.WidgetState.CalSelAnimating &&
+                          ovForm.WidgetState.CalSelAnimProgress > 0.35f && ovForm.WidgetState.CalSelAnimProgress < 0.85f,
+                        "At 220ms, Today return glide must still be smoothly mid-flight rather than already finished.");
+                    // Render mid-flight & final landing frames cleanly
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    ovForm.WidgetState.CalSelStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                    DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState);
+                    Check(!ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelAnimProgress >= 0.99f,
+                        "Today return glide must settle cleanly after CalSelDurationMs.");
                 }
             }
 

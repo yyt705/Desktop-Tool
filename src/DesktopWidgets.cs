@@ -70,6 +70,8 @@ namespace DeskFences
         public float CalSelTargetCol;
         public float CalSelTargetRow;
         public long CalSelStartTicks;
+        public double CalSelDurationMs = 360.0;
+        public float CalSelAnimProgress = 1f;
         public bool CalSelAnimating;
 
         // Exact rendered Note geometry for truly seamless in-place editing
@@ -131,6 +133,7 @@ namespace DeskFences
                 CalSelMonthKey = monthKey;
                 CalSelCurCol = CalSelFromCol = CalSelTargetCol = targetCol;
                 CalSelCurRow = CalSelFromRow = CalSelTargetRow = targetRow;
+                CalSelAnimProgress = 1f;
                 CalSelAnimating = false;
                 return;
             }
@@ -140,6 +143,12 @@ namespace DeskFences
             CalSelFromRow = CalSelCurRow;
             CalSelTargetCol = targetCol;
             CalSelTargetRow = targetRow;
+            double dc = CalSelTargetCol - CalSelFromCol;
+            double dr = CalSelTargetRow - CalSelFromRow;
+            double dist = Math.Sqrt(dc * dc + dr * dr);
+            // Distance-scaled relaxed glide (~324ms adjacent -> ~460-480ms across the month back to Today)
+            CalSelDurationMs = Math.Max(320.0, Math.Min(480.0, 290.0 + dist * 34.0));
+            CalSelAnimProgress = 0f;
             CalSelStartTicks = Stopwatch.GetTimestamp();
             CalSelAnimating = true;
         }
@@ -494,7 +503,7 @@ namespace DeskFences
 
             if (state.CalendarAgendaAnimating)
             {
-                const double calDurationMs = 230.0;
+                const double calDurationMs = 310.0;
                 double elapsedMs = (nowTicks - state.CalendarAgendaStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= calDurationMs)
                 {
@@ -504,7 +513,9 @@ namespace DeskFences
                 else
                 {
                     double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / calDurationMs));
-                    double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    double sCurve = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+                    double cOut = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    double ease = sCurve * 0.60 + cOut * 0.40;
                     state.CalendarAgendaCurH = (float)(state.CalendarAgendaFromH + (state.CalendarAgendaTargetH - state.CalendarAgendaFromH) * ease);
                     anyActive = true;
                 }
@@ -512,20 +523,26 @@ namespace DeskFences
 
             if (state.CalSelAnimating)
             {
-                const double selDurMs = 200.0;
+                double selDurMs = Math.Max(260.0, state.CalSelDurationMs);
                 double elapsedMs = (nowTicks - state.CalSelStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= selDurMs)
                 {
                     state.CalSelCurCol = state.CalSelTargetCol;
                     state.CalSelCurRow = state.CalSelTargetRow;
+                    state.CalSelAnimProgress = 1f;
                     state.CalSelAnimating = false;
                 }
                 else
                 {
                     double u = Math.Max(0.0, Math.Min(1.0, elapsedMs / selDurMs));
-                    double ease = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    // Organic S-curve blend (72% C2 quintic smootherstep + 28% cubic ease-out):
+                    // gentle responsive takeoff, unhurried visible glide, and soft cushioned magnetic landing.
+                    double sCurve = u * u * u * (u * (u * 6.0 - 15.0) + 10.0);
+                    double cOut = 1.0 - Math.Pow(1.0 - u, 3.0);
+                    double ease = sCurve * 0.72 + cOut * 0.28;
                     state.CalSelCurCol = (float)(state.CalSelFromCol + (state.CalSelTargetCol - state.CalSelFromCol) * ease);
                     state.CalSelCurRow = (float)(state.CalSelFromRow + (state.CalSelTargetRow - state.CalSelFromRow) * ease);
+                    state.CalSelAnimProgress = (float)u;
                     anyActive = true;
                 }
             }
@@ -1363,8 +1380,7 @@ namespace DeskFences
                 {
                     state.StartCalendarSelectionAnimation(monthKey, selCol, selRow, false);
                 }
-                else if (!state.CalSelAnimating &&
-                         (Math.Abs(state.CalSelCurCol - selCol) > 0.01f || Math.Abs(state.CalSelCurRow - selRow) > 0.01f))
+                else if (Math.Abs(state.CalSelTargetCol - selCol) > 0.01f || Math.Abs(state.CalSelTargetRow - selRow) > 0.01f)
                 {
                     state.StartCalendarSelectionAnimation(monthKey, selCol, selRow, true);
                 }
@@ -1372,18 +1388,28 @@ namespace DeskFences
 
             if (hasVisibleSel && !state.CalendarShowUndated && (state.SelectedDate.Date != today || state.CalSelAnimating))
             {
-                Rectangle animSelR = new Rectangle(
-                    calArea.X + (int)Math.Round(state.CalSelCurCol * colW) + 1,
-                    gridTop + weekH + (int)Math.Round(state.CalSelCurRow * rowH) + 1,
-                    Math.Max(8, (int)Math.Floor(colW) - 2),
-                    Math.Max(8, (int)Math.Floor(rowH) - 2));
-                int selRad = Math.Max(4, Math.Min(animSelR.Width, animSelR.Height) / 3);
-                using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(animSelR, selRad))
-                using (Brush hb = new SolidBrush(AccentSoftTint(theme, 34, 52)))
-                using (Pen borderPen = new Pen(Color.FromArgb(215, ReadableAccent(theme.AccentColor, theme)), Math.Max(1.3f, 1.4f * dpi)))
+                // When gliding back into Today's solid accent cell, softly melt the outline out over the final 35% of landing
+                float landFade = (state.SelectedDate.Date == today && state.CalSelAnimating)
+                    ? (float)Math.Max(0.0, Math.Min(1.0, (1.0 - state.CalSelAnimProgress) / 0.35))
+                    : 1f;
+                if (landFade > 0.02f)
                 {
-                    g.FillPath(hb, sp);
-                    g.DrawPath(borderPen, sp);
+                    Rectangle animSelR = new Rectangle(
+                        calArea.X + (int)Math.Round(state.CalSelCurCol * colW) + 1,
+                        gridTop + weekH + (int)Math.Round(state.CalSelCurRow * rowH) + 1,
+                        Math.Max(8, (int)Math.Floor(colW) - 2),
+                        Math.Max(8, (int)Math.Floor(rowH) - 2));
+                    int selRad = Math.Max(4, Math.Min(animSelR.Width, animSelR.Height) / 3);
+                    Color baseFill = AccentSoftTint(theme, 34, 52);
+                    Color fillCol = Color.FromArgb(Math.Max(1, (int)Math.Round(baseFill.A * landFade)), baseFill);
+                    Color borderCol = Color.FromArgb(Math.Max(1, (int)Math.Round(215 * landFade)), ReadableAccent(theme.AccentColor, theme));
+                    using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(animSelR, selRad))
+                    using (Brush hb = new SolidBrush(fillCol))
+                    using (Pen borderPen = new Pen(borderCol, Math.Max(1.3f, 1.4f * dpi)))
+                    {
+                        g.FillPath(hb, sp);
+                        g.DrawPath(borderPen, sp);
+                    }
                 }
             }
 
