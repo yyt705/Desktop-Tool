@@ -16,7 +16,7 @@ namespace DeskFences
             {
                 if (!createdNew)
                 {
-                    MessageBox.Show("DeskFences 已经在运行中，请查看右下角系统托盘图标。", "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    MessageBox.Show("方糖桌面已经在运行中，请查看右下角系统托盘图标。", AppBrandIcon.BrandDisplayName, MessageBoxButtons.OK, MessageBoxIcon.Information);
                     return;
                 }
 
@@ -33,7 +33,7 @@ namespace DeskFences
                     {
                         var choice = MessageBox.Show(
                             "检测到主配置文件已损坏，但找到最近的自动备份。\n是否立即从备份恢复所有桌面分区与卡片？\n\n" + ex.Message,
-                            "DeskFences 配置恢复",
+                            AppBrandIcon.BrandDisplayName + " 配置恢复",
                             MessageBoxButtons.YesNo,
                             MessageBoxIcon.Warning,
                             MessageBoxDefaultButton.Button1);
@@ -50,7 +50,7 @@ namespace DeskFences
                     else
                     {
                         MessageBox.Show("无法载入分区布局。请检查配置文件后重新启动。\n" +
-                            AppConfig.GetConfigPath() + "\n" + ex.Message, "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                            AppConfig.GetConfigPath() + "\n" + ex.Message, AppBrandIcon.BrandDisplayName, MessageBoxButtons.OK, MessageBoxIcon.Error);
                         return;
                     }
                 }

@@ -705,7 +705,7 @@ namespace DeskFences
             {
                 _trayIcon.ShowBalloonTip(
                     4500,
-                    "DeskFences 已启动",
+                    AppBrandIcon.BrandDisplayName + "已启动",
                     "分区四边均保留独立图标位；仅手动拖入/拖出可进出分区，拖动分区时碰撞图标会自动挤开。右键托盘可新建更多桌面分区。",
                     ToolTipIcon.Info);
             }
@@ -4566,7 +4566,7 @@ namespace DeskFences
 
             menu.Items.Add(Win11MenuRenderer.CreateSeparator(dpiScale));
 
-            var exitMi = Win11MenuRenderer.CreateMenuItem("退出 DeskFences", "\uE7E8", dpiScale, (s, e) => ExitApplication());
+            var exitMi = Win11MenuRenderer.CreateMenuItem("退出" + AppBrandIcon.BrandDisplayName, "\uE7E8", dpiScale, (s, e) => ExitApplication());
             exitMi.IsDestructive = true;
             menu.Items.Add(exitMi);
             return menu;
@@ -4885,9 +4885,9 @@ namespace DeskFences
             Color accent = GetGlobalAccentColor();
 
             _trayMenu = BuildTrayContextMenu(dpiScale, sysLight, accent);
-            _trayAppIcon = CreateAppIcon(accent);
+            _trayAppIcon = AppBrandIcon.CreateTrayIcon(dpiScale);
 
-            string trayText = string.Format("DeskFences v{0} - 轻量液态玻璃桌面分区", GetAppVersion());
+            string trayText = string.Format("{0} v{1} - 轻量液态玻璃桌面分区", AppBrandIcon.BrandDisplayName, GetAppVersion());
             if (trayText.Length > 63) trayText = trayText.Substring(0, 63);
             var icon = new NotifyIcon
             {
@@ -4915,7 +4915,7 @@ namespace DeskFences
             var oldMenu = _trayMenu;
             var oldIcon = _trayAppIcon;
             _trayMenu = BuildTrayContextMenu(dpiScale, sysLight, accent);
-            _trayAppIcon = CreateAppIcon(accent);
+            _trayAppIcon = AppBrandIcon.CreateTrayIcon(dpiScale);
             _trayIcon.ContextMenuStrip = _trayMenu;
             _trayIcon.Icon = _trayAppIcon;
             UpdateTrayStates();
@@ -4941,35 +4941,6 @@ namespace DeskFences
                 form.SetDesktopVisibility(visible);
             if (!wasVisible && visible && _wallpaperCalibrationPending && _wallpaperRecalibrateAttempts < 2)
                 _wallpaperRecalibrateAtMs = _sessionClock.ElapsedMilliseconds + 350;
-        }
-
-        private static Icon CreateAppIcon(Color accentColor)
-        {
-            Color acc = accentColor.IsEmpty ? FenceTheme.DefaultAccentColor : accentColor;
-            using (Bitmap bmp = new Bitmap(32, 32))
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                using (Brush bg = new SolidBrush(Color.FromArgb(242, 247, 253)))
-                    g.FillEllipse(bg, 1, 1, 30, 30);
-                using (Pen border = new Pen(acc, 2f))
-                    g.DrawEllipse(border, 2, 2, 28, 28);
-
-                // Minimalist 2x2 rounded bento-grid zone icon
-                using (Brush b1 = new SolidBrush(acc))
-                using (Brush b2 = new SolidBrush(Color.FromArgb(145, acc)))
-                {
-                    using (GraphicsPath p1 = FenceChromeForm.CreateRoundRectPath(new Rectangle(8, 8, 7, 7), 2)) g.FillPath(b1, p1);
-                    using (GraphicsPath p2 = FenceChromeForm.CreateRoundRectPath(new Rectangle(17, 8, 7, 7), 2)) g.FillPath(b2, p2);
-                    using (GraphicsPath p3 = FenceChromeForm.CreateRoundRectPath(new Rectangle(8, 17, 7, 7), 2)) g.FillPath(b2, p3);
-                    using (GraphicsPath p4 = FenceChromeForm.CreateRoundRectPath(new Rectangle(17, 17, 7, 7), 2)) g.FillPath(b1, p4);
-                }
-
-                IntPtr hIcon = bmp.GetHicon();
-                Icon copy = (Icon)Icon.FromHandle(hIcon).Clone();
-                NativeMethods.DestroyIcon(hIcon);
-                return copy;
-            }
         }
 
         private void UpdateTrayStates()

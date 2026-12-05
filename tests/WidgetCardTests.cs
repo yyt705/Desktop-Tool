@@ -2486,10 +2486,40 @@ namespace DeskFences
                       menuItems.Any(i => i.Text == "新建功能卡片") &&
                       menuItems.Any(i => i.Text == "锁定位置与大小") &&
                       menuItems.Any(i => i.Text == "隐藏所有桌面卡片") &&
-                      menuItems.Any(i => i.Text == "退出 DeskFences"),
-                    "Streamlined tray menu must preserve all essential quick actions.");
-                Check(!menuItems.Any(i => i.Text == "开机自动启动" || i.Text == "外观风格" || i.Text == "关于 DeskFences"),
+                      menuItems.Any(i => i.Text == "退出" + AppBrandIcon.BrandDisplayName),
+                    "Streamlined tray menu must preserve all essential quick actions with 方糖桌面 branding.");
+                Check(!menuItems.Any(i => i.Text == "开机自动启动" || i.Text == "外观风格" || i.Text == "关于 DeskFences" || i.Text == "关于方糖桌面"),
                     "Settings-owned options (Startup/Style/About) must be consolidated into SettingsForm rather than cluttering tray menu.");
+            }
+
+            // 3b. Brand Identity & Multi-Size Native Icon Verification (方糖桌面 · 白底暖橘小方糖)
+            Check(AppBrandIcon.BrandDisplayName == "方糖桌面", "BrandDisplayName must be '方糖桌面'.");
+            using (var trayIco1 = AppBrandIcon.CreateTrayIcon(1.0f))
+            using (var trayIcoHi = AppBrandIcon.CreateTrayIcon(1.5f))
+            using (var winIco = AppBrandIcon.CreateWindowIcon(1.25f))
+            {
+                Check(trayIco1 != null && trayIco1.Width >= 16 && trayIcoHi != null && trayIcoHi.Width >= 16 && winIco != null && winIco.Width >= 24,
+                    "AppBrandIcon must generate crisp native tray and window icons across DPI scales.");
+            }
+            byte[] icoBytes = AppBrandIcon.BuildMultiSizeIcoBytes(new[] { 16, 20, 24, 32, 48, 64, 128, 256 });
+            Check(icoBytes.Length > 4096 && icoBytes[0] == 0 && icoBytes[1] == 0 && icoBytes[2] == 1 && icoBytes[3] == 0 && icoBytes[4] == 8 && icoBytes[5] == 0,
+                "Multi-size ICO generator must emit a valid 8-resolution Windows ICO header.");
+            using (var bmpLogo = AppBrandIcon.RenderBitmap(48))
+            {
+                Check(bmpLogo.GetPixel(0, 0).A == 0 && bmpLogo.GetPixel(47, 47).A == 0,
+                    "Sugar-cube brand icon corners outside rounded tile must remain cleanly transparent.");
+                int whiteTilePx = 0, warmOrangeCubePx = 0;
+                for (int ly = 2; ly < 46; ly++)
+                {
+                    for (int lx = 2; lx < 46; lx++)
+                    {
+                        Color p = bmpLogo.GetPixel(lx, ly);
+                        if (p.A > 240 && p.R > 240 && p.G > 240 && p.B > 240) whiteTilePx++;
+                        if (p.A > 240 && p.R > 220 && p.G >= 70 && p.G <= 215 && p.B < 130) warmOrangeCubePx++;
+                    }
+                }
+                Check(whiteTilePx >= 300 && warmOrangeCubePx >= 350,
+                    string.Format("Brand icon must render crisp white tile + warm tangerine 3-face sugar cube! whitePx={0} orangePx={1}", whiteTilePx, warmOrangeCubePx));
             }
 
             // 4. SettingsForm full 5-tab render, dynamic accent color following, live appearance & card/profile/backup controls

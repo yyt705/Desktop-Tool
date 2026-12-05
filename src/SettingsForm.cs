@@ -24,7 +24,6 @@ namespace DeskFences
         private float _dpi = 1f;
         private bool _isLight = true;
         private bool _micaActive;
-        private Color _lastIconAccent = Color.Empty;
         private Icon _ownedWindowIcon;
 
         private int _selectedTab;
@@ -181,7 +180,7 @@ namespace DeskFences
             _dpi = NativeMethods.GetWindowDpiScale(IntPtr.Zero);
             _isLight = NativeMethods.IsSystemLightTheme();
 
-            Text = "DeskFences 设置";
+            Text = AppBrandIcon.BrandDisplayName + " 设置";
             StartPosition = FormStartPosition.CenterScreen;
             FormBorderStyle = FormBorderStyle.Sizable;
             MinimizeBox = true;
@@ -259,46 +258,15 @@ namespace DeskFences
 
         private void SyncWindowIcon()
         {
-            Color acc = GetAccent();
-            if (_ownedWindowIcon != null && _lastIconAccent.ToArgb() == acc.ToArgb())
+            if (_ownedWindowIcon != null)
                 return;
             try
             {
-                Icon next = CreateSettingsWindowIcon(acc);
+                Icon next = AppBrandIcon.CreateWindowIcon(_dpi);
                 Icon = next;
-                if (_ownedWindowIcon != null) _ownedWindowIcon.Dispose();
                 _ownedWindowIcon = next;
-                _lastIconAccent = acc;
             }
             catch { }
-        }
-
-        private static Icon CreateSettingsWindowIcon(Color accent)
-        {
-            using (var bmp = new Bitmap(32, 32, PixelFormat.Format32bppArgb))
-            using (var g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                Color top = BlendColor(accent, Color.White, 0.18f);
-                Color bot = BlendColor(accent, Color.Black, 0.12f);
-                using (GraphicsPath bg = AppleCornerGeometry.CreateContinuousRoundRectPath(new Rectangle(2, 2, 28, 28), 7))
-                using (LinearGradientBrush br = new LinearGradientBrush(new Rectangle(2, 2, 28, 28), top, bot, 135f))
-                    g.FillPath(br, bg);
-                Color fg = GetReadableOnAccent(accent);
-                using (Brush b1 = new SolidBrush(Color.FromArgb(242, fg)))
-                using (Brush b2 = new SolidBrush(Color.FromArgb(165, fg)))
-                {
-                    using (GraphicsPath p1 = AppleCornerGeometry.CreateContinuousRoundRectPath(new Rectangle(8, 8, 7, 7), 2)) g.FillPath(b1, p1);
-                    using (GraphicsPath p2 = AppleCornerGeometry.CreateContinuousRoundRectPath(new Rectangle(17, 8, 7, 7), 2)) g.FillPath(b2, p2);
-                    using (GraphicsPath p3 = AppleCornerGeometry.CreateContinuousRoundRectPath(new Rectangle(8, 17, 7, 7), 2)) g.FillPath(b2, p3);
-                    using (GraphicsPath p4 = AppleCornerGeometry.CreateContinuousRoundRectPath(new Rectangle(17, 17, 7, 7), 2)) g.FillPath(b1, p4);
-                }
-                IntPtr hIcon = bmp.GetHicon();
-                Icon copy = (Icon)Icon.FromHandle(hIcon).Clone();
-                NativeMethods.DestroyIcon(hIcon);
-                return copy;
-            }
         }
 
         private void RebuildFonts()
@@ -631,14 +599,14 @@ namespace DeskFences
             int pad = S(10);
             int y = S(14);
 
-            // Brand header with live-accent 2x2 rounded icon
+            // Brand header with 方糖桌面 sugar-cube logo
             int icoSz = S(32);
             Rectangle icoR = new Rectangle(pad + S(8), y, icoSz, icoSz);
             DrawBrandTileIcon(g, icoR, pal.Accent);
 
             int tx = icoR.Right + S(10);
             using (Brush tb = new SolidBrush(pal.TextPrimary))
-                g.DrawString("DeskFences", _fBrand, tb, tx, y + S(1));
+                g.DrawString(AppBrandIcon.BrandDisplayName, _fBrand, tb, tx, y + S(1));
             using (Brush sb = new SolidBrush(pal.TextMuted))
                 g.DrawString("桌面分区与卡片 · v" + FenceManager.GetAppVersion(), _fBrandSub, sb, tx, y + S(18));
 
@@ -683,34 +651,7 @@ namespace DeskFences
 
         private void DrawBrandTileIcon(Graphics g, Rectangle r, Color accent)
         {
-            Color top = BlendColor(accent, Color.White, 0.20f);
-            Color bot = BlendColor(accent, Color.Black, 0.14f);
-            int rad = Math.Max(4, r.Width / 4);
-            using (GraphicsPath bg = AppleCornerGeometry.CreateContinuousRoundRectPath(r, rad))
-            using (LinearGradientBrush br = new LinearGradientBrush(r, top, bot, 135f))
-                g.FillPath(br, bg);
-
-            int pad = Math.Max(4, (int)Math.Round(r.Width * 0.21f));
-            int gap = Math.Max(2, (int)Math.Round(r.Width * 0.09f));
-            int cell = Math.Max(3, (r.Width - pad * 2 - gap) / 2);
-            int cr = Math.Max(1, cell / 4);
-            Color fg = GetReadableOnAccent(accent);
-            using (Brush b1 = new SolidBrush(Color.FromArgb(244, fg)))
-            using (Brush b2 = new SolidBrush(Color.FromArgb(165, fg)))
-            {
-                Rectangle[] cells = new[]
-                {
-                    new Rectangle(r.X + pad, r.Y + pad, cell, cell),
-                    new Rectangle(r.X + pad + cell + gap, r.Y + pad, cell, cell),
-                    new Rectangle(r.X + pad, r.Y + pad + cell + gap, cell, cell),
-                    new Rectangle(r.X + pad + cell + gap, r.Y + pad + cell + gap, cell, cell)
-                };
-                for (int i = 0; i < 4; i++)
-                {
-                    using (GraphicsPath cp = AppleCornerGeometry.CreateContinuousRoundRectPath(cells[i], cr))
-                        g.FillPath((i == 0 || i == 3) ? b1 : b2, cp);
-                }
-            }
+            AppBrandIcon.DrawLogo(g, new RectangleF(r.X, r.Y, r.Width, r.Height), true);
         }
 
         private void DrawNavItem(Graphics g, Rectangle r, int tabIdx, string glyph, string label, UiPalette pal)
@@ -2014,9 +1955,9 @@ namespace DeskFences
 
             int tx = icoR.Right + S(16);
             using (Brush tb = new SolidBrush(pal.TextPrimary))
-                g.DrawString("DeskFences", _fPageTitle, tb, tx, hero.Y + S(16));
+                g.DrawString(AppBrandIcon.BrandDisplayName, _fPageTitle, tb, tx, hero.Y + S(16));
             string verBadge = "v" + FenceManager.GetAppVersion() + " · 64 位原生";
-            int nameW = MeasureTextWidth(g, "DeskFences", _fPageTitle);
+            int nameW = MeasureTextWidth(g, AppBrandIcon.BrandDisplayName, _fPageTitle);
             int badgeW = MeasureTextWidth(g, verBadge, _fTiny) + S(16);
             Rectangle vr = new Rectangle(tx + nameW + S(10), hero.Y + S(21), badgeW, S(20));
             using (GraphicsPath vp = AppleCornerGeometry.CreateContinuousRoundRectPath(vr, S(10)))
@@ -2395,9 +2336,9 @@ namespace DeskFences
         {
             using (var dlg = new SaveFileDialog
             {
-                Title = "导出 DeskFences 配置备份",
+                Title = "导出" + AppBrandIcon.BrandDisplayName + "配置备份",
                 Filter = "JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*",
-                FileName = string.Format("DeskFences_Backup_{0:yyyyMMdd_HHmm}.json", DateTime.Now),
+                FileName = string.Format("FangtangDesktop_Backup_{0:yyyyMMdd_HHmm}.json", DateTime.Now),
                 OverwritePrompt = true
             })
             {
@@ -2406,7 +2347,7 @@ namespace DeskFences
                 if (_manager.ExportConfigToFile(dlg.FileName, out err))
                     ShowStatusToast("配置备份导出成功");
                 else
-                    MessageBox.Show(this, "导出配置失败：\n" + err, "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "导出配置失败：\n" + err, AppBrandIcon.BrandDisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 
@@ -2414,7 +2355,7 @@ namespace DeskFences
         {
             using (var dlg = new OpenFileDialog
             {
-                Title = "选择要恢复的 DeskFences 配置文件",
+                Title = "选择要恢复的" + AppBrandIcon.BrandDisplayName + "配置文件",
                 Filter = "JSON 配置文件 (*.json)|*.json|所有文件 (*.*)|*.*",
                 CheckFileExists = true
             })
@@ -2437,7 +2378,7 @@ namespace DeskFences
                 if (_manager.ImportConfigFromFile(dlg.FileName, out err))
                     ShowStatusToast("配置导入成功，已同步桌面布局");
                 else
-                    MessageBox.Show(this, "导入配置失败（文件格式无效或已损坏）：\n" + err, "DeskFences", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "导入配置失败（文件格式无效或已损坏）：\n" + err, AppBrandIcon.BrandDisplayName, MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
         }
 

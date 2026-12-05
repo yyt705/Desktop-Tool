@@ -9,6 +9,10 @@ if (-not (Test-Path $csc)) {
 $root = $PSScriptRoot
 $outExe = if ($OutputPath) { [IO.Path]::GetFullPath($OutputPath) } else { Join-Path $root "DeskFences.exe" }
 $manifest = Join-Path $root "app.manifest"
+$appIcon = Join-Path $root "assets\app.ico"
+if (-not (Test-Path $appIcon)) {
+    throw "未找到应用程序图标: $appIcon"
+}
 $sources = @(Get-ChildItem -LiteralPath (Join-Path $root "src") -Filter "*.cs" -File | Sort-Object Name | ForEach-Object FullName)
 
 $argsList = @(
@@ -17,6 +21,7 @@ $argsList = @(
     "/optimize+",
     "/platform:x64",
     "/win32manifest:$manifest",
+    "/win32icon:$appIcon",
     "/out:$outExe",
     "/reference:System.dll",
     "/reference:System.Core.dll",
@@ -29,7 +34,7 @@ $argsList = @(
     "/reference:WindowsBase.dll"
 ) + $sources
 
-Write-Host "正在编译 64 位原生 DeskFences.exe ..."
+Write-Host "正在编译 64 位原生 方糖桌面 (DeskFences.exe) ..."
 & $csc @argsList
 if ($LASTEXITCODE -ne 0) {
     throw "编译失败，退出码: $LASTEXITCODE"
@@ -38,4 +43,4 @@ if ($LASTEXITCODE -ne 0) {
 $info = Get-Item $outExe
 $ver = $info.VersionInfo.ProductVersion
 if (-not $ver) { $ver = $info.VersionInfo.FileVersion }
-Write-Host ("编译成功: {0} v{1} ({2:N1} KB)" -f $info.FullName, $ver, ($info.Length / 1KB))
+Write-Host ("编译成功: 方糖桌面 {0} v{1} ({2:N1} KB)" -f $info.FullName, $ver, ($info.Length / 1KB))
