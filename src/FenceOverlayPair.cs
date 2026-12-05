@@ -2552,8 +2552,7 @@ namespace DeskFences
                 StopHoverFx(true);
                 return;
             }
-            bool hadWidgetAnim = Config != null && Config.IsWidgetCard && _widgetState != null &&
-                (_widgetState.ClockTabAnimating || _widgetState.CalendarAgendaAnimating || _widgetState.CalSelAnimating);
+            bool hadWidgetAnim = Config != null && Config.IsWidgetCard && _widgetState != null && _widgetState.HasActiveAnimations;
             bool widgetAnimActive = Config != null && Config.IsWidgetCard && DesktopWidgetRenderer.StepWidgetAnimations(_widgetState);
             bool isLiquid = FenceTheme.Resolve(Config).StyleKind == CardStyleKind.LiquidGlass;
             if (!isLiquid && _locatePulseRemainingMs <= 0.0 && !widgetAnimActive)

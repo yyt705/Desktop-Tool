@@ -3889,6 +3889,11 @@ namespace DeskFences
                 redrawCal();
                 Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
                     "After returning to Today, '今天' button must disappear again.");
+                // Settle the fade-out to Today (0.0) before navigating to next month
+                calForm.WidgetState.CalTodayStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                DesktopWidgetRenderer.StepWidgetAnimations(calForm.WidgetState);
+                Check(!calForm.WidgetState.CalTodayAnimating && calForm.WidgetState.CalTodayAlpha <= 0.001f,
+                    "'今天' button fade-out must settle to 0 after returning to Today.");
 
                 // Navigating to another month also brings back '今天' button with equal spacing
                 var nextBtnHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
@@ -3901,7 +3906,13 @@ namespace DeskFences
                 Check(todayNextMo != null && (prevNextMo.Bounds.Left - todayNextMo.Bounds.Right) == (nextNextMo.Bounds.Left - prevNextMo.Bounds.Right),
                     "Viewing a different month must display '今天' button with exact equal gap to '<' and '>'.");
 
-                // '今天' button uses the exact same solid theme-accent fill style as '+ 待办'
+                // '今天' button fades in smoothly and settles to the exact same solid theme-accent fill style as '+ 待办'
+                Check(calForm.WidgetState.CalTodayAnimating && Math.Abs(calForm.WidgetState.CalTodayTargetAlpha - 1f) < 0.01f,
+                    "Navigating away from Today must start smooth fade-in animation for the '今天' button.");
+                calForm.WidgetState.CalTodayStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                DesktopWidgetRenderer.StepWidgetAnimations(calForm.WidgetState);
+                Check(!calForm.WidgetState.CalTodayAnimating && Math.Abs(calForm.WidgetState.CalTodayAlpha - 1f) < 0.01f,
+                    "'今天' button fade-in must settle cleanly to full opacity.");
                 using (var bmpAccent = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
                 {
                     using (var gA = Graphics.FromImage(bmpAccent))
@@ -4047,37 +4058,78 @@ namespace DeskFences
                     Check(ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single"),
                         "Wide Split Calendar must keep remaining unfinished overdue tasks visible when browsing upcoming dates.");
 
-                    // 6. Clicking '今天' from a distant date in the same month glides smoothly with relaxed distance-scaled pacing
+                    // 6. Synchronized calendar transitions:
+                    //    - Clicking '今天' glides selection, fades '今天' out, AND slides agenda directionally over the EXACT SAME duration!
                     DateTime farSameMonth = new DateTime(today.Year, today.Month, today.Day >= 16 ? 1 : 28);
+                    int expectedReturnDir = today > farSameMonth ? 1 : -1;
                     ovForm.WidgetState.CalendarYear = today.Year;
                     ovForm.WidgetState.CalendarMonth = today.Month;
                     ovForm.WidgetState.SelectedDate = farSameMonth;
                     ovForm.WidgetState.CalSelAnimInitialized = false;
+                    ovForm.WidgetState.CalTodayAnimInitialized = false;
+                    ovForm.WidgetState.CalAgendaSlideAnimating = false;
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
+                    Check(Math.Abs(ovForm.WidgetState.CalTodayAlpha - 1f) < 0.01f, "Precondition: '今天' starts fully opaque away from Today.");
+
                     var todayReturnBtn = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
                     DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
                         new Point(todayReturnBtn.Bounds.Left + todayReturnBtn.Bounds.Width / 2, todayReturnBtn.Bounds.Top + todayReturnBtn.Bounds.Height / 2), false);
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
-                    Check(ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelDurationMs >= 360.0,
-                        string.Format("Returning to Today from a distant day must use relaxed distance-scaled glide (>=360ms)! animating={0} dur={1:F0}ms",
-                            ovForm.WidgetState.CalSelAnimating, ovForm.WidgetState.CalSelDurationMs));
-                    // Simulate 220ms elapsed (past old 200ms snap!) -> must still be smoothly gliding mid-flight
-                    ovForm.WidgetState.CalSelStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.22 * System.Diagnostics.Stopwatch.Frequency);
-                    Check(DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState) && ovForm.WidgetState.CalSelAnimating &&
-                          ovForm.WidgetState.CalSelAnimProgress > 0.35f && ovForm.WidgetState.CalSelAnimProgress < 0.85f,
-                        "At 220ms, Today return glide must still be smoothly mid-flight rather than already finished.");
-                    // Render mid-flight & final landing frames cleanly
+
+                    Check(ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelDurationMs >= 360.0 &&
+                          ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 0f) < 0.01f &&
+                          ovForm.WidgetState.CalAgendaSlideAnimating && ovForm.WidgetState.CalAgendaSlideDir == expectedReturnDir,
+                        string.Format("Returning to Today must synchronize day glide, Today fade-out, and directional agenda slide! sel={0}({1:F0}ms) todayFade={2} slide={3}(dir={4})",
+                            ovForm.WidgetState.CalSelAnimating, ovForm.WidgetState.CalSelDurationMs,
+                            ovForm.WidgetState.CalTodayAnimating, ovForm.WidgetState.CalAgendaSlideAnimating, ovForm.WidgetState.CalAgendaSlideDir));
+                    Check(Math.Abs(ovForm.WidgetState.CalTodayDurationMs - ovForm.WidgetState.CalSelDurationMs) < 0.5 &&
+                          Math.Abs(ovForm.WidgetState.CalAgendaSlideDurationMs - ovForm.WidgetState.CalSelDurationMs) < 0.5,
+                        string.Format("All three Calendar animations must share the exact same duration! sel={0:F1} today={1:F1} slide={2:F1}",
+                            ovForm.WidgetState.CalSelDurationMs, ovForm.WidgetState.CalTodayDurationMs, ovForm.WidgetState.CalAgendaSlideDurationMs));
+
+                    // Simulate 220ms elapsed (past old 200ms snap!) -> all three still smoothly mid-flight!
+                    long midTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.22 * System.Diagnostics.Stopwatch.Frequency);
+                    ovForm.WidgetState.CalSelStartTicks = midTicks;
+                    ovForm.WidgetState.CalTodayStartTicks = midTicks;
+                    ovForm.WidgetState.CalAgendaSlideStartTicks = midTicks;
+                    Check(DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState) &&
+                          ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalTodayAnimating && ovForm.WidgetState.CalAgendaSlideAnimating &&
+                          ovForm.WidgetState.CalSelAnimProgress > 0.35f && ovForm.WidgetState.CalSelAnimProgress < 0.85f &&
+                          ovForm.WidgetState.CalTodayAlpha > 0.05f && ovForm.WidgetState.CalTodayAlpha < 0.95f &&
+                          ovForm.WidgetState.CalAgendaSlideProgress > 0.35f && ovForm.WidgetState.CalAgendaSlideProgress < 0.85f,
+                        "At 220ms, day glide, Today fade-out, and agenda slide must ALL remain smoothly mid-flight.");
+                    // Render mid-flight dual-pane slide & fading Today button cleanly
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
-                    ovForm.WidgetState.CalSelStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+
+                    // Advance past duration -> all three settle simultaneously!
+                    long doneTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                    ovForm.WidgetState.CalSelStartTicks = doneTicks;
+                    ovForm.WidgetState.CalTodayStartTicks = doneTicks;
+                    ovForm.WidgetState.CalAgendaSlideStartTicks = doneTicks;
                     DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState);
-                    Check(!ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelAnimProgress >= 0.99f,
-                        "Today return glide must settle cleanly after CalSelDurationMs.");
+                    Check(!ovForm.WidgetState.CalSelAnimating && !ovForm.WidgetState.CalTodayAnimating && !ovForm.WidgetState.CalAgendaSlideAnimating &&
+                          ovForm.WidgetState.CalTodayAlpha <= 0.001f && ovForm.WidgetState.CalSelAnimProgress >= 0.99f,
+                        "All three Calendar animations must settle cleanly together.");
+
+                    // Clicking a date in the OPPOSITE chronological direction flips CalAgendaSlideDir cleanly & fades '今天' back IN!
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    var farDayHit = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == farSameMonth.ToString("yyyy-MM-dd"));
+                    DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
+                        new Point(farDayHit.Bounds.Left + farDayHit.Bounds.Width / 2, farDayHit.Bounds.Top + farDayHit.Bounds.Height / 2), false);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.CalAgendaSlideAnimating && ovForm.WidgetState.CalAgendaSlideDir == -expectedReturnDir &&
+                          ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 1f) < 0.01f,
+                        "Clicking a date in the opposite chronological direction must reverse agenda slide direction and fade '今天' back in over the exact same duration.");
                 }
             }
 
