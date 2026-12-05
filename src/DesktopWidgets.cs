@@ -1073,27 +1073,6 @@ namespace DeskFences
                 g.DrawLines(cp, pts);
         }
 
-        private static void DrawCalendarTodayButton(Graphics g, Rectangle r, string text, Font f, FenceTheme theme, bool hover, float dpi)
-        {
-            if (r.Width <= 2 || r.Height <= 2) return;
-            Rectangle drawR = new Rectangle(r.X, r.Y, Math.Max(2, r.Width - 1), Math.Max(2, r.Height - 1));
-            int rad = Math.Max(4, Math.Min(drawR.Height / 2, (int)Math.Round(6.5f * dpi)));
-            Color accentInk = ReadableAccent(theme.AccentColor, theme);
-            Color fill = AccentSoftTint(theme, hover ? 44 : 22, hover ? 66 : 40);
-            Color borderCol = Color.FromArgb(hover ? 210 : 135, accentInk);
-
-            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(drawR, rad))
-            using (Brush bg = new SolidBrush(fill))
-            using (Pen bd = new Pen(borderCol, 1f))
-            {
-                g.FillPath(bg, p);
-                g.DrawPath(bd, p);
-            }
-            using (Brush tb = new SolidBrush(accentInk))
-            using (StringFormat sf = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
-                g.DrawString(text, f, tb, drawR, sf);
-        }
-
         private static float MeasureDigitPathMidY(FontFamily family, FontStyle style, float emSizePx, StringFormat sf)
         {
             using (var p = new GraphicsPath())
@@ -1214,7 +1193,7 @@ namespace DeskFences
                 g.DrawString(title, fMonth, tb, monthRect, sfLeft);
 
                 if (showTodayBtn)
-                    DrawCalendarTodayButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, IsHovered(state, "cal_today"), dpi);
+                    DrawPillButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, true, IsHovered(state, "cal_today"), dpi);
                 DrawCalendarNavArrowButton(g, prevBtn, false, theme, IsHovered(state, "cal_prev"), dpi);
                 DrawCalendarNavArrowButton(g, nextBtn, true, theme, IsHovered(state, "cal_next"), dpi);
             }
@@ -3829,11 +3808,15 @@ namespace DeskFences
 
         public static bool HandleWheel(FenceChromeForm form, WidgetRuntimeState state, int delta)
         {
+            return HandleWheelAt(form, state, delta, form.PointToClient(Cursor.Position));
+        }
+
+        internal static bool HandleWheelAt(FenceChromeForm form, WidgetRuntimeState state, int delta, Point localPt)
+        {
             string kind = CardKinds.Normalize(form.Config.CardKind);
             if (kind == CardKinds.Calendar)
             {
-                // Scroll agenda list when pointer is over the agenda panel and it overflows; otherwise switch months!
-                Point localPt = form.PointToClient(Cursor.Position);
+                // Wheel NEVER switches months in Calendar; only scrolls the agenda todo list when it overflows!
                 if (state.CalendarAgendaMaxScrollPx > 0 && state.CalendarAgendaRect.Contains(localPt))
                 {
                     int step = Math.Max(18, (int)Math.Round(24 * form.DpiScale));
@@ -3845,12 +3828,7 @@ namespace DeskFences
                     }
                     return true;
                 }
-                DateTime d = new DateTime(state.CalendarYear, state.CalendarMonth, 1).AddMonths(delta > 0 ? -1 : 1);
-                state.CalendarYear = d.Year;
-                state.CalendarMonth = d.Month;
-                state.CalendarAgendaScrollPx = 0;
-                form.RedrawLayeredSurface();
-                return true;
+                return false;
             }
             if (state.MaxScrollPx > 0)
             {

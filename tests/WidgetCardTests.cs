@@ -3900,6 +3900,60 @@ namespace DeskFences
                 var nextNextMo = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
                 Check(todayNextMo != null && (prevNextMo.Bounds.Left - todayNextMo.Bounds.Right) == (nextNextMo.Bounds.Left - prevNextMo.Bounds.Right),
                     "Viewing a different month must display '今天' button with exact equal gap to '<' and '>'.");
+
+                // '今天' button uses the exact same solid theme-accent fill style as '+ 待办'
+                using (var bmpAccent = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                {
+                    using (var gA = Graphics.FromImage(bmpAccent))
+                        calForm.DrawLayeredSurface(gA);
+                    var addBtnA = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_add_todo");
+                    Color todayFillPx = bmpAccent.GetPixel(todayNextMo.Bounds.Left + 5, todayNextMo.Bounds.Top + 4);
+                    Color addFillPx = bmpAccent.GetPixel(addBtnA.Bounds.Left + 5, addBtnA.Bounds.Top + 4);
+                    Check(Math.Abs(todayFillPx.R - addFillPx.R) <= 24 &&
+                          Math.Abs(todayFillPx.G - addFillPx.G) <= 24 &&
+                          Math.Abs(todayFillPx.B - addFillPx.B) <= 24 &&
+                          todayFillPx.A >= 210 && addFillPx.A >= 210,
+                        string.Format("'今天' button must match '+ 待办' solid theme-accent fill! today={0} add={1}", todayFillPx, addFillPx));
+                }
+
+                // Mouse wheel in Calendar MUST NEVER switch months — ONLY scroll the agenda list when it overflows!
+                int wheelYearBefore = calForm.WidgetState.CalendarYear;
+                int wheelMonthBefore = calForm.WidgetState.CalendarMonth;
+                Point gridPt = new Point(calForm.Width / 2, calForm.HeaderHeight + (int)(80 * dpi));
+                Check(!DesktopWidgetRenderer.HandleWheelAt(calForm, calForm.WidgetState, -120, gridPt) &&
+                      calForm.WidgetState.CalendarYear == wheelYearBefore &&
+                      calForm.WidgetState.CalendarMonth == wheelMonthBefore,
+                    "Scrolling mouse wheel over Calendar month grid must NOT switch months!");
+
+                // When agenda overflows, scrolling over CalendarAgendaRect scrolls the agenda (without switching months)
+                calForm.WidgetState.CalendarYear = 2026;
+                calForm.WidgetState.CalendarMonth = 12;
+                calForm.WidgetState.SelectedDate = new DateTime(2026, 12, 10);
+                for (int k = 0; k < 5; k++)
+                {
+                    cfg.WidgetStore.TodoItems.Add(new TodoItemData
+                    {
+                        Id = "ovf_" + k,
+                        Text = "溢出滚动任务 " + k,
+                        ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                        StartDate = "2026-12-10",
+                        DueDate = "2026-12-10"
+                    });
+                }
+                calForm.WidgetState.CalendarAgendaAnimInitialized = false;
+                calForm.WidgetState.CalendarAgendaScrollPx = 0;
+                redrawCal();
+                Check(calForm.WidgetState.CalendarAgendaMaxScrollPx > 0, "Precondition: 8 items in stacked agenda must overflow.");
+                Point agendaCenter = new Point(
+                    calForm.WidgetState.CalendarAgendaRect.Left + calForm.WidgetState.CalendarAgendaRect.Width / 2,
+                    calForm.WidgetState.CalendarAgendaRect.Top + calForm.WidgetState.CalendarAgendaRect.Height / 2);
+                Check(DesktopWidgetRenderer.HandleWheelAt(calForm, calForm.WidgetState, -120, agendaCenter) &&
+                      calForm.WidgetState.CalendarAgendaScrollPx > 0 &&
+                      calForm.WidgetState.CalendarYear == 2026 && calForm.WidgetState.CalendarMonth == 12,
+                    "Scrolling wheel over overflowing Calendar agenda must scroll the todo list without changing month!");
+                Check(!DesktopWidgetRenderer.HandleWheelAt(calForm, calForm.WidgetState, -120, gridPt) &&
+                      calForm.WidgetState.CalendarYear == 2026 && calForm.WidgetState.CalendarMonth == 12,
+                    "Scrolling wheel outside agenda panel must still NEVER switch months!");
             }
 
             // 5. BuildTodoDialog renders all 3 schedule modes cleanly in Light and Dark themes
