@@ -1859,6 +1859,179 @@ namespace DeskFences
             }
         }
 
+        /// <summary>
+        /// Real-time live outsider icon evasion and automatic return-to-home during card RESIZE
+        /// (for BOTH Icon Fences and Widget Cards):
+        /// 1. Expanding an Icon Fence edge over loose icons pushes them aside LIVE BEFORE mouse release.
+        /// 2. Shrinking the edge back while STILL holding immediately glides vacated icons RIGHT BACK to exact Home.
+        /// 3. Releasing commits evicted outsiders cleanly without displacing unrelated (0,0) icons and restores SnapToGrid.
+        /// 4. Canceling a live-evicting resize rolls evicted outsiders cleanly back to exact pre-resize positions.
+        /// 5. Resizing a Widget Card over a loose icon also evades LIVE and returns to Home on shrink-back.
+        /// </summary>
+        private static void CheckLiveResizeOutsiderEvasionAndReturn(string[] paths)
+        {
+            // fence: icons[0..1] at (2,1), (3,1) -> Outer=(1,0,4x3), required cols 2..3
+            // loose outsiders: icons[2] (O1) at (4,1), icons[3] (O2) at (5,1)
+            // innocent top-left outsider: icons[4] at (0,0)
+            using (var f = new Fixture(paths, true, new[] { 2, 3, 4, 5, 0 }, new[] { 1, 1, 1, 1, 0 }))
+            {
+                try
+                {
+                    var icons = f.Controller.GetAllIcons();
+                    var grid = f.Controller.GetGridMetrics(icons);
+                    Set(f.Manager, "_inputSnapshot", icons);
+                    Set(f.Manager, "_lastGridMetrics", grid);
+                    Set(f.Manager, "_lastRawItemSpacing", f.Controller.GetRawItemSpacing());
+                    Set(f.Manager, "_lastItemCount", icons.Count);
+                    Set(f.Manager, "_desktopDirty", false);
+
+                    var fence = f.AddFence(icons.GetRange(0, 2), grid);
+                    Point o1HomePos = f.View.Items[2].Position;
+                    Point o2HomePos = f.View.Items[3].Position;
+                    Point innocentPos = f.View.Items[4].Position;
+                    var memberHomePositions = new[] { f.View.Items[0].Position, f.View.Items[1].Position };
+
+                    var resizeEdgeType = typeof(FenceChromeForm).GetNestedType("ResizeEdge", Instance);
+                    object rightEdgeEnum = Enum.Parse(resizeEdgeType, "Right");
+                    MethodInfo startResizeMi = typeof(FenceChromeForm).GetMethod("StartActualResize", Instance);
+                    MethodInfo mouseMoveMi = typeof(FenceChromeForm).GetMethod("OnMouseMove", Instance);
+                    FieldInfo workAreasFi = typeof(FenceChromeForm).GetField("_resizeWorkAreas", Instance);
+                    FieldInfo workAreaFi = typeof(FenceChromeForm).GetField("_resizeWorkArea", Instance);
+                    FieldInfo startMouseFi = typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance);
+
+                    Action pumpLive = delegate
+                    {
+                        for (int step = 0; step < 50; step++)
+                            f.Manager.StepLiveDragOutsiders(0.016);
+                    };
+
+                    Action<FenceChromeForm, int, int> resizeStepTo = (targetForm, dCol, dRow) =>
+                    {
+                        Point cur = Cursor.Position;
+                        startMouseFi.SetValue(targetForm, new Point(cur.X - dCol * Cell, cur.Y - dRow * Cell));
+                        mouseMoveMi.Invoke(targetForm,
+                            new object[] { new MouseEventArgs(MouseButtons.Left, 0, targetForm.Width - 2, targetForm.Height / 2, 0) });
+                    };
+
+                    // A. Start resizing Right edge and stretch +2 cols (OuterCols 4 -> 6, required cols 2..5) covering O1 & O2!
+                    bool started = (bool)startResizeMi.Invoke(fence, new[] { rightEdgeEnum });
+                    Check(started, "StartActualResize must succeed cleanly.");
+                    workAreasFi.SetValue(fence, new[] { new Rectangle(0, 0, 20, 10) });
+                    workAreaFi.SetValue(fence, new Rectangle(0, 0, 20, 10));
+
+                    resizeStepTo(fence, 2, 0);
+                    Check(fence.Config.OuterCols == 6, "Expected OuterCols=6 during live +2 col resize. Got " + fence.Config.OuterCols);
+                    pumpLive();
+
+                    var midIcons = f.Controller.GetAllIcons();
+                    var o1Mid = midIcons.Single(i => i.Identity == icons[2].Identity);
+                    var o2Mid = midIcons.Single(i => i.Identity == icons[3].Identity);
+                    Check(o1Mid.ClientPosition != o1HomePos && !fence.Config.IsInRequiredFootprint(o1Mid.GridCol(grid), o1Mid.GridRow(grid)),
+                        string.Format("O1 must evade LIVE out of expanding fence BEFORE release! Got ({0},{1})", o1Mid.GridCol(grid), o1Mid.GridRow(grid)));
+                    Check(o2Mid.ClientPosition != o2HomePos && !fence.Config.IsInRequiredFootprint(o2Mid.GridCol(grid), o2Mid.GridRow(grid)),
+                        string.Format("O2 must evade LIVE out of expanding fence BEFORE release! Got ({0},{1})", o2Mid.GridCol(grid), o2Mid.GridRow(grid)));
+                    Check(o1Mid.ClientPosition != memberHomePositions[0] && o1Mid.ClientPosition != memberHomePositions[1] &&
+                          o2Mid.ClientPosition != memberHomePositions[0] && o2Mid.ClientPosition != memberHomePositions[1],
+                        "Live-evicted resize outsiders must NEVER land on fence member home cells!");
+                    Check(f.View.Items[4].Position == innocentPos,
+                        "Unrelated top-left icon at (0,0) must NEVER be displaced during live resize evasion!");
+
+                    // B. While STILL holding, shrink back -1 col (OuterCols 6 -> 5, vacating O2 at (5,1) while still covering O1 at (4,1))!
+                    resizeStepTo(fence, 1, 0);
+                    Check(fence.Config.OuterCols == 5, "Expected OuterCols=5 after shrinking back 1 col.");
+                    pumpLive();
+                    Check(f.View.Items[3].Position == o2HomePos,
+                        string.Format("Shrinking back to vacate O2's cell must return O2 LIVE to exact Home {0}! Got {1}",
+                            o2HomePos, f.View.Items[3].Position));
+                    Check(f.View.Items[2].Position != o1HomePos,
+                        "Still-covered O1 must remain evicted while its home cell (4,1) is still covered.");
+
+                    // Shrink all the way back to original (OuterCols 5 -> 4, vacating O1 at (4,1) too)!
+                    resizeStepTo(fence, 0, 0);
+                    Check(fence.Config.OuterCols == 4, "Expected OuterCols=4 back at original size.");
+                    pumpLive();
+                    Check(f.View.Items[2].Position == o1HomePos && f.View.Items[3].Position == o2HomePos,
+                        string.Format("Shrinking all the way back must return BOTH O1 and O2 LIVE to exact Home! O1={0} O2={1}",
+                            f.View.Items[2].Position, f.View.Items[3].Position));
+
+                    // C. Expand +1 col (OuterCols 4 -> 5, covering O1 at (4,1)), settle live, then RELEASE & COMMIT!
+                    resizeStepTo(fence, 1, 0);
+                    pumpLive();
+                    fence.SettleInteraction(true, true);
+                    Check(fence.Config.OuterCols == 5, "Committed resize must keep OuterCols=5.");
+                    var postCommit = f.Controller.GetAllIcons();
+                    var o1After = postCommit.Single(i => i.Identity == icons[2].Identity);
+                    Check(!fence.Config.IsInRequiredFootprint(o1After.GridCol(grid), o1After.GridRow(grid)),
+                        "Committed live-evicted O1 must remain cleanly outside resized fence!");
+                    Check(f.View.Items[3].Position == o2HomePos && f.View.Items[4].Position == innocentPos,
+                        "Non-covered O2 and unrelated (0,0) icon must remain untouched after resize commit!");
+                    Check(f.Controller.GetGridMetrics(postCommit).SnapToGridEnabled,
+                        "SnapToGrid must be restored after committing live resize!");
+
+                    // D. Start a second resize covering O2 at (5,1), evade live, then CANCEL -> O2 must roll back to exact Home!
+                    bool started2 = (bool)startResizeMi.Invoke(fence, new[] { rightEdgeEnum });
+                    Check(started2, "Second StartActualResize must succeed cleanly.");
+                    workAreasFi.SetValue(fence, new[] { new Rectangle(0, 0, 20, 10) });
+                    workAreaFi.SetValue(fence, new Rectangle(0, 0, 20, 10));
+                    resizeStepTo(fence, 1, 0); // OuterCols 5 -> 6, covering O2 at (5,1)!
+                    pumpLive();
+                    Check(f.View.Items[3].Position != o2HomePos,
+                        "Second resize over O2 must push O2 aside LIVE before cancel.");
+                    fence.SettleInteraction(false, false);
+                    Check(fence.Config.OuterCols == 5, "Canceled resize must revert OuterCols to 5.");
+                    Check(f.View.Items[3].Position == o2HomePos,
+                        string.Format("Canceled resize must roll live-evicted O2 cleanly back to Home {0}! Got {1}",
+                            o2HomePos, f.View.Items[3].Position));
+                    Check(f.Controller.GetGridMetrics(f.Controller.GetAllIcons()).SnapToGridEnabled,
+                        "Canceled resize must restore SnapToGrid cleanly!");
+
+                    // E. Widget Card resize live outsider evasion & automatic return-to-Home!
+                    var calCfg = new FenceConfig
+                    {
+                        Title = "日历缩放让位",
+                        CardKind = CardKinds.Calendar,
+                        OuterCol = 10, OuterRow = 0, OuterCols = 5, OuterRows = 4
+                    };
+                    f.Config.Fences.Add(calCfg);
+                    var calCard = new Chrome(f.Manager, calCfg);
+                    f.Forms.Add(calCfg.Id, calCard);
+                    calCard.Show();
+                    f.View.SetSnap(false);
+                    f.View.Items[3].Position = new Point(Cell * 14 + 9, Cell * 1 + 10); // right side col 14 of (10..14)
+                    f.View.SetSnap(true);
+                    Point wHome = f.View.Items[3].Position;
+                    Set(f.Manager, "_inputSnapshot", f.Controller.GetAllIcons());
+
+                    bool startedW = (bool)startResizeMi.Invoke(calCard, new[] { rightEdgeEnum });
+                    Check(startedW, "Widget card StartActualResize must succeed.");
+                    workAreasFi.SetValue(calCard, new[] { new Rectangle(0, 0, 20, 10) });
+                    workAreaFi.SetValue(calCard, new Rectangle(0, 0, 20, 10));
+                    resizeStepTo(calCard, 1, 0); // OuterCols 5 -> 6, required cols 11..14 -> covers (14,1)!
+                    Check(calCard.Config.OuterCols == 6, "Widget card must expand to OuterCols=6. Got " + calCard.Config.OuterCols);
+                    pumpLive();
+                    Check(f.View.Items[3].Position != wHome,
+                        string.Format("Expanding a Widget Card over a loose icon must push it aside LIVE before release! home={0} now={1}",
+                            wHome, f.View.Items[3].Position));
+                    resizeStepTo(calCard, 0, 0); // shrink back 6 -> 5 -> vacates (14,1)!
+                    Check(calCard.Config.OuterCols == 5, "Widget card must shrink back to OuterCols=5. Got " + calCard.Config.OuterCols);
+                    pumpLive();
+                    Check(f.View.Items[3].Position == wHome,
+                        string.Format("Shrinking a Widget Card back must glide the loose icon LIVE back to exact Home {0}! Got {1}",
+                            wHome, f.View.Items[3].Position));
+                    calCard.SettleInteraction(true, true);
+                    Check(f.Controller.GetGridMetrics(f.Controller.GetAllIcons()).SnapToGridEnabled,
+                        "Widget card live resize release must restore SnapToGrid cleanly!");
+                    calCard.Dispose();
+                }
+                finally
+                {
+                    string cfgCleanup = AppConfig.GetConfigPath();
+                    if (cfgCleanup.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase) && File.Exists(cfgCleanup))
+                        File.Delete(cfgCleanup);
+                }
+            }
+        }
+
         internal static void Run(string dir)
         {
             string config = Path.GetFullPath(AppConfig.GetConfigPath());
@@ -1878,6 +2051,7 @@ namespace DeskFences
                 CheckBlockedDropRelocation(paths.Take(4).ToArray());
                 CheckFlushHorizontalDockAndCrossSeamDrag(paths);
                 CheckLiveOutsiderEvasionReturnAndFollowUpDrag(paths);
+                CheckLiveResizeOutsiderEvasionAndReturn(paths);
                 CheckDiagonalResize(paths.Take(4).ToArray());
                 CheckLargeDesktopScaleAndNoDisplacement(dir);
             });

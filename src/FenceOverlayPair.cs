@@ -2257,6 +2257,7 @@ namespace DeskFences
         private DesktopGridMetrics _resizeMetrics;
         private Rectangle _resizeWorkArea;
         private Rectangle[] _resizeWorkAreas;
+        private List<DesktopIconInfo> _resizeCapturedMembers;
 
         private class ResizeMemberTrack
         {
@@ -5509,6 +5510,7 @@ namespace DeskFences
                 return false;
             }
             _resizeEdge = edge;
+            _resizeCapturedMembers = members;
             _resizeWorkAreas = MonitorGrid.GetAreas(_resizeMetrics);
             _resizeWorkArea = MonitorGrid.BestArea(_resizeWorkAreas,
                 new Point(_resizeStartCol, _resizeStartRow), new Size(_resizeStartCols, _resizeStartRows), _resizeMetrics);
@@ -5787,6 +5789,9 @@ namespace DeskFences
                     Config.OuterRows = newRows;
 
                     bool anyDisplaced = PlanResizeMemberTargets();
+                    // Real-time live outsider icon evasion & automatic return-to-home during resize
+                    // (runs BEFORE adaptive border sync so both this card and siblings reflect live evaded targets).
+                    _manager.UpdateLiveDragOutsiders(this, _resizeCapturedMembers, newCol, newRow, newCols, newRows, _resizeWorkAreas, _resizeMetrics, true);
                     AnimateToBounds(ComputeGridBounds(_resizeMetrics), anyDisplaced);
                     _manager.SyncAllFenceAdaptiveBounds(_resizeMetrics, true, Config.Id);
                 }
@@ -5794,6 +5799,7 @@ namespace DeskFences
                 {
                     PumpAnimationIfDue();
                     _manager.PumpActiveSiblingAnimations(Config.Id);
+                    _manager.PumpLiveDragOutsiderAnimation();
                 }
                 return;
             }
@@ -6377,17 +6383,51 @@ namespace DeskFences
             _completingInteraction = true;
             _releasePending = false;
             StopAnimTimer();
+            var captured = _resizeCapturedMembers;
+            var workAreas = _resizeWorkAreas;
+            _resizeCapturedMembers = null;
+            bool runEnforce = enforce;
             try
             {
                 if (applyIconPositions)
                 {
-                    if (!Disposing && !IsDisposed && Bounds != _animTargetBounds)
+                    bool usedLiveOutsiders = false;
+                    bool outsidersCommitted = true;
+                    if (_manager != null && _manager.CanCommitToCurrentDesktop())
                     {
-                        Bounds = _animTargetBounds;
-                        SyncBackdrop();
-                        RedrawLayeredSurface();
+                        outsidersCommitted = _manager.CommitLiveResizeOutsiders(
+                            this, captured, _resizeMetrics, workAreas, animateNeighbors, out usedLiveOutsiders);
                     }
-                    CommitResizeTracksFinal(true);
+
+                    if (!outsidersCommitted)
+                    {
+                        Config.OuterCol = _resizeStartCol;
+                        Config.OuterRow = _resizeStartRow;
+                        Config.OuterCols = _resizeStartCols;
+                        Config.OuterRows = _resizeStartRows;
+                        _animTargetBounds = ComputeGridBounds(_resizeMetrics);
+                        if (!Disposing && !IsDisposed && Bounds != _animTargetBounds)
+                        {
+                            Bounds = _animTargetBounds;
+                            SyncBackdrop();
+                            RedrawLayeredSurface();
+                        }
+                        CommitResizeTracksFinal(false);
+                        runEnforce = false;
+                    }
+                    else
+                    {
+                        _animTargetBounds = ComputeGridBounds(_resizeMetrics);
+                        if (!Disposing && !IsDisposed && Bounds != _animTargetBounds)
+                        {
+                            Bounds = _animTargetBounds;
+                            SyncBackdrop();
+                            RedrawLayeredSurface();
+                        }
+                        CommitResizeTracksFinal(true);
+                        if (usedLiveOutsiders)
+                            runEnforce = false;
+                    }
                 }
                 else
                 {
@@ -6396,6 +6436,8 @@ namespace DeskFences
                     Config.OuterCols = _resizeStartCols;
                     Config.OuterRows = _resizeStartRows;
                     CommitResizeTracksFinal(false);
+                    if (_manager != null)
+                        _manager.RollbackLiveDragOutsiders(false);
                 }
                 if (_manager != null)
                     _manager.ClearSiblingOldSlotGlassBridges(Config.Id);
@@ -6404,7 +6446,8 @@ namespace DeskFences
             finally
             {
                 _resizeTracks = null;
-                try { _manager.EndFenceMutation(this, enforce); }
+                _resizeCapturedMembers = null;
+                try { _manager.EndFenceMutation(this, runEnforce); }
                 finally { _completingInteraction = false; }
             }
         }

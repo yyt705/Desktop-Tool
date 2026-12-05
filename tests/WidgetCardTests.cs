@@ -3567,15 +3567,15 @@ namespace DeskFences
                         int x0 = cellR.Left + Math.Max(9, cellR.Width / 4);
                         int x1 = cellR.Right - Math.Max(9, cellR.Width / 4);
                         int y0 = cellR.Top + 3;
-                        int y1 = cellR.Bottom - 7;
+                        int y1 = cellR.Bottom - 3;
                         for (int y = y0; y <= y1; y++)
                         {
                             for (int x = x0; x <= x1; x++)
                             {
                                 Color px = bmp.GetPixel(x, y);
                                 int lum = (px.R * 30 + px.G * 59 + px.B * 11) / 100;
-                                double contrast = (bgLum - lum) / (double)Math.Max(1, bgLum);
-                                if (contrast > 0.15)
+                                double contrast = Math.Min(1.0, (bgLum - lum) / (double)Math.Max(1, bgLum - 22));
+                                if (contrast > 0.25)
                                 {
                                     sumW += contrast;
                                     sumX += x * contrast;
@@ -3594,6 +3594,10 @@ namespace DeskFences
                           Math.Abs(cBold.X - cReg.X) <= 0.45f && Math.Abs(cBold.Y - cReg.Y) <= 0.45f,
                         string.Format("Selected day number bolding must NOT shift its visual center! reg=({0:F2},{1:F2},w={2:F0}) bold=({3:F2},{4:F2},w={5:F0})",
                             cReg.X, cReg.Y, mReg.Item2, cBold.X, cBold.Y, mBold.Item2));
+                    float cellMidY = hitDay15.Bounds.Top + hitDay15.Bounds.Height * 0.5f;
+                    Check(Math.Abs(cReg.Y - cellMidY) <= 2.5f * calForm.DpiScale,
+                        string.Format("Day number must sit near the vertical middle of its cell (not pushed too high)! inkY={0:F2} cellMidY={1:F2} cellH={2}",
+                            cReg.Y, cellMidY, hitDay15.Bounds.Height));
                 }
                 finally
                 {
@@ -3601,8 +3605,8 @@ namespace DeskFences
                     bmpSel.Dispose();
                 }
 
-                // 3. Undated todos in Stacked mode:
-                //    - Empty non-Today date stays compact with clickable '未定 N' pill; clicking it expands & shows undated todos!
+                // 3. Calendar agenda simplification (no 备忘 button, no 未定 header button, larger +待办 button)
+                //    while undated todos remain cleanly visible inline on Today and in Wide Split mode!
                 calForm.WidgetState.CalendarYear = today.Year;
                 calForm.WidgetState.CalendarMonth = today.Month;
                 calForm.WidgetState.SelectedDate = today.AddDays(5);
@@ -3613,38 +3617,61 @@ namespace DeskFences
                 int compactH = calForm.WidgetState.CalendarAgendaRect.Height;
                 Check(compactH > 0 && compactH <= (int)Math.Round(40 * calForm.DpiScale),
                     "Empty non-Today date must keep compact strip even when undated todos exist. Got H=" + compactH);
-                var undatedPill = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_undated_toggle");
-                Check(undatedPill != null, "Compact empty-day strip must expose clickable '未定 N' pill when undated todos exist.");
+                Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_edit_note"),
+                    "Calendar must NOT display the removed '备忘' button.");
+                Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_undated_toggle"),
+                    "Calendar must NOT display the removed '未定' header toggle button.");
+                var compactAddBtn = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_add_todo");
+                Check(compactAddBtn != null && compactAddBtn.Bounds.Height >= (int)Math.Floor(22 * calForm.DpiScale) &&
+                      compactAddBtn.Bounds.Width >= (int)Math.Floor(50 * calForm.DpiScale),
+                    "Calendar '+ 待办' button must be generously sized for comfortable clicking! Got " + (compactAddBtn != null ? compactAddBtn.Bounds.ToString() : "null"));
 
-                // Click '未定 N' pill -> switches to undated mode, starts smooth expand animation, and lists & toggles undated todos!
-                Point uPt = new Point(undatedPill.Bounds.Left + undatedPill.Bounds.Width / 2, undatedPill.Bounds.Top + undatedPill.Bounds.Height / 2);
-                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, uPt, false) && calForm.WidgetState.CalendarShowUndated,
-                    "Clicking '未定 N' pill must toggle CalendarShowUndated=true.");
-                // Force settled agenda height & render
+                // Today in stacked mode auto-surfaces active undated todos inline (and lets user toggle them directly!)
+                var todayHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
+                Point tPt = new Point(todayHit.Bounds.Left + todayHit.Bounds.Width / 2, todayHit.Bounds.Top + todayHit.Bounds.Height / 2);
+                DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, tPt, false);
                 calForm.WidgetState.CalendarAgendaAnimInitialized = false;
                 using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
                 using (var g = Graphics.FromImage(bmp))
                     calForm.DrawLayeredSurface(g);
                 Check(calForm.WidgetState.CalendarAgendaRect.Height > compactH + 20,
-                    "Undated todo view must expand agenda panel cleanly above compact strip.");
+                    "Today with active undated todos must expand agenda panel cleanly above compact strip.");
+                Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_edit_note") &&
+                      !calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_undated_toggle"),
+                    "Expanded Calendar agenda header must also omit removed '备忘' and '未定' buttons.");
                 var uToggle = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_hi");
-                Check(uToggle != null, "Undated todo view must render interactive checkboxes for undated todos.");
+                Check(uToggle != null, "Today agenda must render interactive checkboxes for inline undated todos.");
                 Point chkPt = new Point(uToggle.Bounds.Left + uToggle.Bounds.Width / 2, uToggle.Bounds.Top + uToggle.Bounds.Height / 2);
                 Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, chkPt, false) &&
                       cfg.WidgetStore.TodoItems.Single(x => x.Id == "td_undated_hi").Done,
                     "Toggling an undated todo inside Calendar must immediately persist Done=true in WidgetStore.");
-
-                // Clicking Today resets CalendarShowUndated=false AND auto-surfaces remaining active undated todo on empty Today!
-                var todayHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
-                Point tPt = new Point(todayHit.Bounds.Left + todayHit.Bounds.Width / 2, todayHit.Bounds.Top + todayHit.Bounds.Height / 2);
-                DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, tPt, false);
-                Check(!calForm.WidgetState.CalendarShowUndated, "Clicking '今天' must exit dedicated undated-only view.");
+                // Even when Today ALSO has a dated task, remaining active undated todos stay visible inline!
+                cfg.WidgetStore.TodoItems.Add(new TodoItemData
+                {
+                    Id = "td_today_real",
+                    Text = "今日例会",
+                    ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                    StartDate = today.ToString("yyyy-MM-dd"),
+                    DueDate = today.ToString("yyyy-MM-dd")
+                });
                 calForm.WidgetState.CalendarAgendaAnimInitialized = false;
+                calForm.WidgetState.CalendarAgendaScrollPx = 0;
                 using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
                 using (var g = Graphics.FromImage(bmp))
                     calForm.DrawLayeredSurface(g);
-                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_lo"),
-                    "Empty Today in stacked mode must auto-surface active undated todos so unscheduled tasks are never invisible.");
+                bool hasTodayTask = calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_today_real");
+                bool hasUndatedInline = calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_lo");
+                if (!hasUndatedInline && calForm.WidgetState.CalendarAgendaMaxScrollPx > 0)
+                {
+                    calForm.WidgetState.CalendarAgendaScrollPx = calForm.WidgetState.CalendarAgendaMaxScrollPx;
+                    using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        calForm.DrawLayeredSurface(g);
+                    hasUndatedInline = calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|td_undated_lo");
+                    calForm.WidgetState.CalendarAgendaScrollPx = 0;
+                }
+                Check(hasTodayTask && hasUndatedInline,
+                    "Today in stacked mode must show BOTH Today's dated tasks and inline undated todos together.");
 
                 // 4. Wide Split mode always displays undated todos inline even on an empty non-Today date!
                 calForm.Size = new Size((int)Math.Ceiling(460 * calForm.DpiScale), (int)Math.Ceiling(280 * calForm.DpiScale));
@@ -3818,8 +3845,7 @@ namespace DeskFences
                     "Toggling an upcoming deadline item inside Calendar agenda must persist Done=true.");
 
                 // 4. Calendar Header Navigation Layout:
-                //    - Prev/Next arrows sit closely paired side-by-side at right
-                //    - '今天' button sits in its own separate nearby spot left of Prev
+                //    - '今天', '<', and '>' have strictly equal spacing between adjacent buttons
                 //    - '今天' button appears ONLY when NOT on today!
                 DateTime today = DateTime.Today;
                 calForm.Size = new Size((int)Math.Ceiling(340 * dpi), (int)Math.Ceiling(340 * dpi));
@@ -3835,11 +3861,12 @@ namespace DeskFences
                 int arrowGap = nextOnToday.Bounds.Left - prevOnToday.Bounds.Right;
                 Check(todayOnToday == null,
                     "Calendar header MUST hide '今天' button when already viewing & selecting Today.");
-                Check(prevOnToday.Bounds.Y == nextOnToday.Bounds.Y && arrowGap >= 2 && arrowGap <= (int)Math.Ceiling(5 * dpi),
-                    string.Format("Prev and Next arrows must sit adjacent side-by-side! arrowGap={0} prev={1} next={2}",
+                Check(prevOnToday.Bounds.Y == nextOnToday.Bounds.Y && arrowGap >= 3 && arrowGap <= (int)Math.Ceiling(6 * dpi) &&
+                      prevOnToday.Bounds.Height >= (int)Math.Floor(25 * dpi),
+                    string.Format("Prev and Next arrows must be generously sized and cleanly spaced! arrowGap={0} prev={1} next={2}",
                         arrowGap, prevOnToday.Bounds, nextOnToday.Bounds));
 
-                // Select a different date in the SAME month -> '今天' button MUST appear in its separate nearby spot!
+                // Select a different date in the SAME month -> '今天' button MUST appear with EXACTLY equal gap as prev<->next!
                 calForm.WidgetState.SelectedDate = today.Day == 1 ? today.AddDays(1) : today.AddDays(-1);
                 redrawCal();
                 var prevAway = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
@@ -3848,11 +3875,11 @@ namespace DeskFences
                 Check(todayAway != null,
                     "Calendar header MUST show '今天' button when another date is selected.");
                 int arrowGapAway = nextAway.Bounds.Left - prevAway.Bounds.Right;
-                int todayGroupGap = prevAway.Bounds.Left - todayAway.Bounds.Right;
+                int todayGapAway = prevAway.Bounds.Left - todayAway.Bounds.Right;
                 Check(todayAway.Bounds.Y == prevAway.Bounds.Y &&
-                      todayGroupGap >= arrowGapAway + 3 && todayGroupGap <= (int)Math.Ceiling(16 * dpi),
-                    string.Format("'今天' button must sit in a separate nearby spot to the left of paired arrows! arrowGap={0} todayGroupGap={1}",
-                        arrowGapAway, todayGroupGap));
+                      todayGapAway == arrowGapAway && arrowGapAway >= 3,
+                    string.Format("'今天', '<', and '>' must have strictly equal spacing! todayGap={0} arrowGap={1}",
+                        todayGapAway, arrowGapAway));
 
                 // Click '今天' -> returns to Today and hides '今天' button again!
                 Point tPt = new Point(todayAway.Bounds.Left + todayAway.Bounds.Width / 2, todayAway.Bounds.Top + todayAway.Bounds.Height / 2);
@@ -3863,23 +3890,16 @@ namespace DeskFences
                 Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
                     "After returning to Today, '今天' button must disappear again.");
 
-                // Navigating to another month also brings back '今天' button
+                // Navigating to another month also brings back '今天' button with equal spacing
                 var nextBtnHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
                 DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState,
                     new Point(nextBtnHit.Bounds.Left + nextBtnHit.Bounds.Width / 2, nextBtnHit.Bounds.Top + nextBtnHit.Bounds.Height / 2), false);
                 redrawCal();
-                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
-                    "Viewing a different month must display the '今天' button.");
-
-                // Viewing undated-only mode while on Today also displays '今天' button
-                cfg.WidgetStore.TodoItems.Add(new TodoItemData { Id = "u_mode_chk", Text = "未定验证" });
-                calForm.WidgetState.CalendarYear = today.Year;
-                calForm.WidgetState.CalendarMonth = today.Month;
-                calForm.WidgetState.SelectedDate = today;
-                calForm.WidgetState.CalendarShowUndated = true;
-                redrawCal();
-                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
-                    "Viewing dedicated undated-only mode must display the '今天' button to return to Today.");
+                var todayNextMo = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_today");
+                var prevNextMo = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
+                var nextNextMo = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                Check(todayNextMo != null && (prevNextMo.Bounds.Left - todayNextMo.Bounds.Right) == (nextNextMo.Bounds.Left - prevNextMo.Bounds.Right),
+                    "Viewing a different month must display '今天' button with exact equal gap to '<' and '>'.");
             }
 
             // 5. BuildTodoDialog renders all 3 schedule modes cleanly in Light and Dark themes

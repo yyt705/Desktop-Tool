@@ -5653,8 +5653,7 @@ namespace DeskFences
                             var fastCaptured = dragging
                                 ? freshMembers.FindAll(item => form.Config.IsInInnerRect(item.GridCol(fastGrid), item.GridRow(fastGrid)))
                                 : freshMembers;
-                            if (dragging)
-                                _dragDesktop = _inputSnapshot;
+                            _dragDesktop = _inputSnapshot;
                             _canMoveMembers = !metrics.AutoArrangeEnabled;
                             if (!dragging && _canMoveMembers && fastCaptured.Count > 0)
                             {
@@ -5710,8 +5709,7 @@ namespace DeskFences
                 var captured = all.FindAll(item =>
                     memberSet.Contains(item.Identity) &&
                     (!dragging || form.Config.IsInInnerRect(item.GridCol(gridSnapshot), item.GridRow(gridSnapshot))));
-                if (dragging)
-                    _dragDesktop = all;
+                _dragDesktop = all;
                 _canMoveMembers = !metrics.AutoArrangeEnabled;
                 if (!dragging && _canMoveMembers && captured.Count > 0)
                 {
@@ -5861,6 +5859,22 @@ namespace DeskFences
             DesktopGridMetrics grid,
             bool startTimer = true)
         {
+            if (form == null) return;
+            UpdateLiveDragOutsiders(
+                form, capturedMembers, targetCol, targetRow,
+                form.Config.OuterCols, form.Config.OuterRows,
+                workAreas, grid, startTimer);
+        }
+
+        internal void UpdateLiveDragOutsiders(
+            FenceChromeForm form,
+            List<DesktopIconInfo> capturedMembers,
+            int targetCol, int targetRow,
+            int targetCols, int targetRows,
+            Rectangle[] workAreas,
+            DesktopGridMetrics grid,
+            bool startTimer = true)
+        {
             if (!CanCommitToCurrentDesktop() || !_isMutatingFence || !_canMoveMembers ||
                 form == null || _dragDesktop == null || grid.CellWidth <= 0 || grid.CellHeight <= 0)
                 return;
@@ -5873,8 +5887,8 @@ namespace DeskFences
                 Id = form.Config.Id,
                 OuterCol = targetCol,
                 OuterRow = targetRow,
-                OuterCols = form.Config.OuterCols,
-                OuterRows = form.Config.OuterRows
+                OuterCols = targetCols,
+                OuterRows = targetRows
             };
             var proposedFences = new List<FenceConfig>(Config.Fences.Count);
             var otherFences = new List<FenceConfig>(Config.Fences.Count);
@@ -6203,6 +6217,141 @@ namespace DeskFences
                 }
             }
             ClearLiveDragOutsidersState();
+        }
+
+        /// <summary>
+        /// Commits real-time live-evicted / returned outsiders at the end of a card resize:
+        /// - Settled outsiders persist cleanly via MoveIconsBatch with zero jump or redundant rescan.
+        /// - Still-gliding outsiders seamlessly hand off live spring momentum to StartIconSlideAnimation.
+        /// - Returns false (and rolls back) if the desktop has zero free outside slots for a covered icon.
+        /// </summary>
+        internal bool CommitLiveResizeOutsiders(
+            FenceChromeForm form,
+            List<DesktopIconInfo> capturedMembers,
+            DesktopGridMetrics grid,
+            Rectangle[] workAreas,
+            bool allowSlideHandoff,
+            out bool usedLivePlan)
+        {
+            usedLivePlan = false;
+            _pendingDropOutsiderTracks = null;
+            _pendingDropSnapEnabled = false;
+            StopLiveOutsiderTimer();
+            if (!CanCommitToCurrentDesktop() || !_isMutatingFence || !_canMoveMembers || form == null)
+            {
+                RollbackLiveDragOutsiders(false);
+                return true;
+            }
+
+            if (_dragDesktop == null || !_controller.HasShellItemCount(_dragDesktop.Count))
+            {
+                RollbackLiveDragOutsiders(false);
+                return true;
+            }
+
+            UpdateLiveDragOutsiders(
+                form, capturedMembers,
+                form.Config.OuterCol, form.Config.OuterRow,
+                form.Config.OuterCols, form.Config.OuterRows,
+                workAreas, grid, false);
+
+            if (_liveOutsiderBlocked)
+            {
+                RollbackLiveDragOutsiders(false);
+                return false;
+            }
+
+            usedLivePlan = true;
+            var outsiderTracks = new List<IconSlideTrack>();
+            var settledDirectCommits = new List<KeyValuePair<int, Point>>();
+            var settledOutsiderCommits = new List<KeyValuePair<string, Point>>();
+            var expelledUpdates = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+
+            if (_liveOutsiderOrder != null && _liveOutsiderOrder.Count > 0)
+            {
+                foreach (var tr in _liveOutsiderOrder)
+                {
+                    _knownIconCells[tr.OriginalInfo.Identity] = new Point(tr.TargetCol, tr.TargetRow);
+                    int sx = tr.TargetClientPos.X - tr.HomeClientPos.X;
+                    int sy = tr.TargetClientPos.Y - tr.HomeClientPos.Y;
+                    expelledUpdates[tr.OriginalInfo.Identity] = new Point(sx, sy);
+
+                    bool alreadySettled =
+                        Math.Abs(tr.TargetClientPos.X - tr.CurX) < 1.5 &&
+                        Math.Abs(tr.TargetClientPos.Y - tr.CurY) < 1.5 &&
+                        tr.LastSentClientPos == tr.TargetClientPos;
+                    if (alreadySettled || !allowSlideHandoff || _exiting)
+                    {
+                        if (tr.EverMoved || sx != 0 || sy != 0)
+                        {
+                            if (!alreadySettled && tr.Index >= 0)
+                                settledDirectCommits.Add(new KeyValuePair<int, Point>(tr.Index, tr.TargetClientPos));
+                            settledOutsiderCommits.Add(new KeyValuePair<string, Point>(tr.OriginalInfo.Identity, tr.TargetClientPos));
+                        }
+                    }
+                    else
+                    {
+                        outsiderTracks.Add(new IconSlideTrack
+                        {
+                            IconInfo = tr.OriginalInfo,
+                            StartPos = tr.LastSentClientPos,
+                            TargetPos = tr.TargetClientPos,
+                            LastSentPos = tr.LastSentClientPos,
+                            CurX = tr.CurX,
+                            CurY = tr.CurY,
+                            VelX = tr.VelX,
+                            VelY = tr.VelY,
+                            UseSpring = true
+                        });
+                    }
+                }
+            }
+
+            if (settledOutsiderCommits.Count > 0)
+            {
+                _controller.SetListViewRedraw(false);
+                try
+                {
+                    if (_liveOutsiderDirectValid && settledDirectCommits.Count > 0 &&
+                        _controller.GetDesktopItemCount() == _liveOutsiderExpectedItemCount)
+                    {
+                        _controller.MoveIconsDirectByIndex(settledDirectCommits);
+                    }
+                    _controller.MoveIconsBatch(settledOutsiderCommits);
+                }
+                finally
+                {
+                    _controller.SetListViewRedraw(true);
+                }
+            }
+
+            if (_inputSnapshot != null && _inputSnapshot.Count > 0 && expelledUpdates.Count > 0)
+            {
+                for (int i = 0; i < _inputSnapshot.Count; i++)
+                {
+                    var ic = _inputSnapshot[i];
+                    Point shift;
+                    if (!string.IsNullOrEmpty(ic.Identity) && expelledUpdates.TryGetValue(ic.Identity, out shift) &&
+                        (shift.X != 0 || shift.Y != 0))
+                    {
+                        ic.ClientPosition.Offset(shift);
+                        ic.ScreenBounds.Offset(shift);
+                        ic.IconBounds.Offset(shift);
+                        ic.LabelBounds.Offset(shift);
+                        _inputSnapshot[i] = ic;
+                    }
+                }
+            }
+
+            if (outsiderTracks.Count > 0 && !_exiting)
+            {
+                _pendingDropOutsiderTracks = outsiderTracks;
+                _pendingDropSnapEnabled = grid.SnapToGridEnabled;
+            }
+
+            ClearLiveDragOutsidersState();
+            _lastDropClean = true;
+            return true;
         }
 
         internal bool CommitRigidDragDrop(

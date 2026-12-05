@@ -1053,9 +1053,9 @@ namespace DeskFences
             // Geometrically exact vector chevron centered on drawR (zero font baseline/overhang bias!)
             float cx = drawR.X + drawR.Width * 0.5f;
             float cy = drawR.Y + drawR.Height * 0.5f;
-            float armY = Math.Max(3.0f, Math.Min(drawR.Height * 0.21f, 4.3f * dpi));
+            float armY = Math.Max(3.2f, Math.Min(drawR.Height * 0.21f, 4.8f * dpi));
             float armX = armY * 0.56f;
-            float strokeW = Math.Max(1.45f, 1.55f * dpi);
+            float strokeW = Math.Max(1.5f, 1.65f * dpi);
             PointF[] pts = isNext
                 ? new[]
                 {
@@ -1176,14 +1176,17 @@ namespace DeskFences
 
             bool tightW = calArea.Width < (int)Math.Round(165 * dpi);
             bool compactW = calArea.Width < (int)Math.Round(205 * dpi);
-            int navH = compactW ? Math.Max(20, (int)Math.Round(22 * dpi)) : Math.Max(22, (int)Math.Round(24 * dpi));
+            int navH = tightW
+                ? Math.Max(22, (int)Math.Round(23 * dpi))
+                : (compactW ? Math.Max(24, (int)Math.Round(25 * dpi)) : Math.Max(26, (int)Math.Round(27 * dpi)));
             int btnW = navH; // exact square nav icon buttons so vector chevrons sit visually balanced
-            int todayW = tightW ? Math.Max(22, (int)Math.Round(24 * dpi)) : (compactW ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(36, (int)Math.Round(38 * dpi)));
-            int arrowGap = Math.Max(2, (int)Math.Round(2.5f * dpi));
-            int todayGroupGap = tightW ? Math.Max(6, (int)Math.Round(7 * dpi)) : Math.Max(9, (int)Math.Round(10 * dpi));
+            int todayW = tightW
+                ? Math.Max(24, (int)Math.Round(26 * dpi))
+                : (compactW ? Math.Max(30, (int)Math.Round(32 * dpi)) : Math.Max(42, (int)Math.Round(44 * dpi)));
+            // Strictly equal gap between "今天", "<", and ">" (show "今天" ONLY when away from today)
+            int navGap = tightW ? Math.Max(3, (int)Math.Round(3 * dpi)) : Math.Max(4, (int)Math.Round(4.5f * dpi));
             int titleGap = tightW ? Math.Max(3, (int)Math.Round(4 * dpi)) : Math.Max(5, (int)Math.Round(6 * dpi));
 
-            // Keep prev/next arrows paired closely at the right; show "今天" in its own separate nearby spot ONLY when away from today.
             bool onToday = !state.CalendarShowUndated &&
                            state.CalendarYear == today.Year &&
                            state.CalendarMonth == today.Month &&
@@ -1191,15 +1194,15 @@ namespace DeskFences
             bool showTodayBtn = !onToday;
 
             Rectangle nextBtn = new Rectangle(calArea.Right - btnW, calArea.Y, btnW, navH);
-            Rectangle prevBtn = new Rectangle(nextBtn.Left - arrowGap - btnW, calArea.Y, btnW, navH);
+            Rectangle prevBtn = new Rectangle(nextBtn.Left - navGap - btnW, calArea.Y, btnW, navH);
             Rectangle todayBtn = showTodayBtn
-                ? new Rectangle(prevBtn.Left - todayGroupGap - todayW, calArea.Y, todayW, navH)
+                ? new Rectangle(prevBtn.Left - navGap - todayW, calArea.Y, todayW, navH)
                 : Rectangle.Empty;
             int monthRight = (showTodayBtn ? todayBtn.Left : prevBtn.Left) - titleGap;
             Rectangle monthRect = new Rectangle(calArea.X, calArea.Y, Math.Max(30, monthRight - calArea.X), navH);
 
-            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.2f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.4f : 11.0f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.4f : 13.8f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(10f, (compactW ? 10.8f : 11.6f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Brush tb = new SolidBrush(BodyInk(theme)))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
@@ -1220,47 +1223,45 @@ namespace DeskFences
             AddHit(state, nextBtn, "cal_next");
 
             // In stacked mode:
-            // - Explicit undated mode shows all undated todos.
-            // - Today with 0 dated events but active undated todos auto-surfaces undated todos so they are never hidden!
-            // - Empty non-Today dates keep the sleek single-line strip (with clickable '未定 N' pill to expand on demand).
+            // - Today ALWAYS surfaces active undated todos inline below Today's tasks so unscheduled todos stay accessible without extra header buttons.
+            // - Empty non-Today dates keep the sleek single-line strip with a generous "+ 待办" button.
             int upcomingDeadlineCount = 0;
             for (int i = 0; i < selTodos.Count; i++)
                 if (selTodos[i].Item.IsUpcomingDeadlineOnDate(selDay)) upcomingDeadlineCount++;
 
             bool autoShowUndatedInStacked = !splitLayout && !state.CalendarShowUndated &&
-                selDay == today && selEventCount == 0 && activeUndatedCount > 0;
+                selDay == today && activeUndatedCount > 0;
             int stackedVisibleCount = state.CalendarShowUndated
                 ? undatedTodos.Count
-                : (autoShowUndatedInStacked
-                    ? undatedTodos.Count
-                    : selEventCount + (upcomingDeadlineCount > 0 ? 1 : 0));
+                : (selEventCount + (upcomingDeadlineCount > 0 ? 1 : 0) +
+                   (autoShowUndatedInStacked ? (undatedTodos.Count + (selEventCount > 0 ? 1 : 0)) : 0));
 
             // Content-adaptive agenda height with smooth 60fps animated transition when clicking between dates:
-            // - 0 items: whisper-compact single-line action strip (~30 DIP)
-            // - 1 item : snug 1-row agenda panel (~56 DIP)
-            // - 2+ items: comfortable multi-row scrollable agenda (~80-86 DIP)
+            // - 0 items: compact single-line action strip (~35 DIP) fitting a comfortable "+ 待办" button
+            // - 1 item : snug 1-row agenda panel (~60 DIP)
+            // - 2+ items: comfortable multi-row scrollable agenda (~86-90 DIP)
             int agendaGap = Math.Max(4, (int)Math.Round(5 * dpi));
             int targetAgendaH = 0;
             if (!splitLayout && area.Height >= (int)Math.Round(152 * dpi))
             {
                 if (stackedVisibleCount == 0)
                 {
-                    targetAgendaH = Math.Max(26, (int)Math.Round(30 * dpi));
+                    targetAgendaH = Math.Max(31, (int)Math.Round(35 * dpi));
                 }
                 else if (stackedVisibleCount == 1)
                 {
                     targetAgendaH = area.Height >= (int)Math.Round(186 * dpi)
-                        ? Math.Max(52, (int)Math.Round(56 * dpi))
-                        : Math.Max(26, (int)Math.Round(30 * dpi));
+                        ? Math.Max(56, (int)Math.Round(60 * dpi))
+                        : Math.Max(31, (int)Math.Round(35 * dpi));
                 }
                 else
                 {
-                    if (area.Height >= (int)Math.Round(235 * dpi))
-                        targetAgendaH = Math.Min((int)Math.Round(area.Height * 0.36), Math.Max((int)Math.Round(78 * dpi), (int)Math.Round(86 * dpi)));
-                    else if (area.Height >= (int)Math.Round(188 * dpi))
-                        targetAgendaH = Math.Max((int)Math.Round(54 * dpi), (int)Math.Round(area.Height * 0.31));
+                    if (area.Height >= (int)Math.Round(220 * dpi))
+                        targetAgendaH = Math.Min((int)Math.Round(area.Height * 0.40), Math.Max((int)Math.Round(90 * dpi), (int)Math.Round(98 * dpi)));
+                    else if (area.Height >= (int)Math.Round(182 * dpi))
+                        targetAgendaH = Math.Max((int)Math.Round(60 * dpi), (int)Math.Round(area.Height * 0.34));
                     else
-                        targetAgendaH = Math.Max(26, (int)Math.Round(30 * dpi));
+                        targetAgendaH = Math.Max(31, (int)Math.Round(35 * dpi));
                 }
             }
 
@@ -1420,15 +1421,19 @@ namespace DeskFences
                                 : ((col == 0 || col == 6) ? Color.FromArgb(228, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
 
                         string hol = inMonth ? GetSolarHoliday(d.Month, d.Day) : null;
-                        int dotSz = cellR.Height < (int)(24 * dpi) ? Math.Max(2, (int)Math.Round(2.5f * dpi)) : Math.Max(3, (int)Math.Round(3.1f * dpi));
-                        int dotBottomPad = Math.Max(1, (int)Math.Round(1.5f * dpi));
-                        // UNIFORM bottom event-dot track across ALL 42 cells so EVERY day number in a row aligns on the EXACT same baseline!
-                        int uniformDotTrack = dotSz + dotBottomPad + Math.Max(2, (int)Math.Round(2f * dpi));
+                        int dotSz = cellR.Height < (int)(24 * dpi) ? Math.Max(2, (int)Math.Round(2.4f * dpi)) : Math.Max(3, (int)Math.Round(3.0f * dpi));
+                        int dotBottomPad = Math.Max(1, (int)Math.Round(1.2f * dpi));
+                        int dotY = cellR.Bottom - dotSz - dotBottomPad;
+                        // Optically centered day numbers with a uniform row baseline and clean breathing room above bottom event dots
+                        float idealCenterY = cellR.Y + cellR.Height * 0.5f - Math.Max(0.4f, 0.8f * dpi);
+                        float maxSafeCenterY = dotY - Math.Max(1.8f, 2.0f * dpi) - dayFontPx * 0.36f;
+                        float dayCenterY = Math.Min(idealCenterY, maxSafeCenterY);
+                        float uniformHalfH = Math.Max(4.5f, dayCenterY - cellR.Y);
                         RectangleF dayRect;
                         if (showHoliday && hol != null && !hasEvents)
-                            dayRect = new RectangleF(cellR.X, cellR.Y + 1, cellR.Width, cellR.Height * 0.58f);
+                            dayRect = new RectangleF(cellR.X, cellR.Y + cellR.Height * 0.08f, cellR.Width, cellR.Height * 0.54f);
                         else
-                            dayRect = new RectangleF(cellR.X, cellR.Y, cellR.Width, Math.Max(9, cellR.Height - uniformDotTrack));
+                            dayRect = new RectangleF(cellR.X, cellR.Y, cellR.Width, uniformHalfH * 2f);
 
                         bool useBold = isToday || isSelected;
                         DrawLockedBaselineDayNumber(
@@ -1446,7 +1451,7 @@ namespace DeskFences
                         {
                             Color hc = isToday ? Color.FromArgb(220, fg) : Color.FromArgb(205, ReadableAccent(theme.AccentColor, theme));
                             using (Brush hbr = new SolidBrush(hc))
-                                g.DrawString(hol, fSub, hbr, new RectangleF(cellR.X, cellR.Y + cellR.Height * 0.56f, cellR.Width, cellR.Height * 0.38f), sfC);
+                                g.DrawString(hol, fSub, hbr, new RectangleF(cellR.X, cellR.Y + cellR.Height * 0.58f, cellR.Width, cellR.Height * 0.34f), sfC);
                         }
 
                         // Dedicated bottom event dot track (up to 3 color-coded dots: urgent coral / high amber / accent / note)
@@ -1473,7 +1478,6 @@ namespace DeskFences
                             int dotGap = Math.Max(2, (int)Math.Round(2f * dpi));
                             int totalDotW = dotColors.Count * dotSz + (dotColors.Count - 1) * dotGap;
                             int startDotX = cellR.X + (cellR.Width - totalDotW) / 2;
-                            int dotY = cellR.Bottom - dotSz - dotBottomPad;
                             for (int di = 0; di < dotColors.Count; di++)
                             {
                                 using (Brush db = new SolidBrush(dotColors[di]))
@@ -1611,30 +1615,17 @@ namespace DeskFences
                 : string.Format("{0} {1}", sel.ToString("M月d日"), weekShort);
 
             bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
-            string undatedPillLbl = undatedCount > 0
-                ? (narrowPanel ? ("未定" + undatedCount) : ("未定 " + undatedCount))
-                : null;
 
             // Compact single-line action strip (used for empty non-Today dates or compact-height cards -> ZERO wasted blank area!)
-            if (panelR.Height < (int)Math.Round(46 * dpi))
+            if (panelR.Height < (int)Math.Round(50 * dpi))
             {
-                int btnHStrip = Math.Max(18, Math.Min(panelR.Height - 6, (int)Math.Round(20 * dpi)));
+                int btnHStrip = Math.Max(22, Math.Min(panelR.Height - 6, (int)Math.Round(24 * dpi)));
                 int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
-                int gapStrip = Math.Max(3, (int)Math.Round(4 * dpi));
-                int noteWStrip = narrowPanel ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(30, (int)Math.Round(34 * dpi));
-                bool showAddBtn = panelR.Width >= (int)Math.Round(148 * dpi);
-                int addWStrip = showAddBtn ? (narrowPanel ? Math.Max(34, (int)Math.Round(38 * dpi)) : Math.Max(40, (int)Math.Round(45 * dpi))) : 0;
-                bool showUndatedPill = undatedCount > 0 && panelR.Width >= (int)Math.Round(132 * dpi);
-                int undatedWStrip = showUndatedPill ? (narrowPanel ? Math.Max(34, (int)Math.Round(36 * dpi)) : Math.Max(40, (int)Math.Round(44 * dpi))) : 0;
+                int gapStrip = Math.Max(5, (int)Math.Round(6 * dpi));
+                int addWStrip = narrowPanel ? Math.Max(46, (int)Math.Round(50 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
 
-                Rectangle noteBtnStrip = new Rectangle(panelR.Right - padX - noteWStrip, btnYStrip, noteWStrip, btnHStrip);
-                Rectangle addBtnStrip = showAddBtn ? new Rectangle(noteBtnStrip.Left - gapStrip - addWStrip, btnYStrip, addWStrip, btnHStrip) : Rectangle.Empty;
-                int rightBeforeUndated = showAddBtn ? addBtnStrip.Left : noteBtnStrip.Left;
-                Rectangle undatedBtnStrip = showUndatedPill ? new Rectangle(rightBeforeUndated - gapStrip - undatedWStrip, btnYStrip, undatedWStrip, btnHStrip) : Rectangle.Empty;
-
-                AddHit(state, noteBtnStrip, "cal_edit_note", selKey);
-                if (showAddBtn) AddHit(state, addBtnStrip, "cal_add_todo", selKey);
-                if (showUndatedPill) AddHit(state, undatedBtnStrip, "cal_undated_toggle");
+                Rectangle addBtnStrip = new Rectangle(panelR.Right - padX - addWStrip, btnYStrip, addWStrip, btnHStrip);
+                AddHit(state, addBtnStrip, "cal_add_todo", selKey);
 
                 string summary;
                 if (dayTodos.Count > 0)
@@ -1648,48 +1639,36 @@ namespace DeskFences
                 else if (hasNote)
                     summary = sel.ToString("M/d") + " · " + noteText;
                 else
-                    summary = narrowPanel ? sel.ToString("M/d") : (panelR.Width < (int)Math.Round(235 * dpi) && showUndatedPill ? sel.ToString("M月d日") : dateLbl);
+                    summary = narrowPanel ? sel.ToString("M月d日") : dateLbl;
 
-                int textRight = (showUndatedPill ? undatedBtnStrip.Left : (showAddBtn ? addBtnStrip.Left : noteBtnStrip.Left)) - gapStrip;
-                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.6f, 9.4f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                int textRight = addBtnStrip.Left - gapStrip;
+                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(10f, 11.2f * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush fb = new SolidBrush(dayTotalCount > 0 ? BodyInk(theme) : MutedInk(theme, 168)))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
                 {
                     g.DrawString(summary, fn, fb, new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, textRight - (panelR.X + padX)), panelR.Height), sfL);
-                    if (showUndatedPill)
-                        DrawPillButton(g, undatedBtnStrip, undatedPillLbl, fMini, theme, state.CalendarShowUndated, IsHovered(state, "cal_undated_toggle"), dpi);
-                    if (showAddBtn)
-                        DrawPillButton(g, addBtnStrip, narrowPanel ? "+待办" : "+ 待办", fMini, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
-                    DrawPillButton(g, noteBtnStrip, "备忘", fMini, theme, false, IsHovered(state, "cal_edit_note", selKey), dpi);
+                    DrawPillButton(g, addBtnStrip, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
                 }
                 return;
             }
 
-            // Full Agenda Header + Scrollable Items
-            int hdrH = Math.Max(18, (int)Math.Round(20 * dpi));
+            // Full Agenda Header + Scrollable Items (clean single prominent "+ 待办" button; no 备忘 or 未定 header clutter)
+            int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
             int hdrY = panelR.Y + padY;
-            int btnH = Math.Max(17, (int)Math.Round(18 * dpi));
-            int btnGap = Math.Max(3, (int)Math.Round(4 * dpi));
-            int noteBtnW = narrowPanel ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(30, (int)Math.Round(34 * dpi));
-            int addTodoBtnW = narrowPanel ? Math.Max(34, (int)Math.Round(38 * dpi)) : Math.Max(40, (int)Math.Round(45 * dpi));
-            bool showUndatedHdr = undatedCount > 0 && panelR.Width >= (int)Math.Round(148 * dpi);
-            int undatedBtnW = showUndatedHdr ? (narrowPanel ? Math.Max(34, (int)Math.Round(36 * dpi)) : Math.Max(40, (int)Math.Round(44 * dpi))) : 0;
+            int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
+            int btnGap = Math.Max(5, (int)Math.Round(6 * dpi));
+            int addTodoBtnW = narrowPanel ? Math.Max(48, (int)Math.Round(52 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
 
-            Rectangle noteBtn = new Rectangle(panelR.Right - padX - noteBtnW, hdrY + (hdrH - btnH) / 2, noteBtnW, btnH);
-            Rectangle addTodoBtn = new Rectangle(noteBtn.Left - btnGap - addTodoBtnW, noteBtn.Y, addTodoBtnW, btnH);
-            Rectangle undatedBtn = showUndatedHdr ? new Rectangle(addTodoBtn.Left - btnGap - undatedBtnW, noteBtn.Y, undatedBtnW, btnH) : Rectangle.Empty;
-
+            Rectangle addTodoBtn = new Rectangle(panelR.Right - padX - addTodoBtnW, hdrY + (hdrH - btnH) / 2, addTodoBtnW, btnH);
             string addTargetKey = undatedOnly ? "__undated__" : selKey;
-            AddHit(state, noteBtn, "cal_edit_note", selKey);
             AddHit(state, addTodoBtn, "cal_add_todo", addTargetKey);
-            if (showUndatedHdr) AddHit(state, undatedBtn, "cal_undated_toggle");
 
-            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(9.6f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fMini = new Font("Microsoft YaHei UI", Math.Max(8.6f, 9.4f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(10.2f, 11.4f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
-                int leftLimit = (showUndatedHdr ? undatedBtn.Left : addTodoBtn.Left) - btnGap;
+                int leftLimit = addTodoBtn.Left - btnGap;
                 Rectangle dateR = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, leftLimit - (panelR.X + padX)), hdrH);
                 string hdrText;
                 if (undatedOnly)
@@ -1702,13 +1681,10 @@ namespace DeskFences
                 using (Brush hb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hdrText, fHdr, hb, dateR, sfL);
 
-                if (showUndatedHdr)
-                    DrawPillButton(g, undatedBtn, undatedPillLbl, fMini, theme, undatedOnly, IsHovered(state, "cal_undated_toggle"), dpi);
-                DrawPillButton(g, addTodoBtn, narrowPanel ? "+待办" : "+ 待办", fMini, theme, !undatedOnly, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
-                DrawPillButton(g, noteBtn, "备忘", fMini, theme, false, IsHovered(state, "cal_edit_note", selKey), dpi);
+                DrawPillButton(g, addTodoBtn, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
             }
 
-            int divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(2.5f * dpi));
+            int divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(3f * dpi));
             using (Pen dp = new Pen(SubtleHairline(theme), 1f))
                 g.DrawLine(dp, panelR.X + padX, divY, panelR.Right - padX, divY);
 
@@ -1721,7 +1697,7 @@ namespace DeskFences
                 using (Font fEmpty = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Brush eb = new SolidBrush(MutedInk(theme, 138)))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
-                    g.DrawString("当日暂无待办或备忘", fEmpty, eb, listR, sfC);
+                    g.DrawString("当日暂无待办", fEmpty, eb, listR, sfC);
                 return;
             }
 
@@ -1909,15 +1885,15 @@ namespace DeskFences
             bool compactW = area.Width < (int)Math.Round(185 * dpi);
             bool compactH = area.Height < (int)Math.Round(140 * dpi);
 
-            int topH = (compactW || compactH) ? Math.Max(22, (int)Math.Round(24 * dpi)) : Math.Max(26, (int)Math.Round(28 * dpi));
+            int topH = (compactW || compactH) ? Math.Max(24, (int)Math.Round(26 * dpi)) : Math.Max(28, (int)Math.Round(30 * dpi));
             int addW = area.Width < (int)Math.Round(162 * dpi)
-                ? Math.Max(28, (int)Math.Round(32 * dpi))
-                : Math.Max(48, (int)Math.Round(58 * dpi));
+                ? Math.Max(32, (int)Math.Round(36 * dpi))
+                : Math.Max(56, (int)Math.Round(64 * dpi));
             Rectangle addBtn = new Rectangle(area.Right - addW, area.Y, addW, topH);
             AddHit(state, addBtn, "todo_add");
 
             bool showFilterPill = done > 0 && !compactW && area.Width >= (int)Math.Round(220 * dpi);
-            int filterW = showFilterPill ? Math.Max(42, (int)Math.Round(50 * dpi)) : 0;
+            int filterW = showFilterPill ? Math.Max(46, (int)Math.Round(54 * dpi)) : 0;
             int gapTop = Math.Max(6, (int)Math.Round((compactW ? 6 : 8) * dpi));
             Rectangle filterBtn = showFilterPill ? new Rectangle(addBtn.Left - gapTop - filterW, area.Y + 1, filterW, topH - 2) : Rectangle.Empty;
             if (showFilterPill) AddHit(state, filterBtn, "todo_filter");
