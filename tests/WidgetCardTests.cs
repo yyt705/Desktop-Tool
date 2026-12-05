@@ -4161,7 +4161,7 @@ namespace DeskFences
                           ovForm.WidgetState.CalTodayAlpha > 0.05f && ovForm.WidgetState.CalTodayAlpha < 0.95f &&
                           ovForm.WidgetState.CalAgendaSlideProgress > 0.40f && ovForm.WidgetState.CalAgendaSlideProgress < 0.75f,
                         "At 55% of far duration, day glide, Today fade-out, and agenda slide must ALL remain smoothly mid-flight.");
-                    // Render mid-flight dual-pane slide & fading Today button cleanly AND prove "+ 待办" stays 100% stationary!
+                    // Render mid-flight dual-pane slide & fading Today button cleanly AND verify "+ 待办" glides together with the agenda sheet!
                     Bitmap bmpMidSlide = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb);
                     Bitmap bmpSettled = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb);
                     try
@@ -4196,8 +4196,8 @@ namespace DeskFences
                                 if (diff > maxAddBtnDiff) maxAddBtnDiff = diff;
                             }
                         }
-                        Check(maxAddBtnDiff == 0,
-                            "'+ 待办' button MUST remain 100% pixel-identical (stationary, never sliding or fading) during agenda slide! maxDiff=" + maxAddBtnDiff);
+                        Check(maxAddBtnDiff > 10,
+                            "'+ 待办' button must slide together with the unified agenda pane during transition! maxDiff=" + maxAddBtnDiff);
                     }
                     finally
                     {

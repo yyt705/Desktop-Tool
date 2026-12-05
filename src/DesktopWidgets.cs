@@ -2212,53 +2212,6 @@ namespace DeskFences
             state.CalendarAgendaRect = panelR;
             DrawSurfaceTile(g, panelR, theme, dpi, false, 8);
 
-            // Compute stationary chrome geometry ONCE so the "+ 待办" button and divider stay rock-solid
-            // while ONLY the date title and todo rows slide smoothly left/right!
-            int padX = Math.Max(7, (int)Math.Round(9 * dpi));
-            int padY = Math.Max(4, (int)Math.Round(5 * dpi));
-            bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
-            bool compactStrip = panelR.Height < (int)Math.Round(50 * dpi);
-            int undatedCount = undatedTodos != null ? undatedTodos.Count : 0;
-            bool undatedOnly = state.CalendarShowUndated && undatedCount > 0;
-            string addTargetKey = (!compactStrip && undatedOnly) ? "__undated__" : selKey;
-
-            Rectangle addBtnRect;
-            Rectangle slideHeaderClip;
-            Rectangle slideListClip = Rectangle.Empty;
-            int divY = 0;
-            if (compactStrip)
-            {
-                int btnHStrip = Math.Max(22, Math.Min(panelR.Height - 6, (int)Math.Round(24 * dpi)));
-                int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
-                int gapStrip = Math.Max(5, (int)Math.Round(6 * dpi));
-                int addWStrip = narrowPanel ? Math.Max(46, (int)Math.Round(50 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-                addBtnRect = new Rectangle(panelR.Right - padX - addWStrip, btnYStrip, addWStrip, btnHStrip);
-                slideHeaderClip = new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, addBtnRect.Left - gapStrip - (panelR.X + padX)), panelR.Height);
-            }
-            else
-            {
-                int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
-                int hdrY = panelR.Y + padY;
-                int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
-                int btnGap = Math.Max(5, (int)Math.Round(6 * dpi));
-                int addTodoBtnW = narrowPanel ? Math.Max(48, (int)Math.Round(52 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-                addBtnRect = new Rectangle(panelR.Right - padX - addTodoBtnW, hdrY + (hdrH - btnH) / 2, addTodoBtnW, btnH);
-                slideHeaderClip = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, addBtnRect.Left - btnGap - (panelR.X + padX)), hdrH);
-                divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(3f * dpi));
-                slideListClip = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
-                    Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
-            }
-
-            // Always draw stationary "+ 待办" button (and divider in full mode) directly onto g — NEVER slides or fades!
-            AddHit(state, addBtnRect, "cal_add_todo", addTargetKey);
-            using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-                DrawPillButton(g, addBtnRect, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
-            if (!compactStrip)
-            {
-                using (Pen dp = new Pen(SubtleHairline(theme), 1f))
-                    g.DrawLine(dp, panelR.X + padX, divY, panelR.Right - padX, divY);
-            }
-
             if (!state.CalAgendaSlideAnimating || !state.CalAgendaHasPrevDate || panelR.Width < 16 || panelR.Height < 16)
             {
                 DrawCalendarAgendaInnerContent(g, data, panelR, theme, dpi, state, sel, selKey, hasNote, noteText,
@@ -2266,8 +2219,8 @@ namespace DeskFences
                 return;
             }
 
-            // Synchronized directional horizontal slide transition ONLY for the date label + todo content:
-            // - "+ 待办" button & divider stay 100% stationary!
+            // Synchronized directional horizontal slide transition inside the rounded agenda container
+            // (entire agenda interior — date title, "+ 待办" button, divider, and todo rows — glides cleanly together!):
             // - Later date  (+1): outgoing date slides left & fades out; incoming date enters from right & fades in.
             // - Earlier date (-1): outgoing date slides right & fades out; incoming date enters from left & fades in.
             double ease = EvalCalendarSmoothEase(state.CalAgendaSlideProgress);
@@ -2278,14 +2231,14 @@ namespace DeskFences
             float oldAlpha = (float)Math.Max(0.0, Math.Min(1.0, 1.0 - ease * 1.45));
             float newAlpha = (float)Math.Max(0.0, Math.Min(1.0, (ease - 0.08) / 0.72));
 
+            Rectangle clipRect = new Rectangle(panelR.X + 1, panelR.Y + 1, Math.Max(2, panelR.Width - 3), Math.Max(2, panelR.Height - 3));
+            int clipRad = Math.Max(3, (int)Math.Round(7 * dpi));
             GraphicsState outerSaved = g.Save();
             try
             {
-                using (Region slideClip = new Region(slideHeaderClip))
+                using (GraphicsPath clipPath = FenceChromeForm.CreateRoundRectPath(clipRect, clipRad))
                 {
-                    if (!slideListClip.IsEmpty)
-                        slideClip.Union(slideListClip);
-                    g.SetClip(slideClip, CombineMode.Intersect);
+                    g.SetClip(clipPath, CombineMode.Intersect);
 
                     // 1. Outgoing date pane (pure visual, dummy state so it never pollutes real HitRegions or scroll!)
                     if (oldAlpha > 0.02f)
@@ -2401,12 +2354,15 @@ namespace DeskFences
             bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
 
             // Compact single-line action strip (used for empty non-Today dates or compact-height cards -> ZERO wasted blank area!)
-            // Note: stationary "+ 待办" button & divider are rendered by DrawCalendarAgendaPanel so they NEVER slide!
             if (panelR.Height < (int)Math.Round(50 * dpi))
             {
+                int btnHStrip = Math.Max(22, Math.Min(panelR.Height - 6, (int)Math.Round(24 * dpi)));
+                int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
                 int gapStrip = Math.Max(5, (int)Math.Round(6 * dpi));
                 int addWStrip = narrowPanel ? Math.Max(46, (int)Math.Round(50 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-                int addBtnLeft = panelR.Right - padX - addWStrip;
+
+                Rectangle addBtnStrip = new Rectangle(panelR.Right - padX - addWStrip, btnYStrip, addWStrip, btnHStrip);
+                AddHit(state, addBtnStrip, "cal_add_todo", selKey);
 
                 string summary;
                 bool hasStripAlert = false;
@@ -2431,33 +2387,48 @@ namespace DeskFences
                 else
                     summary = narrowPanel ? sel.ToString("M月d日") : dateLbl;
 
-                int textRight = addBtnLeft - gapStrip;
+                int textRight = addBtnStrip.Left - gapStrip;
                 bool hasStripContent = dayTotalCount > 0 || showOverdueSection;
                 Color stripInk = hasStripAlert ? ReadableAccent(UrgentCoral, theme) : (hasStripContent ? BodyInk(theme) : MutedInk(theme, 168));
                 using (Font fn = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.2f) * dpi), hasStripContent ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush fb = new SolidBrush(stripInk))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+                {
                     g.DrawString(summary, fn, fb, new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, textRight - (panelR.X + padX)), panelR.Height), sfL);
+                    DrawPillButton(g, addBtnStrip, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
+                }
                 return;
             }
 
-            // Full Agenda Header Date Label + Scrollable Items ("+ 待办" button & divider drawn stationary by DrawCalendarAgendaPanel!)
+            // Full Agenda Header + Scrollable Items (clean date title + "+ 待办" button + divider slide cleanly as one cohesive sheet)
             int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
             int hdrY = panelR.Y + padY;
+            int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
             int btnGap = Math.Max(5, (int)Math.Round(6 * dpi));
             int addTodoBtnW = narrowPanel ? Math.Max(48, (int)Math.Round(52 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-            int leftLimit = (panelR.Right - padX - addTodoBtnW) - btnGap;
+
+            Rectangle addTodoBtn = new Rectangle(panelR.Right - padX - addTodoBtnW, hdrY + (hdrH - btnH) / 2, addTodoBtnW, btnH);
+            string addTargetKey = undatedOnly ? "__undated__" : selKey;
+            AddHit(state, addTodoBtn, "cal_add_todo", addTargetKey);
 
             using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
+                int leftLimit = addTodoBtn.Left - btnGap;
                 Rectangle dateR = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, leftLimit - (panelR.X + padX)), hdrH);
                 string hdrText = undatedOnly ? "未定日期" : dateLbl;
+
                 using (Brush hb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hdrText, fHdr, hb, dateR, sfL);
+
+                DrawPillButton(g, addTodoBtn, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
             }
 
             int divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(3f * dpi));
+            using (Pen dp = new Pen(SubtleHairline(theme), 1f))
+                g.DrawLine(dp, panelR.X + padX, divY, panelR.Right - padX, divY);
 
             Rectangle listR = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
                 Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
