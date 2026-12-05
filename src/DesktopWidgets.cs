@@ -137,7 +137,7 @@ namespace DeskFences
                 ClockTabAnimPos = clamped;
         }
 
-        public void StartCalendarAgendaAnimation(float targetH, double durationMs = 360.0)
+        public void StartCalendarAgendaAnimation(float targetH, double durationMs = 300.0)
         {
             if (!CalendarAgendaAnimInitialized)
             {
@@ -149,7 +149,7 @@ namespace DeskFences
             }
             CalendarAgendaFromH = CalendarAgendaCurH;
             CalendarAgendaTargetH = targetH;
-            CalendarAgendaDurationMs = Math.Max(260.0, durationMs);
+            CalendarAgendaDurationMs = Math.Max(140.0, durationMs);
             CalendarAgendaStartTicks = Stopwatch.GetTimestamp();
             CalendarAgendaAnimating = Math.Abs(CalendarAgendaTargetH - CalendarAgendaFromH) >= 1.5f;
             if (!CalendarAgendaAnimating)
@@ -170,7 +170,7 @@ namespace DeskFences
                 return;
             CalTodayFromAlpha = CalTodayAlpha;
             CalTodayTargetAlpha = clamped;
-            CalTodayDurationMs = Math.Max(260.0, durationMs);
+            CalTodayDurationMs = Math.Max(140.0, durationMs);
             CalTodayStartTicks = Stopwatch.GetTimestamp();
             CalTodayAnimating = Math.Abs(CalTodayTargetAlpha - CalTodayFromAlpha) > 0.005f;
             if (!CalTodayAnimating)
@@ -184,7 +184,7 @@ namespace DeskFences
             CalAgendaPrevDate = prevDate.Date;
             CalAgendaHasPrevDate = true;
             CalAgendaSlideDir = newDate.Date > prevDate.Date ? 1 : -1;
-            CalAgendaSlideDurationMs = Math.Max(260.0, durationMs);
+            CalAgendaSlideDurationMs = Math.Max(140.0, durationMs);
             CalAgendaSlideProgress = 0f;
             CalAgendaSlideStartTicks = Stopwatch.GetTimestamp();
             CalAgendaSlideAnimating = true;
@@ -211,8 +211,8 @@ namespace DeskFences
             double dc = CalSelTargetCol - CalSelFromCol;
             double dr = CalSelTargetRow - CalSelFromRow;
             double dist = Math.Sqrt(dc * dc + dr * dr);
-            // Distance-scaled relaxed glide (~324ms adjacent -> ~460-480ms across the month back to Today)
-            CalSelDurationMs = Math.Max(320.0, Math.Min(480.0, 290.0 + dist * 34.0));
+            // Distance-proportional Fitts-law glide (~175ms adjacent -> ~520-620ms across the month)
+            CalSelDurationMs = DesktopWidgetRenderer.ComputeCalendarDistanceDurationMs(dist);
             CalSelAnimProgress = 0f;
             CalSelStartTicks = Stopwatch.GetTimestamp();
             CalSelAnimating = true;
@@ -478,15 +478,15 @@ namespace DeskFences
         private static Color SoftCardFill(FenceTheme theme)
         {
             if (IsLightBody(theme))
-                return Color.FromArgb(118, 255, 255, 255);
-            return Color.FromArgb(30, 255, 255, 255);
+                return Color.FromArgb(148, 255, 255, 255);
+            return Color.FromArgb(34, 255, 255, 255);
         }
 
         private static Color SubtleHairline(FenceTheme theme)
         {
             if (IsLightBody(theme))
-                return Color.FromArgb(34, 20, 28, 42);
-            return Color.FromArgb(44, 255, 255, 255);
+                return Color.FromArgb(36, 20, 28, 42);
+            return Color.FromArgb(46, 255, 255, 255);
         }
 
         private static Color AccentSoftTint(FenceTheme theme, int lightAlpha = 28, int darkAlpha = 46)
@@ -501,14 +501,25 @@ namespace DeskFences
             return lum > 168 ? Color.FromArgb(20, 24, 34) : Color.White;
         }
 
-        private static Color ReadableAccent(Color c, FenceTheme theme)
+        internal static Color ReadableAccent(Color c, FenceTheme theme)
         {
             if (IsLightBody(theme))
             {
-                // Slightly deepen very bright accents on light glass for crisp badge contrast
+                // Deepen bright/mid-bright accents (e.g. HighAmber, bright teal/cyan) on light glass so badges
+                // and section headers reliably meet WCAG readability while keeping rich saturated hues.
                 double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
-                if (lum > 165.0)
-                    return Color.FromArgb(255, (int)(c.R * 0.78), (int)(c.G * 0.78), (int)(c.B * 0.78));
+                if (lum > 100.0)
+                {
+                    double r1 = Math.Pow(c.R / 255.0, 1.18);
+                    double g1 = Math.Pow(c.G / 255.0, 1.18);
+                    double b1 = Math.Pow(c.B / 255.0, 1.18);
+                    double lum1 = 255.0 * (0.299 * r1 + 0.587 * g1 + 0.114 * b1);
+                    double scale = lum1 > 1.0 ? Math.Min(1.0, 96.0 / lum1) : 1.0;
+                    int rr = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * r1 * scale)));
+                    int gg = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * g1 * scale)));
+                    int bb = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * b1 * scale)));
+                    return Color.FromArgb(255, rr, gg, bb);
+                }
                 return Color.FromArgb(255, c.R, c.G, c.B);
             }
             // Lift luminance on dark glass so pill badges, overdue tags, and timestamps pop clearly
@@ -516,6 +527,118 @@ namespace DeskFences
                 Math.Min(255, (int)Math.Round(c.R + (255 - c.R) * 0.36)),
                 Math.Min(255, (int)Math.Round(c.G + (255 - c.G) * 0.36)),
                 Math.Min(255, (int)Math.Round(c.B + (255 - c.B) * 0.36)));
+        }
+
+        private static Color FrostedTagFill(Color rawCol, FenceTheme theme)
+        {
+            if (IsLightBody(theme))
+            {
+                // Luminous frosted pastel backing (80% white + 20% hue) keeps colored chips crisp over translucent glass
+                int r = (int)Math.Round(255.0 * 0.80 + rawCol.R * 0.20);
+                int g = (int)Math.Round(255.0 * 0.80 + rawCol.G * 0.20);
+                int b = (int)Math.Round(255.0 * 0.80 + rawCol.B * 0.20);
+                return Color.FromArgb(172, Math.Min(255, r), Math.Min(255, g), Math.Min(255, b));
+            }
+            return Color.FromArgb(62, rawCol);
+        }
+
+        internal static bool UsesGlassTextHalo(FenceTheme theme)
+        {
+            return theme != null &&
+                   (theme.StyleKind == CardStyleKind.LiquidGlass ||
+                    theme.StyleKind == CardStyleKind.Win11Acrylic);
+        }
+
+        // Windows-desktop-icon-inspired soft feathered adaptive halo (NOT a harsh solid cartoon outline):
+        // - Dark ink on translucent glass -> subtle luminous frosted-white radial cushion (invisible on bright areas, lifts off dark wallpaper bands)
+        // - Light ink on translucent glass -> authentic soft dark drop shadow + feathered radial surround
+        // - Opaque themes -> disabled completely to preserve crisp editorial ink
+        internal static void DrawGlassText(Graphics g, string text, Font font, Color color, RectangleF rect, StringFormat sf, FenceTheme theme, float dpi, float haloStrength = 1f)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (UsesGlassTextHalo(theme) && color.A >= 28 && haloStrength > 0.01f)
+            {
+                bool darkInk = IsLightBody(theme);
+                float scale = (color.A / 255f) * Math.Max(0f, Math.Min(1.5f, haloStrength));
+                float d = Math.Max(0.7f, 0.78f * dpi);
+                if (darkInk)
+                {
+                    int aDiag = Math.Max(1, Math.Min(160, (int)Math.Round(42.0 * scale)));
+                    int aDrop = Math.Max(1, Math.Min(160, (int)Math.Round(38.0 * scale)));
+                    using (Brush hb = new SolidBrush(Color.FromArgb(aDiag, 255, 255, 255)))
+                    {
+                        g.DrawString(text, font, hb, new RectangleF(rect.X - d, rect.Y - d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, hb, new RectangleF(rect.X + d, rect.Y - d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, hb, new RectangleF(rect.X - d, rect.Y + d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, hb, new RectangleF(rect.X + d, rect.Y + d, rect.Width, rect.Height), sf);
+                    }
+                    using (Brush lb = new SolidBrush(Color.FromArgb(aDrop, 255, 255, 255)))
+                        g.DrawString(text, font, lb, new RectangleF(rect.X, rect.Y + Math.Max(0.85f, 0.95f * dpi), rect.Width, rect.Height), sf);
+                }
+                else
+                {
+                    int aSurr = Math.Max(1, Math.Min(160, (int)Math.Round(46.0 * scale)));
+                    int aDrop = Math.Max(1, Math.Min(200, (int)Math.Round(116.0 * scale)));
+                    int aSoft = Math.Max(1, Math.Min(140, (int)Math.Round(42.0 * scale)));
+                    using (Brush sb = new SolidBrush(Color.FromArgb(aSurr, 0, 0, 0)))
+                    {
+                        g.DrawString(text, font, sb, new RectangleF(rect.X - d, rect.Y - d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, sb, new RectangleF(rect.X + d, rect.Y - d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, sb, new RectangleF(rect.X - d, rect.Y + d, rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, sb, new RectangleF(rect.X + d, rect.Y + d, rect.Width, rect.Height), sf);
+                    }
+                    using (Brush db = new SolidBrush(Color.FromArgb(aDrop, 0, 0, 0)))
+                        g.DrawString(text, font, db, new RectangleF(rect.X, rect.Y + Math.Max(0.95f, 1.05f * dpi), rect.Width, rect.Height), sf);
+                    using (Brush fb = new SolidBrush(Color.FromArgb(aSoft, 0, 0, 0)))
+                        g.DrawString(text, font, fb, new RectangleF(rect.X, rect.Y + Math.Max(1.45f, 1.65f * dpi), rect.Width, rect.Height), sf);
+                }
+            }
+            using (Brush tb = new SolidBrush(color))
+                g.DrawString(text, font, tb, rect, sf);
+        }
+
+        private static void DrawGlassTextAt(Graphics g, string text, Font font, Color color, float x, float y, StringFormat sf, FenceTheme theme, float dpi, float haloStrength = 1f)
+        {
+            if (string.IsNullOrEmpty(text)) return;
+            if (UsesGlassTextHalo(theme) && color.A >= 28 && haloStrength > 0.01f)
+            {
+                bool darkInk = IsLightBody(theme);
+                float scale = (color.A / 255f) * Math.Max(0f, Math.Min(1.5f, haloStrength));
+                float d = Math.Max(0.75f, 0.85f * dpi);
+                if (darkInk)
+                {
+                    int aDiag = Math.Max(1, Math.Min(160, (int)Math.Round(42.0 * scale)));
+                    int aDrop = Math.Max(1, Math.Min(160, (int)Math.Round(38.0 * scale)));
+                    using (Brush hb = new SolidBrush(Color.FromArgb(aDiag, 255, 255, 255)))
+                    {
+                        g.DrawString(text, font, hb, x - d, y - d, sf);
+                        g.DrawString(text, font, hb, x + d, y - d, sf);
+                        g.DrawString(text, font, hb, x - d, y + d, sf);
+                        g.DrawString(text, font, hb, x + d, y + d, sf);
+                    }
+                    using (Brush lb = new SolidBrush(Color.FromArgb(aDrop, 255, 255, 255)))
+                        g.DrawString(text, font, lb, x, y + Math.Max(0.9f, 1.0f * dpi), sf);
+                }
+                else
+                {
+                    int aSurr = Math.Max(1, Math.Min(160, (int)Math.Round(46.0 * scale)));
+                    int aDrop = Math.Max(1, Math.Min(200, (int)Math.Round(116.0 * scale)));
+                    int aSoft = Math.Max(1, Math.Min(140, (int)Math.Round(42.0 * scale)));
+                    using (Brush sb = new SolidBrush(Color.FromArgb(aSurr, 0, 0, 0)))
+                    {
+                        g.DrawString(text, font, sb, x - d, y - d, sf);
+                        g.DrawString(text, font, sb, x + d, y - d, sf);
+                        g.DrawString(text, font, sb, x - d, y + d, sf);
+                        g.DrawString(text, font, sb, x + d, y + d, sf);
+                    }
+                    using (Brush db = new SolidBrush(Color.FromArgb(aDrop, 0, 0, 0)))
+                        g.DrawString(text, font, db, x, y + Math.Max(1.0f, 1.15f * dpi), sf);
+                    using (Brush fb = new SolidBrush(Color.FromArgb(aSoft, 0, 0, 0)))
+                        g.DrawString(text, font, fb, x, y + Math.Max(1.55f, 1.75f * dpi), sf);
+                }
+            }
+            using (Brush tb = new SolidBrush(color))
+                g.DrawString(text, font, tb, x, y, sf);
         }
 
         private static void DrawThinScrollbar(Graphics g, Rectangle viewport, int scrollOffset, int maxScroll, FenceTheme theme, float dpi)
@@ -552,6 +675,20 @@ namespace DeskFences
             return sCurve * 0.72 + cOut * 0.28;
         }
 
+        internal static double ComputeCalendarDistanceDurationMs(double cellDist)
+        {
+            double d = Math.Max(0.0, cellDist);
+            // Distance-proportional Fitts-law curve:
+            //   1 cell (adjacent day)  -> ~175ms (crisp & immediate)
+            //   2 cells                -> ~251ms
+            //   3 cells                -> ~322ms
+            //   4 cells                -> ~389ms
+            //   5 cells                -> ~453ms
+            //   6 cells                -> ~516ms
+            //   7+ cells (far corners) -> ~577-620ms (relaxed fluid sweep)
+            return Math.Max(160.0, Math.Min(620.0, 80.0 + Math.Pow(d, 0.85) * 95.0));
+        }
+
         private static double ComputeCalendarDateTransitionDurationMs(WidgetRuntimeState state, int targetYear, int targetMonth, DateTime targetDate)
         {
             int targetMonthKey = targetYear * 100 + targetMonth;
@@ -565,10 +702,18 @@ namespace DeskFences
                     double dc = (offset % 7) - state.CalSelCurCol;
                     double dr = (offset / 7) - state.CalSelCurRow;
                     double dist = Math.Sqrt(dc * dc + dr * dr);
-                    return Math.Max(320.0, Math.Min(480.0, 290.0 + dist * 34.0));
+                    return ComputeCalendarDistanceDurationMs(dist);
                 }
             }
-            return 360.0;
+            if (state != null)
+            {
+                double daySpan = Math.Abs((targetDate.Date - state.SelectedDate.Date).TotalDays);
+                if (daySpan <= 6.0)
+                    return ComputeCalendarDistanceDurationMs(Math.Max(1.0, Math.Min(3.0, daySpan)));
+                double equivCells = Math.Min(7.5, 4.0 + Math.Pow(Math.Max(1.0, daySpan / 14.0), 0.55) * 1.35);
+                return ComputeCalendarDistanceDurationMs(equivCells);
+            }
+            return 340.0;
         }
 
         internal static bool StepWidgetAnimations(WidgetRuntimeState state)
@@ -597,7 +742,7 @@ namespace DeskFences
 
             if (state.CalendarAgendaAnimating)
             {
-                double calDurationMs = Math.Max(260.0, state.CalendarAgendaDurationMs);
+                double calDurationMs = Math.Max(140.0, state.CalendarAgendaDurationMs);
                 double elapsedMs = (nowTicks - state.CalendarAgendaStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= calDurationMs)
                 {
@@ -614,7 +759,7 @@ namespace DeskFences
 
             if (state.CalSelAnimating)
             {
-                double selDurMs = Math.Max(260.0, state.CalSelDurationMs);
+                double selDurMs = Math.Max(140.0, state.CalSelDurationMs);
                 double elapsedMs = (nowTicks - state.CalSelStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= selDurMs)
                 {
@@ -636,7 +781,7 @@ namespace DeskFences
 
             if (state.CalTodayAnimating)
             {
-                double fadeDurMs = Math.Max(260.0, state.CalTodayDurationMs);
+                double fadeDurMs = Math.Max(140.0, state.CalTodayDurationMs);
                 double elapsedMs = (nowTicks - state.CalTodayStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= fadeDurMs)
                 {
@@ -653,7 +798,7 @@ namespace DeskFences
 
             if (state.CalAgendaSlideAnimating)
             {
-                double slideDurMs = Math.Max(260.0, state.CalAgendaSlideDurationMs);
+                double slideDurMs = Math.Max(140.0, state.CalAgendaSlideDurationMs);
                 double elapsedMs = (nowTicks - state.CalAgendaSlideStartTicks) * 1000.0 / Stopwatch.Frequency;
                 if (elapsedMs >= slideDurMs)
                 {
@@ -1180,7 +1325,7 @@ namespace DeskFences
             Rectangle drawR = new Rectangle(r.X, r.Y, Math.Max(2, r.Width - 1), Math.Max(2, r.Height - 1));
             int rad = Math.Max(4, Math.Min(drawR.Height / 2, (int)Math.Round(7 * dpi)));
             Color baseFill = accentFill
-                ? (hover ? Color.FromArgb(248, theme.AccentColor) : Color.FromArgb(222, theme.AccentColor))
+                ? (hover ? Color.FromArgb(252, theme.AccentColor) : Color.FromArgb(238, theme.AccentColor))
                 : SoftPillFill(theme, hover);
             Color baseFg = accentFill ? AccentOnText(theme.AccentColor) : BodyInk(theme);
             Color fill = a >= 0.995f ? baseFill : Color.FromArgb(Math.Max(1, (int)Math.Round(baseFill.A * a)), baseFill);
@@ -1276,7 +1421,10 @@ namespace DeskFences
             float refMidY,
             RectangleF rect,
             Color color,
-            StringFormat sf)
+            StringFormat sf,
+            FenceTheme theme = null,
+            float dpi = 1f,
+            bool allowHalo = false)
         {
             using (var p = new GraphicsPath())
             {
@@ -1289,6 +1437,39 @@ namespace DeskFences
                 {
                     m.Translate(tx, ty);
                     p.Transform(m);
+                }
+                if (allowHalo && UsesGlassTextHalo(theme) && color.A >= 28)
+                {
+                    bool darkInk = IsLightBody(theme);
+                    float alphaFrac = color.A / 255f;
+                    if (darkInk)
+                    {
+                        int aOuter = Math.Max(1, (int)Math.Round(34.0 * alphaFrac));
+                        int aInner = Math.Max(1, (int)Math.Round(72.0 * alphaFrac));
+                        using (Pen pOut = new Pen(Color.FromArgb(aOuter, 255, 255, 255), Math.Max(3.2f, 3.6f * dpi)) { LineJoin = LineJoin.Round })
+                        using (Pen pIn = new Pen(Color.FromArgb(aInner, 255, 255, 255), Math.Max(1.8f, 2.0f * dpi)) { LineJoin = LineJoin.Round })
+                        {
+                            g.DrawPath(pOut, p);
+                            g.DrawPath(pIn, p);
+                        }
+                    }
+                    else
+                    {
+                        int aDrop = Math.Max(1, (int)Math.Round(115.0 * alphaFrac));
+                        int aOuter = Math.Max(1, (int)Math.Round(42.0 * alphaFrac));
+                        int aInner = Math.Max(1, (int)Math.Round(76.0 * alphaFrac));
+                        GraphicsState st = g.Save();
+                        g.TranslateTransform(0f, Math.Max(0.8f, 0.9f * dpi));
+                        using (Brush db = new SolidBrush(Color.FromArgb(aDrop, 0, 0, 0)))
+                            g.FillPath(db, p);
+                        g.Restore(st);
+                        using (Pen pOut = new Pen(Color.FromArgb(aOuter, 0, 0, 0), Math.Max(3.0f, 3.4f * dpi)) { LineJoin = LineJoin.Round })
+                        using (Pen pIn = new Pen(Color.FromArgb(aInner, 0, 0, 0), Math.Max(1.6f, 1.8f * dpi)) { LineJoin = LineJoin.Round })
+                        {
+                            g.DrawPath(pOut, p);
+                            g.DrawPath(pIn, p);
+                        }
+                    }
                 }
                 using (Brush br = new SolidBrush(color))
                     g.FillPath(br, p);
@@ -1389,7 +1570,6 @@ namespace DeskFences
 
             using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.2f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.2f : 10.8f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Brush tb = new SolidBrush(BodyInk(theme)))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
                 string title = monthRect.Width < (int)Math.Round(74 * dpi)
@@ -1397,7 +1577,7 @@ namespace DeskFences
                     : (monthRect.Width < (int)Math.Round(106 * dpi)
                         ? string.Format("{0}.{1:D2}", state.CalendarYear, state.CalendarMonth)
                         : string.Format("{0}年 {1}月", state.CalendarYear, state.CalendarMonth));
-                g.DrawString(title, fMonth, tb, monthRect, sfLeft);
+                DrawGlassText(g, title, fMonth, BodyInk(theme), monthRect, sfLeft, theme, dpi, 1.05f);
 
                 if (renderTodayBtn)
                     DrawPillButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, true, showTodayBtn && IsHovered(state, "cal_today"), dpi, false, state.CalTodayAlpha);
@@ -1503,10 +1683,9 @@ namespace DeskFences
                 Color weekendCol = ReadableAccent(theme.AccentColor, theme);
                 for (int c = 0; c < 7; c++)
                 {
-                    // Sunday (0) & Saturday (6) weekend accent
-                    Color wc = (c == 0 || c == 6) ? Color.FromArgb(215, weekendCol) : MutedInk(theme, 155);
-                    using (Brush wb = new SolidBrush(wc))
-                        g.DrawString(WeekHeaders[c], fWeek, wb, new RectangleF(calArea.X + c * colW, gridTop, colW, weekH), sfC);
+                    // Sunday (0) & Saturday (6) weekend accent with soft glass halo for dark/split wallpaper legibility
+                    Color wc = (c == 0 || c == 6) ? Color.FromArgb(245, weekendCol) : MutedInk(theme, 210);
+                    DrawGlassText(g, WeekHeaders[c], fWeek, wc, new RectangleF(calArea.X + c * colW, gridTop, colW, weekH), sfC, theme, dpi, 1.0f);
                 }
             }
 
@@ -1615,8 +1794,8 @@ namespace DeskFences
                         Color fg = isToday
                             ? AccentOnText(theme.AccentColor)
                             : (!inMonth
-                                ? MutedInk(theme, 82)
-                                : ((col == 0 || col == 6) ? Color.FromArgb(228, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
+                                ? MutedInk(theme, 128)
+                                : ((col == 0 || col == 6) ? Color.FromArgb(236, BodyInk(theme).R, BodyInk(theme).G, BodyInk(theme).B) : BodyInk(theme)));
 
                         string hol = inMonth ? GetSolarHoliday(d.Month, d.Day) : null;
                         int dotSz = cellR.Height < (int)(24 * dpi) ? Math.Max(2, (int)Math.Round(2.4f * dpi)) : Math.Max(3, (int)Math.Round(3.0f * dpi));
@@ -1643,13 +1822,24 @@ namespace DeskFences
                             useBold ? refMidBoldY : refMidRegY,
                             dayRect,
                             fg,
-                            sfPath);
+                            sfPath,
+                            theme,
+                            dpi,
+                            !isToday);
 
                         if (showHoliday && hol != null && !hasEvents)
                         {
-                            Color hc = isToday ? Color.FromArgb(220, fg) : Color.FromArgb(205, ReadableAccent(theme.AccentColor, theme));
-                            using (Brush hbr = new SolidBrush(hc))
-                                g.DrawString(hol, fSub, hbr, new RectangleF(cellR.X, cellR.Y + cellR.Height * 0.58f, cellR.Width, cellR.Height * 0.34f), sfC);
+                            Color hc = isToday ? Color.FromArgb(225, fg) : Color.FromArgb(225, ReadableAccent(theme.AccentColor, theme));
+                            RectangleF holR = new RectangleF(cellR.X, cellR.Y + cellR.Height * 0.58f, cellR.Width, cellR.Height * 0.34f);
+                            if (isToday)
+                            {
+                                using (Brush hbr = new SolidBrush(hc))
+                                    g.DrawString(hol, fSub, hbr, holR, sfC);
+                            }
+                            else
+                            {
+                                DrawGlassText(g, hol, fSub, hc, holR, sfC, theme, dpi, 0.9f);
+                            }
                         }
 
                         // Dedicated bottom event dot track (up to 3 color-coded dots: urgent coral / high amber / accent / note)
@@ -1663,15 +1853,15 @@ namespace DeskFences
                                     if (dotColors.Count >= 3) break;
                                     Color c;
                                     if (isToday) c = Color.FromArgb(tr.Item.Done ? 145 : 235, fg);
-                                    else if (tr.Item.Done) c = MutedInk(theme, 110);
-                                    else if (tr.Item.IsOverdue(DateTime.Now) || tr.Item.Priority == 2) c = UrgentCoral;
-                                    else if (tr.Item.Priority == 1 || tr.Item.IsDeadlineSchedule) c = HighAmber;
+                                    else if (tr.Item.Done) c = MutedInk(theme, 120);
+                                    else if (tr.Item.IsOverdue(DateTime.Now) || tr.Item.Priority == 2) c = ReadableAccent(UrgentCoral, theme);
+                                    else if (tr.Item.Priority == 1 || tr.Item.IsDeadlineSchedule) c = ReadableAccent(HighAmber, theme);
                                     else c = ReadableAccent(theme.AccentColor, theme);
                                     dotColors.Add(c);
                                 }
                             }
                             if (hasNote && dotColors.Count < 3)
-                                dotColors.Add(isToday ? Color.FromArgb(215, fg) : CalmEmerald);
+                                dotColors.Add(isToday ? Color.FromArgb(215, fg) : ReadableAccent(CalmEmerald, theme));
 
                             int dotGap = Math.Max(2, (int)Math.Round(2f * dpi));
                             int totalDotW = dotColors.Count * dotSz + (dotColors.Count - 1) * dotGap;
@@ -1757,12 +1947,13 @@ namespace DeskFences
             }
             else
             {
-                Color ringCol = isOverdueRow || it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
+                Color ringBase = isOverdueRow || it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
+                Color ringCol = ReadableAccent(ringBase, theme);
                 using (Pen rp = new Pen(ringCol, Math.Max(1.4f, 1.5f * dpi)))
                     g.DrawEllipse(rp, chkR);
             }
 
-            using (Brush tb = new SolidBrush(it.Done ? MutedInk(theme, 120) : BodyInk(theme)))
+            using (Brush tb = new SolidBrush(it.Done ? MutedInk(theme, 128) : BodyInk(theme)))
                 g.DrawString(it.Text, it.Done ? fRowDone : fRow, tb, txtR, sfL);
 
             if (tagW > 0)
@@ -1770,16 +1961,26 @@ namespace DeskFences
                 bool overdue = isOverdueRow || (!showUndatedBadge && it.IsOverdue(now));
                 bool isDeadlineStyle = !isOverdueRow && !showUndatedBadge && it.IsDeadlineSchedule;
                 Color rawCol = showUndatedBadge
-                    ? MutedInk(theme, 175)
+                    ? MutedInk(theme, 195)
                     : (overdue ? UrgentCoral : (isDeadlineStyle ? HighAmber : theme.AccentColor));
                 Color tFg = it.Done
-                    ? MutedInk(theme, 130)
-                    : (showUndatedBadge ? MutedInk(theme, 175) : ReadableAccent(rawCol, theme));
+                    ? MutedInk(theme, 138)
+                    : (showUndatedBadge ? MutedInk(theme, 200) : ReadableAccent(rawCol, theme));
                 int tagH = Math.Max(17, (int)Math.Round(18.5f * dpi));
                 Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - tagH) / 2), tagW, tagH);
+                Color pillBg = showUndatedBadge
+                    ? SoftPillFill(theme, false)
+                    : (it.Done ? Color.FromArgb(IsLightBody(theme) ? 18 : 30, BodyInk(theme)) : FrostedTagFill(rawCol, theme));
                 using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(tagR, tagR.Height / 2))
-                using (Brush tbg = new SolidBrush(showUndatedBadge ? SoftPillFill(theme, false) : Color.FromArgb(IsLightBody(theme) ? 26 : 54, rawCol)))
+                using (Brush tbg = new SolidBrush(pillBg))
+                {
                     g.FillPath(tbg, tp);
+                    if (!it.Done && !showUndatedBadge)
+                    {
+                        using (Pen tbd = new Pen(Color.FromArgb(IsLightBody(theme) ? 68 : 82, tFg), 1f))
+                            g.DrawPath(tbd, tp);
+                    }
+                }
                 using (Brush tf = new SolidBrush(tFg))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
                     g.DrawString(timeTag, fTag, tf, tagR, sfC);
@@ -2166,7 +2367,7 @@ namespace DeskFences
                             {
                                 string secLabel = "已逾期";
                                 Color secCol = ReadableAccent(UrgentCoral, theme);
-                                using (Brush sb = new SolidBrush(Color.FromArgb(220, secCol)))
+                                using (Brush sb = new SolidBrush(Color.FromArgb(238, secCol)))
                                     g.DrawString(secLabel, fSec, sb, sr, sfL);
                                 int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
                                 int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
@@ -2193,7 +2394,7 @@ namespace DeskFences
                             {
                                 string secLabel = "截止前完成";
                                 Color secCol = ReadableAccent(HighAmber, theme);
-                                using (Brush sb = new SolidBrush(Color.FromArgb(205, secCol)))
+                                using (Brush sb = new SolidBrush(Color.FromArgb(238, secCol)))
                                     g.DrawString(secLabel, fSec, sb, sr, sfL);
                                 int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
                                 int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
@@ -2221,7 +2422,7 @@ namespace DeskFences
                                 if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
                                 {
                                     string secLabel = "未定日期";
-                                    using (Brush sb = new SolidBrush(MutedInk(theme, 155)))
+                                    using (Brush sb = new SolidBrush(MutedInk(theme, 188)))
                                         g.DrawString(secLabel, fSec, sb, sr, sfL);
                                     int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
                                     int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
@@ -2461,16 +2662,23 @@ namespace DeskFences
                             {
                                 bool overdue = item.IsOverdue(now);
                                 Color rawCol = overdue ? UrgentCoral : (item.IsDeadlineSchedule ? HighAmber : theme.AccentColor);
-                                Color bFg = item.Done ? MutedInk(theme, 128) : ReadableAccent(rawCol, theme);
+                                Color bFg = item.Done ? MutedInk(theme, 134) : ReadableAccent(rawCol, theme);
                                 Color bBg = item.Done
-                                    ? Color.FromArgb(IsLightBody(theme) ? 14 : 26, BodyInk(theme))
-                                    : Color.FromArgb(IsLightBody(theme) ? 24 : 52, rawCol);
+                                    ? Color.FromArgb(IsLightBody(theme) ? 16 : 28, BodyInk(theme))
+                                    : FrostedTagFill(rawCol, theme);
                                 int bh = Math.Max(14, (int)Math.Round(16 * dpi));
                                 int bw = Math.Min(textW, (int)Math.Ceiling(g.MeasureString(badge, fBadge, PointF.Empty, sfM).Width) + Math.Max(10, (int)(12 * dpi)));
                                 Rectangle br = new Rectangle(textX, titleR.Bottom + Math.Max(1, (int)(2 * dpi)), bw, bh);
                                 using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(br, bh / 2))
                                 using (Brush bb = new SolidBrush(bBg))
+                                {
                                     g.FillPath(bb, bp);
+                                    if (!item.Done)
+                                    {
+                                        using (Pen bbd = new Pen(Color.FromArgb(IsLightBody(theme) ? 66 : 80, bFg), 1f))
+                                            g.DrawPath(bbd, bp);
+                                    }
+                                }
                                 using (Brush bf = new SolidBrush(bFg))
                                     g.DrawString(badge, fBadge, bf, br, sfC);
                             }
@@ -2888,8 +3096,7 @@ namespace DeskFences
                     curY += greetH + 2f;
                 }
 
-                using (Brush tb = new SolidBrush(BodyInk(theme)))
-                    g.DrawString(hm, fTime, tb, startX, curY, sfTypo);
+                DrawGlassTextAt(g, hm, fTime, BodyInk(theme), startX, curY, sfTypo, theme, dpi, 1.0f);
 
                 if (showSec)
                 {
@@ -2897,19 +3104,16 @@ namespace DeskFences
                     float hmAscent = fTime.Size * fTime.FontFamily.GetCellAscent(fTime.Style) / Math.Max(1f, fTime.FontFamily.GetEmHeight(fTime.Style));
                     float secAscent = fSec.Size * fSec.FontFamily.GetCellAscent(fSec.Style) / Math.Max(1f, fSec.FontFamily.GetEmHeight(fSec.Style));
                     float secY = curY + (hmAscent - secAscent);
-                    using (Brush sb = new SolidBrush(MutedInk(theme, 138)))
-                        g.DrawString(secStr, fSec, sb, startX + szHm.Width + secGap, secY, sfTypo);
+                    DrawGlassTextAt(g, secStr, fSec, MutedInk(theme, 165), startX + szHm.Width + secGap, secY, sfTypo, theme, dpi, 0.9f);
                 }
 
                 RectangleF dateRect = new RectangleF(mainClockArea.X, curY + szHm.Height + Math.Max(2, 3 * dpi), mainClockArea.Width, dateH);
-                using (Brush db = new SolidBrush(MutedInk(theme, 195)))
-                    g.DrawString(dateStr, fDate, db, dateRect, sfC);
+                DrawGlassText(g, dateStr, fDate, MutedInk(theme, 210), dateRect, sfC, theme, dpi, 0.95f);
 
                 if (showStackedWeek)
                 {
                     RectangleF weekRect = new RectangleF(mainClockArea.X, dateRect.Bottom, mainClockArea.Width, weekH);
-                    using (Brush wb = new SolidBrush(MutedInk(theme, 150)))
-                        g.DrawString(weekShort, fDate, wb, weekRect, sfC);
+                    DrawGlassText(g, weekShort, fDate, MutedInk(theme, 175), weekRect, sfC, theme, dpi, 0.9f);
                 }
             }
 
@@ -3338,9 +3542,8 @@ namespace DeskFences
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
                 DrawPillButton(g, addBtn, tightTop ? "+" : "+ 添加", fBtn, theme, true, IsHovered(state, "cd_add"), dpi);
-                using (Brush mb = new SolidBrush(MutedInk(theme, 175)))
-                    g.DrawString(compactW ? string.Format("{0} 项", data.CountdownItems.Count) : string.Format("共 {0} 个倒数日", data.CountdownItems.Count),
-                        fMeta, mb, new Rectangle(area.X, area.Y, Math.Max(20, addBtn.Left - area.X - 6), topH), sfL);
+                DrawGlassText(g, compactW ? string.Format("{0} 项", data.CountdownItems.Count) : string.Format("共 {0} 个倒数日", data.CountdownItems.Count),
+                    fMeta, MutedInk(theme, 200), new RectangleF(area.X, area.Y, Math.Max(20, addBtn.Left - area.X - 6), topH), sfL, theme, dpi, 0.9f);
             }
 
             int topGap = Math.Max(5, (int)(7 * dpi));
@@ -3880,10 +4083,8 @@ namespace DeskFences
                     var it = rows[i];
                     Rectangle r = new Rectangle(area.X, y, area.Width, rowH);
                     y += rowH + rowGap;
-                    using (Brush lb = new SolidBrush(BodyInk(theme)))
-                        g.DrawString(it.Item1, fL, lb, r, sfL);
-                    using (Brush vb = new SolidBrush(it.Item4))
-                        g.DrawString(it.Item2, fV, vb, r, sfR);
+                    DrawGlassText(g, it.Item1, fL, BodyInk(theme), r, sfL, theme, dpi, 0.95f);
+                    DrawGlassText(g, it.Item2, fV, it.Item4, r, sfR, theme, dpi, 0.95f);
                     DrawMetricBar(g, new Rectangle(r.X, r.Bottom - barH, r.Width, barH), it.Item3, it.Item4, theme);
                 }
             }
@@ -3938,7 +4139,7 @@ namespace DeskFences
                 case "cal_prev":
                 {
                     DateTime d = new DateTime(state.CalendarYear, state.CalendarMonth, 1).AddMonths(-1);
-                    state.CalTodayPendingDurationMs = 360.0;
+                    state.CalTodayPendingDurationMs = 300.0;
                     state.CalendarYear = d.Year;
                     state.CalendarMonth = d.Month;
                     state.CalendarAgendaScrollPx = 0;
@@ -3949,7 +4150,7 @@ namespace DeskFences
                 case "cal_next":
                 {
                     DateTime d = new DateTime(state.CalendarYear, state.CalendarMonth, 1).AddMonths(1);
-                    state.CalTodayPendingDurationMs = 360.0;
+                    state.CalTodayPendingDurationMs = 300.0;
                     state.CalendarYear = d.Year;
                     state.CalendarMonth = d.Month;
                     state.CalendarAgendaScrollPx = 0;

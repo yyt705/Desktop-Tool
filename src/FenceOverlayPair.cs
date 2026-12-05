@@ -4937,18 +4937,52 @@ namespace DeskFences
                         LineAlignment = StringAlignment.Center
                     })
                     {
+                        bool isTranslucentTitle = theme.StyleKind == CardStyleKind.LiquidGlass || theme.StyleKind == CardStyleKind.Win11Acrylic;
                         if (hdrDarkShadow)
                         {
-                            using (Brush sb = new SolidBrush(Color.FromArgb(148, 0, 0, 0)))
-                                g.DrawString(title, useTitleFont, sb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
-                        }
-                        else if (hdrLightHalo || opacityPct <= 15)
-                        {
-                            int haloA = hdrLightHalo ? 132 : (int)Math.Round((15 - opacityPct) / 15.0 * 145.0);
-                            if (haloA > 8)
+                            if (isTranslucentTitle)
                             {
-                                using (Brush hb = new SolidBrush(Color.FromArgb(haloA, 255, 255, 255)))
-                                    g.DrawString(title, useTitleFont, hb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
+                                float d = Math.Max(0.7f, 0.78f * DpiScale);
+                                using (Brush sb = new SolidBrush(Color.FromArgb(46, 0, 0, 0)))
+                                {
+                                    g.DrawString(title, useTitleFont, sb, new RectangleF(titleRect.X - d, titleRect.Y - d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, sb, new RectangleF(titleRect.X + d, titleRect.Y - d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, sb, new RectangleF(titleRect.X - d, titleRect.Y + d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, sb, new RectangleF(titleRect.X + d, titleRect.Y + d, titleRect.Width, titleRect.Height), sf);
+                                }
+                                using (Brush db = new SolidBrush(Color.FromArgb(124, 0, 0, 0)))
+                                    g.DrawString(title, useTitleFont, db, new RectangleF(titleRect.X, titleRect.Y + Math.Max(0.95f, 1.05f * DpiScale), titleRect.Width, titleRect.Height), sf);
+                            }
+                            else
+                            {
+                                using (Brush sb = new SolidBrush(Color.FromArgb(148, 0, 0, 0)))
+                                    g.DrawString(title, useTitleFont, sb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
+                            }
+                        }
+                        else if (isTranslucentTitle || hdrLightHalo || opacityPct <= 15)
+                        {
+                            if (isTranslucentTitle)
+                            {
+                                bool boost = hdrLightHalo || opacityPct <= 20;
+                                float d = Math.Max(0.7f, 0.78f * DpiScale);
+                                using (Brush hb = new SolidBrush(Color.FromArgb(boost ? 52 : 40, 255, 255, 255)))
+                                {
+                                    g.DrawString(title, useTitleFont, hb, new RectangleF(titleRect.X - d, titleRect.Y - d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, hb, new RectangleF(titleRect.X + d, titleRect.Y - d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, hb, new RectangleF(titleRect.X - d, titleRect.Y + d, titleRect.Width, titleRect.Height), sf);
+                                    g.DrawString(title, useTitleFont, hb, new RectangleF(titleRect.X + d, titleRect.Y + d, titleRect.Width, titleRect.Height), sf);
+                                }
+                                using (Brush lb = new SolidBrush(Color.FromArgb(boost ? 48 : 34, 255, 255, 255)))
+                                    g.DrawString(title, useTitleFont, lb, new RectangleF(titleRect.X, titleRect.Y + Math.Max(0.85f, 0.95f * DpiScale), titleRect.Width, titleRect.Height), sf);
+                            }
+                            else
+                            {
+                                int haloA = hdrLightHalo ? 132 : (int)Math.Round((15 - opacityPct) / 15.0 * 145.0);
+                                if (haloA > 8)
+                                {
+                                    using (Brush hb = new SolidBrush(Color.FromArgb(haloA, 255, 255, 255)))
+                                        g.DrawString(title, useTitleFont, hb, new Rectangle(titleRect.X, titleRect.Y + 1, titleRect.Width, titleRect.Height), sf);
+                                }
                             }
                         }
                         using (Brush tb = new SolidBrush(hdrTextColor))

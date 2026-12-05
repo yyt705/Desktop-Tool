@@ -4058,9 +4058,68 @@ namespace DeskFences
                     Check(ovForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|ov_past_single"),
                         "Wide Split Calendar must keep remaining unfinished overdue tasks visible when browsing upcoming dates.");
 
-                    // 6. Synchronized calendar transitions:
-                    //    - Clicking '今天' glides selection, fades '今天' out, AND slides agenda directionally over the EXACT SAME duration!
-                    DateTime farSameMonth = new DateTime(today.Year, today.Month, today.Day >= 16 ? 1 : 28);
+                    // 6. Distance-proportional synchronized calendar transitions:
+                    //    - Adjacent 1-cell clicks feel crisp & snappy (~175ms)
+                    //    - Distant cross-grid moves glide smoothly (~360-620ms, >= 1.9x adjacent duration)
+                    //    - Day highlight glide, '今天' fade-in/out, and directional agenda slide ALWAYS share the EXACT same duration!
+                    double curve1 = DesktopWidgetRenderer.ComputeCalendarDistanceDurationMs(1.0);
+                    double curve3 = DesktopWidgetRenderer.ComputeCalendarDistanceDurationMs(3.0);
+                    double curve6 = DesktopWidgetRenderer.ComputeCalendarDistanceDurationMs(6.0);
+                    Check(curve1 >= 160.0 && curve1 <= 190.0 &&
+                          curve3 >= 300.0 && curve3 <= 350.0 &&
+                          curve6 >= 480.0 && curve6 <= 560.0 &&
+                          curve6 >= curve1 * 2.5,
+                        string.Format("Calendar distance duration curve must scale crisply from adjacent (~175ms) to far (~516ms)! d1={0:F0} d3={1:F0} d6={2:F0}",
+                            curve1, curve3, curve6));
+
+                    // 6a. Adjacent 1-cell move from Today -> crisp ~175ms synchronized transition that settles by 200ms!
+                    DateTime adjDay = ((int)today.DayOfWeek < 6 && today.AddDays(1).Month == today.Month)
+                        ? today.AddDays(1)
+                        : today.AddDays(-1);
+                    ovForm.WidgetState.CalendarYear = today.Year;
+                    ovForm.WidgetState.CalendarMonth = today.Month;
+                    ovForm.WidgetState.SelectedDate = today;
+                    ovForm.WidgetState.CalSelAnimInitialized = false;
+                    ovForm.WidgetState.CalTodayAnimInitialized = false;
+                    ovForm.WidgetState.CalAgendaSlideAnimating = false;
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    var adjHit = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_day" && h.TargetId == adjDay.ToString("yyyy-MM-dd"));
+                    DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
+                        new Point(adjHit.Bounds.Left + adjHit.Bounds.Width / 2, adjHit.Bounds.Top + adjHit.Bounds.Height / 2), false);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    double nearDur = ovForm.WidgetState.CalSelDurationMs;
+                    Check(ovForm.WidgetState.CalSelAnimating && nearDur >= 160.0 && nearDur <= 195.0 &&
+                          Math.Abs(ovForm.WidgetState.CalTodayDurationMs - nearDur) < 0.5 &&
+                          Math.Abs(ovForm.WidgetState.CalAgendaSlideDurationMs - nearDur) < 0.5,
+                        string.Format("Adjacent 1-cell click must use crisp ~175ms duration across all 3 animations! sel={0:F1} today={1:F1} slide={2:F1}",
+                            nearDur, ovForm.WidgetState.CalTodayDurationMs, ovForm.WidgetState.CalAgendaSlideDurationMs));
+                    long afterNearTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.21 * System.Diagnostics.Stopwatch.Frequency);
+                    ovForm.WidgetState.CalSelStartTicks = afterNearTicks;
+                    ovForm.WidgetState.CalTodayStartTicks = afterNearTicks;
+                    ovForm.WidgetState.CalAgendaSlideStartTicks = afterNearTicks;
+                    DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState);
+                    Check(!ovForm.WidgetState.CalSelAnimating && !ovForm.WidgetState.CalTodayAnimating && !ovForm.WidgetState.CalAgendaSlideAnimating,
+                        "Adjacent 1-cell Calendar transition must finish briskly by 210ms (never sluggish!).");
+
+                    // 6b. Distant cross-grid return to Today -> noticeably longer relaxed glide (>= 1.95x adjacent!)
+                    DateTime firstOfCurMo = new DateTime(today.Year, today.Month, 1);
+                    DateTime curGridStart = firstOfCurMo.AddDays(-(int)firstOfCurMo.DayOfWeek);
+                    int todayOff = (int)(today - curGridStart).TotalDays;
+                    int todayCol = todayOff % 7, todayRow = todayOff / 7;
+                    DateTime farSameMonth = firstOfCurMo;
+                    double bestFarDist = -1.0;
+                    int daysInCurMo = DateTime.DaysInMonth(today.Year, today.Month);
+                    for (int candDay = 1; candDay <= daysInCurMo; candDay++)
+                    {
+                        DateTime cand = new DateTime(today.Year, today.Month, candDay);
+                        int cOff = (int)(cand - curGridStart).TotalDays;
+                        double dist = Math.Sqrt(Math.Pow((cOff % 7) - todayCol, 2) + Math.Pow((cOff / 7) - todayRow, 2));
+                        if (dist > bestFarDist) { bestFarDist = dist; farSameMonth = cand; }
+                    }
                     int expectedReturnDir = today > farSameMonth ? 1 : -1;
                     ovForm.WidgetState.CalendarYear = today.Year;
                     ovForm.WidgetState.CalendarMonth = today.Month;
@@ -4080,35 +4139,35 @@ namespace DeskFences
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
 
-                    Check(ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalSelDurationMs >= 360.0 &&
+                    double farDur = ovForm.WidgetState.CalSelDurationMs;
+                    Check(ovForm.WidgetState.CalSelAnimating && farDur >= 355.0 && farDur >= nearDur * 1.95 &&
                           ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 0f) < 0.01f &&
                           ovForm.WidgetState.CalAgendaSlideAnimating && ovForm.WidgetState.CalAgendaSlideDir == expectedReturnDir,
-                        string.Format("Returning to Today must synchronize day glide, Today fade-out, and directional agenda slide! sel={0}({1:F0}ms) todayFade={2} slide={3}(dir={4})",
-                            ovForm.WidgetState.CalSelAnimating, ovForm.WidgetState.CalSelDurationMs,
-                            ovForm.WidgetState.CalTodayAnimating, ovForm.WidgetState.CalAgendaSlideAnimating, ovForm.WidgetState.CalAgendaSlideDir));
-                    Check(Math.Abs(ovForm.WidgetState.CalTodayDurationMs - ovForm.WidgetState.CalSelDurationMs) < 0.5 &&
-                          Math.Abs(ovForm.WidgetState.CalAgendaSlideDurationMs - ovForm.WidgetState.CalSelDurationMs) < 0.5,
+                        string.Format("Distant return to Today must use relaxed distance-proportional duration (>=1.95x adjacent) and synchronize all 3 animations! near={0:F0}ms far={1:F0}ms dist={2:F2} todayFade={3} slide={4}(dir={5})",
+                            nearDur, farDur, bestFarDist, ovForm.WidgetState.CalTodayAnimating, ovForm.WidgetState.CalAgendaSlideAnimating, ovForm.WidgetState.CalAgendaSlideDir));
+                    Check(Math.Abs(ovForm.WidgetState.CalTodayDurationMs - farDur) < 0.5 &&
+                          Math.Abs(ovForm.WidgetState.CalAgendaSlideDurationMs - farDur) < 0.5,
                         string.Format("All three Calendar animations must share the exact same duration! sel={0:F1} today={1:F1} slide={2:F1}",
-                            ovForm.WidgetState.CalSelDurationMs, ovForm.WidgetState.CalTodayDurationMs, ovForm.WidgetState.CalAgendaSlideDurationMs));
+                            farDur, ovForm.WidgetState.CalTodayDurationMs, ovForm.WidgetState.CalAgendaSlideDurationMs));
 
-                    // Simulate 220ms elapsed (past old 200ms snap!) -> all three still smoothly mid-flight!
-                    long midTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.22 * System.Diagnostics.Stopwatch.Frequency);
+                    // Simulate 55% of farDur elapsed -> all three smoothly mid-flight!
+                    long midTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)((farDur * 0.55 / 1000.0) * System.Diagnostics.Stopwatch.Frequency);
                     ovForm.WidgetState.CalSelStartTicks = midTicks;
                     ovForm.WidgetState.CalTodayStartTicks = midTicks;
                     ovForm.WidgetState.CalAgendaSlideStartTicks = midTicks;
                     Check(DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState) &&
                           ovForm.WidgetState.CalSelAnimating && ovForm.WidgetState.CalTodayAnimating && ovForm.WidgetState.CalAgendaSlideAnimating &&
-                          ovForm.WidgetState.CalSelAnimProgress > 0.35f && ovForm.WidgetState.CalSelAnimProgress < 0.85f &&
+                          ovForm.WidgetState.CalSelAnimProgress > 0.40f && ovForm.WidgetState.CalSelAnimProgress < 0.75f &&
                           ovForm.WidgetState.CalTodayAlpha > 0.05f && ovForm.WidgetState.CalTodayAlpha < 0.95f &&
-                          ovForm.WidgetState.CalAgendaSlideProgress > 0.35f && ovForm.WidgetState.CalAgendaSlideProgress < 0.85f,
-                        "At 220ms, day glide, Today fade-out, and agenda slide must ALL remain smoothly mid-flight.");
+                          ovForm.WidgetState.CalAgendaSlideProgress > 0.40f && ovForm.WidgetState.CalAgendaSlideProgress < 0.75f,
+                        "At 55% of far duration, day glide, Today fade-out, and agenda slide must ALL remain smoothly mid-flight.");
                     // Render mid-flight dual-pane slide & fading Today button cleanly
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
 
-                    // Advance past duration -> all three settle simultaneously!
-                    long doneTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                    // Advance past farDur -> all three settle simultaneously!
+                    long doneTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(((farDur + 50.0) / 1000.0) * System.Diagnostics.Stopwatch.Frequency);
                     ovForm.WidgetState.CalSelStartTicks = doneTicks;
                     ovForm.WidgetState.CalTodayStartTicks = doneTicks;
                     ovForm.WidgetState.CalAgendaSlideStartTicks = doneTicks;
@@ -4128,8 +4187,75 @@ namespace DeskFences
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
                     Check(ovForm.WidgetState.CalAgendaSlideAnimating && ovForm.WidgetState.CalAgendaSlideDir == -expectedReturnDir &&
-                          ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 1f) < 0.01f,
+                          ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 1f) < 0.01f &&
+                          Math.Abs(ovForm.WidgetState.CalAgendaSlideDurationMs - ovForm.WidgetState.CalSelDurationMs) < 0.5,
                         "Clicking a date in the opposite chronological direction must reverse agenda slide direction and fade '今天' back in over the exact same duration.");
+
+                    // 7. Translucent glass text legibility: WCAG-deepened ReadableAccent + Windows-style soft feathered glass halo
+                    var lightGlass = FenceTheme.Resolve("liquid_clear");
+                    var darkGlass = FenceTheme.Resolve("liquid_obsidian");
+                    var opaqueCream = FenceTheme.Resolve("brutal_cream");
+                    Check(DesktopWidgetRenderer.UsesGlassTextHalo(lightGlass) &&
+                          DesktopWidgetRenderer.UsesGlassTextHalo(darkGlass) &&
+                          !DesktopWidgetRenderer.UsesGlassTextHalo(opaqueCream),
+                        "Soft adaptive text halo must activate on translucent glass themes and stay disabled on opaque solid themes.");
+
+                    Func<Color, double> calcLum = c => 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
+                    Color deepAmber = DesktopWidgetRenderer.ReadableAccent(Color.FromArgb(234, 154, 28), lightGlass);
+                    Color deepTeal = DesktopWidgetRenderer.ReadableAccent(Color.FromArgb(74, 166, 178), lightGlass);
+                    Color keepBlue = DesktopWidgetRenderer.ReadableAccent(Color.FromArgb(0, 120, 212), lightGlass);
+                    Color darkLiftAmber = DesktopWidgetRenderer.ReadableAccent(Color.FromArgb(234, 154, 28), darkGlass);
+                    Check(calcLum(deepAmber) <= 105.0 && deepAmber.R > deepAmber.G && deepAmber.G > deepAmber.B,
+                        string.Format("HighAmber on light glass must deepen to crisp readable burnt-amber (lum<=105)! Got {0} lum={1:F1}", deepAmber, calcLum(deepAmber)));
+                    Check(calcLum(deepTeal) <= 105.0 && keepBlue == Color.FromArgb(255, 0, 120, 212) && calcLum(darkLiftAmber) >= 180.0,
+                        string.Format("ReadableAccent must deepen bright teal on light glass, preserve deep blue, and lift on dark glass! teal={0}(lum={1:F1}) blue={2} darkAmber={3}",
+                            deepTeal, calcLum(deepTeal), keepBlue, darkLiftAmber));
+
+                    // Pixel verification: dark text over dark ocean band gets luminous frosted halo on LiquidGlass, zero halo on opaque BrutalCream
+                    Color darkOceanBg = Color.FromArgb(255, 36, 52, 72);
+                    double oceanLum = calcLum(darkOceanBg);
+                    int glassBrightHaloPx = 0, opaqueBrightHaloPx = 0;
+                    using (var fSample = new Font("Microsoft YaHei UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (var sfSample = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    {
+                        using (var bmpGlass = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+                        using (var gGlass = Graphics.FromImage(bmpGlass))
+                        {
+                            gGlass.Clear(darkOceanBg);
+                            gGlass.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            DesktopWidgetRenderer.DrawGlassText(gGlass, "2026年 12月", fSample, Color.FromArgb(255, 18, 22, 30), new RectangleF(0, 0, 96, 36), sfSample, lightGlass, 1f);
+                            for (int py = 0; py < 36; py++)
+                                for (int px = 0; px < 96; px++)
+                                    if (calcLum(bmpGlass.GetPixel(px, py)) > oceanLum + 12.0) glassBrightHaloPx++;
+                        }
+                        using (var bmpOpaque = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+                        using (var gOpaque = Graphics.FromImage(bmpOpaque))
+                        {
+                            gOpaque.Clear(darkOceanBg);
+                            gOpaque.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            DesktopWidgetRenderer.DrawGlassText(gOpaque, "2026年 12月", fSample, Color.FromArgb(255, 18, 22, 30), new RectangleF(0, 0, 96, 36), sfSample, opaqueCream, 1f);
+                            for (int py = 0; py < 36; py++)
+                                for (int px = 0; px < 96; px++)
+                                    if (calcLum(bmpOpaque.GetPixel(px, py)) > oceanLum + 12.0) opaqueBrightHaloPx++;
+                        }
+                        // White text on dark glass over bright sky band gets Windows-style soft dark shadow pixels
+                        Color brightSkyBg = Color.FromArgb(255, 226, 232, 238);
+                        double skyLum = calcLum(brightSkyBg);
+                        int darkShadowPx = 0;
+                        using (var bmpDarkGlass = new Bitmap(96, 36, PixelFormat.Format32bppPArgb))
+                        using (var gDark = Graphics.FromImage(bmpDarkGlass))
+                        {
+                            gDark.Clear(brightSkyBg);
+                            gDark.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                            DesktopWidgetRenderer.DrawGlassText(gDark, "2026年 12月", fSample, Color.White, new RectangleF(0, 0, 96, 36), sfSample, darkGlass, 1f);
+                            for (int py = 0; py < 36; py++)
+                                for (int px = 0; px < 96; px++)
+                                    if (calcLum(bmpDarkGlass.GetPixel(px, py)) < skyLum - 18.0) darkShadowPx++;
+                        }
+                        Check(glassBrightHaloPx >= 40 && opaqueBrightHaloPx == 0 && darkShadowPx >= 40,
+                            string.Format("Translucent glass text must emit soft adaptive contrast halo (light halo on dark bg, dark shadow on bright bg) while opaque themes emit zero halo! lightHaloPx={0} opaquePx={1} darkShadowPx={2}",
+                                glassBrightHaloPx, opaqueBrightHaloPx, darkShadowPx));
+                    }
                 }
             }
 
