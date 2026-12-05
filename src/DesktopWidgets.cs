@@ -95,12 +95,22 @@ namespace DeskFences
         public double CalAgendaSlideDurationMs = 360.0;
         public bool CalAgendaSlideAnimating;
 
+        // Smooth directional horizontal slide transition when switching Calendar months (< / > / cross-month Today / out-of-month day)
+        public int CalMonthPrevYear;
+        public int CalMonthPrevMonth;
+        public bool CalMonthHasPrev;
+        public int CalMonthSlideDir; // +1: later month (slides left, new enters from right); -1: earlier month (slides right, new enters from left)
+        public float CalMonthSlideProgress = 1f;
+        public long CalMonthSlideStartTicks;
+        public double CalMonthSlideDurationMs = 320.0;
+        public bool CalMonthSlideAnimating;
+
         public bool HasActiveAnimations
         {
             get
             {
                 return ClockTabAnimating || CalendarAgendaAnimating || CalSelAnimating ||
-                       CalTodayAnimating || CalAgendaSlideAnimating;
+                       CalTodayAnimating || CalAgendaSlideAnimating || CalMonthSlideAnimating;
             }
         }
 
@@ -188,6 +198,20 @@ namespace DeskFences
             CalAgendaSlideProgress = 0f;
             CalAgendaSlideStartTicks = Stopwatch.GetTimestamp();
             CalAgendaSlideAnimating = true;
+        }
+
+        public void StartCalendarMonthSlide(int prevYear, int prevMonth, int newYear, int newMonth, double durationMs)
+        {
+            if (prevYear == newYear && prevMonth == newMonth)
+                return;
+            CalMonthPrevYear = prevYear;
+            CalMonthPrevMonth = prevMonth;
+            CalMonthHasPrev = true;
+            CalMonthSlideDir = (newYear * 12 + newMonth) > (prevYear * 12 + prevMonth) ? 1 : -1;
+            CalMonthSlideDurationMs = Math.Max(140.0, durationMs);
+            CalMonthSlideProgress = 0f;
+            CalMonthSlideStartTicks = Stopwatch.GetTimestamp();
+            CalMonthSlideAnimating = true;
         }
 
         public void StartCalendarSelectionAnimation(int monthKey, float targetCol, float targetRow, bool animate)
@@ -508,13 +532,13 @@ namespace DeskFences
                 // Deepen bright/mid-bright accents (e.g. HighAmber, bright teal/cyan) on light glass so badges
                 // and section headers reliably meet WCAG readability while keeping rich saturated hues.
                 double lum = 0.299 * c.R + 0.587 * c.G + 0.114 * c.B;
-                if (lum > 100.0)
+                if (lum > 98.0)
                 {
                     double r1 = Math.Pow(c.R / 255.0, 1.18);
                     double g1 = Math.Pow(c.G / 255.0, 1.18);
                     double b1 = Math.Pow(c.B / 255.0, 1.18);
                     double lum1 = 255.0 * (0.299 * r1 + 0.587 * g1 + 0.114 * b1);
-                    double scale = lum1 > 1.0 ? Math.Min(1.0, 96.0 / lum1) : 1.0;
+                    double scale = lum1 > 1.0 ? Math.Min(1.0, 86.0 / lum1) : 1.0;
                     int rr = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * r1 * scale)));
                     int gg = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * g1 * scale)));
                     int bb = Math.Max(0, Math.Min(255, (int)Math.Round(255.0 * b1 * scale)));
@@ -560,11 +584,11 @@ namespace DeskFences
             {
                 bool darkInk = IsLightBody(theme);
                 float scale = (color.A / 255f) * Math.Max(0f, Math.Min(1.5f, haloStrength));
-                float d = Math.Max(0.7f, 0.78f * dpi);
+                float d = Math.Max(0.65f, 0.70f * dpi);
                 if (darkInk)
                 {
-                    int aDiag = Math.Max(1, Math.Min(160, (int)Math.Round(42.0 * scale)));
-                    int aDrop = Math.Max(1, Math.Min(160, (int)Math.Round(38.0 * scale)));
+                    int aDiag = Math.Max(1, Math.Min(160, (int)Math.Round(36.0 * scale)));
+                    int aDrop = Math.Max(1, Math.Min(160, (int)Math.Round(34.0 * scale)));
                     using (Brush hb = new SolidBrush(Color.FromArgb(aDiag, 255, 255, 255)))
                     {
                         g.DrawString(text, font, hb, new RectangleF(rect.X - d, rect.Y - d, rect.Width, rect.Height), sf);
@@ -573,7 +597,7 @@ namespace DeskFences
                         g.DrawString(text, font, hb, new RectangleF(rect.X + d, rect.Y + d, rect.Width, rect.Height), sf);
                     }
                     using (Brush lb = new SolidBrush(Color.FromArgb(aDrop, 255, 255, 255)))
-                        g.DrawString(text, font, lb, new RectangleF(rect.X, rect.Y + Math.Max(0.85f, 0.95f * dpi), rect.Width, rect.Height), sf);
+                        g.DrawString(text, font, lb, new RectangleF(rect.X, rect.Y + Math.Max(0.8f, 0.9f * dpi), rect.Width, rect.Height), sf);
                 }
                 else
                 {
@@ -707,9 +731,12 @@ namespace DeskFences
             }
             if (state != null)
             {
+                int monthDiff = Math.Abs((targetYear * 12 + targetMonth) - (state.CalendarYear * 12 + state.CalendarMonth));
                 double daySpan = Math.Abs((targetDate.Date - state.SelectedDate.Date).TotalDays);
+                if (monthDiff > 0 && daySpan < 0.5)
+                    return Math.Min(480.0, 290.0 + Math.Pow(monthDiff, 0.7) * 55.0);
                 if (daySpan <= 6.0)
-                    return ComputeCalendarDistanceDurationMs(Math.Max(1.0, Math.Min(3.0, daySpan)));
+                    return ComputeCalendarDistanceDurationMs(Math.Max(monthDiff > 0 ? 1.8 : 1.0, Math.Min(3.5, daySpan)));
                 double equivCells = Math.Min(7.5, 4.0 + Math.Pow(Math.Max(1.0, daySpan / 14.0), 0.55) * 1.35);
                 return ComputeCalendarDistanceDurationMs(equivCells);
             }
@@ -809,6 +836,23 @@ namespace DeskFences
                 else
                 {
                     state.CalAgendaSlideProgress = (float)Math.Max(0.0, Math.Min(1.0, elapsedMs / slideDurMs));
+                    anyActive = true;
+                }
+            }
+
+            if (state.CalMonthSlideAnimating)
+            {
+                double monthDurMs = Math.Max(140.0, state.CalMonthSlideDurationMs);
+                double elapsedMs = (nowTicks - state.CalMonthSlideStartTicks) * 1000.0 / Stopwatch.Frequency;
+                if (elapsedMs >= monthDurMs)
+                {
+                    state.CalMonthSlideProgress = 1f;
+                    state.CalMonthSlideAnimating = false;
+                    state.CalMonthHasPrev = false;
+                }
+                else
+                {
+                    state.CalMonthSlideProgress = (float)Math.Max(0.0, Math.Min(1.0, elapsedMs / monthDurMs));
                     anyActive = true;
                 }
             }
@@ -1572,12 +1616,39 @@ namespace DeskFences
             using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.2f : 10.8f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
-                string title = monthRect.Width < (int)Math.Round(74 * dpi)
-                    ? string.Format("{0}/{1:D2}", state.CalendarYear % 100, state.CalendarMonth)
-                    : (monthRect.Width < (int)Math.Round(106 * dpi)
-                        ? string.Format("{0}.{1:D2}", state.CalendarYear, state.CalendarMonth)
-                        : string.Format("{0}年 {1}月", state.CalendarYear, state.CalendarMonth));
-                DrawGlassText(g, title, fMonth, BodyInk(theme), monthRect, sfLeft, theme, dpi, 1.05f);
+                string curTitle = FormatCalendarMonthTitle(state.CalendarYear, state.CalendarMonth, monthRect.Width, dpi);
+                if (state.CalMonthSlideAnimating && state.CalMonthHasPrev && monthRect.Width >= 20)
+                {
+                    double mEase = EvalCalendarSmoothEase(state.CalMonthSlideProgress);
+                    float tTravel = Math.Min(monthRect.Width * 0.35f, 22f * dpi);
+                    int mDir = state.CalMonthSlideDir >= 0 ? 1 : -1;
+                    float tOldOff = (float)(-mDir * tTravel * mEase);
+                    float tNewOff = (float)(mDir * tTravel * (1.0 - mEase));
+                    float tOldA = (float)Math.Max(0.0, Math.Min(1.0, 1.0 - mEase * 1.55));
+                    float tNewA = (float)Math.Max(0.0, Math.Min(1.0, (mEase - 0.08) / 0.70));
+                    string prevTitle = FormatCalendarMonthTitle(state.CalMonthPrevYear, state.CalMonthPrevMonth, monthRect.Width, dpi);
+                    Color baseInk = BodyInk(theme);
+                    GraphicsState tClip = g.Save();
+                    try
+                    {
+                        g.SetClip(monthRect, CombineMode.Intersect);
+                        if (tOldA > 0.03f)
+                        {
+                            Color oldCol = Color.FromArgb(Math.Max(1, (int)Math.Round(baseInk.A * tOldA)), baseInk);
+                            DrawGlassText(g, prevTitle, fMonth, oldCol, new RectangleF(monthRect.X + tOldOff, monthRect.Y, monthRect.Width, monthRect.Height), sfLeft, theme, dpi, 1.05f);
+                        }
+                        if (tNewA > 0.03f)
+                        {
+                            Color newCol = Color.FromArgb(Math.Max(1, (int)Math.Round(baseInk.A * tNewA)), baseInk);
+                            DrawGlassText(g, curTitle, fMonth, newCol, new RectangleF(monthRect.X + tNewOff, monthRect.Y, monthRect.Width, monthRect.Height), sfLeft, theme, dpi, 1.05f);
+                        }
+                    }
+                    finally { g.Restore(tClip); }
+                }
+                else
+                {
+                    DrawGlassText(g, curTitle, fMonth, BodyInk(theme), monthRect, sfLeft, theme, dpi, 1.05f);
+                }
 
                 if (renderTodayBtn)
                     DrawPillButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, true, showTodayBtn && IsHovered(state, "cal_today"), dpi, false, state.CalTodayAlpha);
@@ -1681,25 +1752,162 @@ namespace DeskFences
             using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
             {
                 Color weekendCol = ReadableAccent(theme.AccentColor, theme);
+                bool glassWeekendPill = UsesGlassTextHalo(theme);
                 for (int c = 0; c < 7; c++)
                 {
-                    // Sunday (0) & Saturday (6) weekend accent with soft glass halo for dark/split wallpaper legibility
-                    Color wc = (c == 0 || c == 6) ? Color.FromArgb(245, weekendCol) : MutedInk(theme, 210);
-                    DrawGlassText(g, WeekHeaders[c], fWeek, wc, new RectangleF(calArea.X + c * colW, gridTop, colW, weekH), sfC, theme, dpi, 1.0f);
+                    RectangleF cellHdrR = new RectangleF(calArea.X + c * colW, gridTop, colW, weekH);
+                    if (c == 0 || c == 6)
+                    {
+                        if (glassWeekendPill)
+                        {
+                            // Frosted accent micro-capsule guarantees high contrast for "日"/"六" even when the accent hue
+                            // matches the underlying wallpaper band (e.g., Windows auto-accent over blue-teal ocean).
+                            int pillH = Math.Max(14, weekH - 1);
+                            int pillW = Math.Max(pillH + (int)Math.Round(4 * dpi), Math.Min((int)Math.Floor(colW) - 3, (int)Math.Round(24 * dpi)));
+                            Rectangle pillR = new Rectangle(
+                                (int)Math.Round(cellHdrR.X + (cellHdrR.Width - pillW) * 0.5f),
+                                gridTop + (weekH - pillH) / 2,
+                                pillW,
+                                pillH);
+                            Color pillFill = IsLightBody(theme)
+                                ? Color.FromArgb(186,
+                                    Math.Min(255, (int)Math.Round(255.0 * 0.86 + theme.AccentColor.R * 0.14)),
+                                    Math.Min(255, (int)Math.Round(255.0 * 0.86 + theme.AccentColor.G * 0.14)),
+                                    Math.Min(255, (int)Math.Round(255.0 * 0.86 + theme.AccentColor.B * 0.14)))
+                                : Color.FromArgb(68, theme.AccentColor);
+                            Color pillBorder = Color.FromArgb(IsLightBody(theme) ? 68 : 92, weekendCol);
+                            using (GraphicsPath wp = FenceChromeForm.CreateRoundRectPath(pillR, pillR.Height / 2))
+                            using (Brush wbg = new SolidBrush(pillFill))
+                            using (Pen wbd = new Pen(pillBorder, 1f))
+                            {
+                                g.FillPath(wbg, wp);
+                                g.DrawPath(wbd, wp);
+                            }
+                            using (Brush wb = new SolidBrush(weekendCol))
+                                g.DrawString(WeekHeaders[c], fWeek, wb, new RectangleF(pillR.X, pillR.Y, pillR.Width, pillR.Height), sfC);
+                        }
+                        else
+                        {
+                            using (Brush wb = new SolidBrush(Color.FromArgb(245, weekendCol)))
+                                g.DrawString(WeekHeaders[c], fWeek, wb, cellHdrR, sfC);
+                        }
+                    }
+                    else
+                    {
+                        DrawGlassText(g, WeekHeaders[c], fWeek, MutedInk(theme, 224), cellHdrR, sfC, theme, dpi, 1.0f);
+                    }
                 }
             }
 
+            Rectangle gridRect = new Rectangle(calArea.X, gridTop + weekH, Math.Max(28, calArea.Width), Math.Max(48, gridH));
+            if (state.CalMonthSlideAnimating && state.CalMonthHasPrev && gridRect.Width >= 28 && gridRect.Height >= 28)
+            {
+                // Synchronized directional horizontal slide transition between outgoing & incoming month grids:
+                // - Later month  (+1): outgoing month slides left & fades out; incoming enters from right & fades in.
+                // - Earlier month (-1): outgoing month slides right & fades out; incoming enters from left & fades in.
+                double mEase = EvalCalendarSmoothEase(state.CalMonthSlideProgress);
+                float mTravel = gridRect.Width * 0.86f;
+                int mDir = state.CalMonthSlideDir >= 0 ? 1 : -1;
+                float mOldOffX = (float)(-mDir * mTravel * mEase);
+                float mNewOffX = (float)(mDir * mTravel * (1.0 - mEase));
+                float mOldAlpha = (float)Math.Max(0.0, Math.Min(1.0, 1.0 - mEase * 1.45));
+                float mNewAlpha = (float)Math.Max(0.0, Math.Min(1.0, (mEase - 0.06) / 0.70));
+
+                GraphicsState gridClip = g.Save();
+                try
+                {
+                    g.SetClip(gridRect, CombineMode.Intersect);
+                    if (mOldAlpha > 0.02f)
+                    {
+                        using (var oldBmp = new Bitmap(gridRect.Width, gridRect.Height, PixelFormat.Format32bppPArgb))
+                        using (var oldG = Graphics.FromImage(oldBmp))
+                        using (var ia = new ImageAttributes())
+                        {
+                            oldG.Clear(Color.Transparent);
+                            oldG.SmoothingMode = SmoothingMode.AntiAlias;
+                            oldG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                            oldG.TranslateTransform(-gridRect.X, -gridRect.Y);
+                            DrawCalendarMonthGrid(oldG, data, gridRect, state.CalMonthPrevYear, state.CalMonthPrevMonth, today, theme, dpi, state, false, true, allFences, widgetStore);
+                            var cm = new ColorMatrix { Matrix33 = mOldAlpha };
+                            ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                            g.DrawImage(oldBmp,
+                                new Rectangle((int)Math.Round(gridRect.X + mOldOffX), gridRect.Y, gridRect.Width, gridRect.Height),
+                                0, 0, gridRect.Width, gridRect.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                    using (var newBmp = new Bitmap(gridRect.Width, gridRect.Height, PixelFormat.Format32bppPArgb))
+                    using (var newG = Graphics.FromImage(newBmp))
+                    using (var ia = new ImageAttributes())
+                    {
+                        newG.Clear(Color.Transparent);
+                        newG.SmoothingMode = SmoothingMode.AntiAlias;
+                        newG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                        newG.TranslateTransform(-gridRect.X, -gridRect.Y);
+                        DrawCalendarMonthGrid(newG, data, gridRect, state.CalendarYear, state.CalendarMonth, today, theme, dpi, state, true, false, allFences, widgetStore);
+                        if (mNewAlpha > 0.015f)
+                        {
+                            var cm = new ColorMatrix { Matrix33 = mNewAlpha };
+                            ia.SetColorMatrix(cm, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                            g.DrawImage(newBmp,
+                                new Rectangle((int)Math.Round(gridRect.X + mNewOffX), gridRect.Y, gridRect.Width, gridRect.Height),
+                                0, 0, gridRect.Width, gridRect.Height, GraphicsUnit.Pixel, ia);
+                        }
+                    }
+                }
+                finally { g.Restore(gridClip); }
+            }
+            else
+            {
+                DrawCalendarMonthGrid(g, data, gridRect, state.CalendarYear, state.CalendarMonth, today, theme, dpi, state, true, false, allFences, widgetStore);
+            }
+
+            // Render Integrated Agenda Panel (Scheduled Todos + Undated Todos + Calendar Notes!)
+            Rectangle agendaR = splitLayout
+                ? new Rectangle(calArea.Right + splitGap, area.Y, Math.Max(80, area.Right - calArea.Right - splitGap), area.Height)
+                : (agendaH > 0 ? new Rectangle(area.X, area.Bottom - agendaH, area.Width, agendaH) : Rectangle.Empty);
+
+            if (!agendaR.IsEmpty)
+                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos, overdueTodos, undatedTodos, splitLayout, autoShowUndatedInStacked, allFences, widgetStore);
+        }
+
+        private static string FormatCalendarMonthTitle(int year, int month, int availW, float dpi)
+        {
+            if (availW < (int)Math.Round(74 * dpi))
+                return string.Format("{0}/{1:D2}", year % 100, month);
+            if (availW < (int)Math.Round(106 * dpi))
+                return string.Format("{0}.{1:D2}", year, month);
+            return string.Format("{0}年 {1}月", year, month);
+        }
+
+        private static void DrawCalendarMonthGrid(
+            Graphics g,
+            WidgetCardData data,
+            Rectangle gridRect,
+            int displayYear,
+            int displayMonth,
+            DateTime today,
+            FenceTheme theme,
+            float dpi,
+            WidgetRuntimeState state,
+            bool registerHits,
+            bool isOutgoingPrev,
+            IList<FenceConfig> allFences,
+            WidgetStoreData widgetStore)
+        {
+            float colW = gridRect.Width / 7f;
+            float rowH = gridRect.Height / 6f;
+
             // Sunday-to-Saturday week grid (Sunday = column 0, Saturday = column 6)
-            DateTime firstOfMonth = new DateTime(state.CalendarYear, state.CalendarMonth, 1);
+            DateTime firstOfMonth = new DateTime(displayYear, displayMonth, 1);
             int startDow = (int)firstOfMonth.DayOfWeek;
             DateTime gridStart = firstOfMonth.AddDays(-startDow);
             var monthTodoMap = BuildMonthTodoIndex(allFences, gridStart, 42, widgetStore);
 
-            // Smooth 60 FPS gliding selection highlight inside the visible month grid
-            int monthKey = state.CalendarYear * 100 + state.CalendarMonth;
-            int selOffsetDays = (int)(state.SelectedDate.Date - gridStart.Date).TotalDays;
+            int monthKey = displayYear * 100 + displayMonth;
+            DateTime selRefDate = (isOutgoingPrev && state.CalAgendaHasPrevDate) ? state.CalAgendaPrevDate.Date : state.SelectedDate.Date;
+            int selOffsetDays = (int)(selRefDate - gridStart.Date).TotalDays;
             bool hasVisibleSel = selOffsetDays >= 0 && selOffsetDays < 42;
-            if (hasVisibleSel)
+            if (!isOutgoingPrev && hasVisibleSel)
             {
                 int selCol = selOffsetDays % 7;
                 int selRow = selOffsetDays / 7;
@@ -1713,17 +1921,20 @@ namespace DeskFences
                 }
             }
 
-            if (hasVisibleSel && !state.CalendarShowUndated && (state.SelectedDate.Date != today || state.CalSelAnimating))
+            if (hasVisibleSel && !state.CalendarShowUndated &&
+                (selRefDate != today || (!isOutgoingPrev && state.CalSelAnimating)))
             {
+                float drawSelCol = isOutgoingPrev ? (selOffsetDays % 7) : state.CalSelCurCol;
+                float drawSelRow = isOutgoingPrev ? (selOffsetDays / 7) : state.CalSelCurRow;
                 // When gliding back into Today's solid accent cell, softly melt the outline out over the final 35% of landing
-                float landFade = (state.SelectedDate.Date == today && state.CalSelAnimating)
+                float landFade = (!isOutgoingPrev && selRefDate == today && state.CalSelAnimating)
                     ? (float)Math.Max(0.0, Math.Min(1.0, (1.0 - state.CalSelAnimProgress) / 0.35))
                     : 1f;
                 if (landFade > 0.02f)
                 {
                     Rectangle animSelR = new Rectangle(
-                        calArea.X + (int)Math.Round(state.CalSelCurCol * colW) + 1,
-                        gridTop + weekH + (int)Math.Round(state.CalSelCurRow * rowH) + 1,
+                        gridRect.X + (int)Math.Round(drawSelCol * colW) + 1,
+                        gridRect.Y + (int)Math.Round(drawSelRow * rowH) + 1,
                         Math.Max(8, (int)Math.Floor(colW) - 2),
                         Math.Max(8, (int)Math.Floor(rowH) - 2));
                     int selRad = Math.Max(4, Math.Min(animSelR.Width, animSelR.Height) / 3);
@@ -1761,21 +1972,21 @@ namespace DeskFences
                         DateTime d = cursor;
                         cursor = cursor.AddDays(1);
                         string dateKey = d.ToString("yyyy-MM-dd");
-                        bool inMonth = d.Month == state.CalendarMonth && d.Year == state.CalendarYear;
+                        bool inMonth = d.Month == displayMonth && d.Year == displayYear;
                         bool isToday = d == today;
-                        bool isSelected = !state.CalendarShowUndated && d == state.SelectedDate;
+                        bool isSelected = !state.CalendarShowUndated && d == selRefDate;
                         bool hasNote = data.CalendarNotes.ContainsKey(dateKey);
                         List<LinkedTodoRef> dayTodos;
                         bool hasTodos = monthTodoMap.TryGetValue(dateKey, out dayTodos) && dayTodos.Count > 0;
                         bool hasEvents = hasNote || hasTodos;
-                        bool hov = IsHovered(state, "cal_day", dateKey);
+                        bool hov = !isOutgoingPrev && IsHovered(state, "cal_day", dateKey);
 
                         Rectangle cellR = new Rectangle(
-                            calArea.X + (int)Math.Floor(col * colW) + 1,
-                            gridTop + weekH + (int)Math.Floor(row * rowH) + 1,
+                            gridRect.X + (int)Math.Floor(col * colW) + 1,
+                            gridRect.Y + (int)Math.Floor(row * rowH) + 1,
                             Math.Max(8, (int)Math.Floor(colW) - 2),
                             Math.Max(8, (int)Math.Floor(rowH) - 2));
-                        AddHit(state, cellR, "cal_day", dateKey);
+                        if (registerHits) AddHit(state, cellR, "cal_day", dateKey);
 
                         int rad = Math.Max(4, Math.Min(cellR.Width, cellR.Height) / 3);
                         if (isToday)
@@ -1875,14 +2086,6 @@ namespace DeskFences
                     }
                 }
             }
-
-            // Render Integrated Agenda Panel (Scheduled Todos + Undated Todos + Calendar Notes!)
-            Rectangle agendaR = splitLayout
-                ? new Rectangle(calArea.Right + splitGap, area.Y, Math.Max(80, area.Right - calArea.Right - splitGap), area.Height)
-                : (agendaH > 0 ? new Rectangle(area.X, area.Bottom - agendaH, area.Width, agendaH) : Rectangle.Empty);
-
-            if (!agendaR.IsEmpty)
-                DrawCalendarAgendaPanel(g, data, agendaR, theme, dpi, state, selDay, selKey, selHasNote, selNoteText, selTodos, overdueTodos, undatedTodos, splitLayout, autoShowUndatedInStacked, allFences, widgetStore);
         }
 
         private static void DrawCalendarAgendaTodoRow(
@@ -2009,6 +2212,53 @@ namespace DeskFences
             state.CalendarAgendaRect = panelR;
             DrawSurfaceTile(g, panelR, theme, dpi, false, 8);
 
+            // Compute stationary chrome geometry ONCE so the "+ 待办" button and divider stay rock-solid
+            // while ONLY the date title and todo rows slide smoothly left/right!
+            int padX = Math.Max(7, (int)Math.Round(9 * dpi));
+            int padY = Math.Max(4, (int)Math.Round(5 * dpi));
+            bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
+            bool compactStrip = panelR.Height < (int)Math.Round(50 * dpi);
+            int undatedCount = undatedTodos != null ? undatedTodos.Count : 0;
+            bool undatedOnly = state.CalendarShowUndated && undatedCount > 0;
+            string addTargetKey = (!compactStrip && undatedOnly) ? "__undated__" : selKey;
+
+            Rectangle addBtnRect;
+            Rectangle slideHeaderClip;
+            Rectangle slideListClip = Rectangle.Empty;
+            int divY = 0;
+            if (compactStrip)
+            {
+                int btnHStrip = Math.Max(22, Math.Min(panelR.Height - 6, (int)Math.Round(24 * dpi)));
+                int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
+                int gapStrip = Math.Max(5, (int)Math.Round(6 * dpi));
+                int addWStrip = narrowPanel ? Math.Max(46, (int)Math.Round(50 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
+                addBtnRect = new Rectangle(panelR.Right - padX - addWStrip, btnYStrip, addWStrip, btnHStrip);
+                slideHeaderClip = new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, addBtnRect.Left - gapStrip - (panelR.X + padX)), panelR.Height);
+            }
+            else
+            {
+                int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
+                int hdrY = panelR.Y + padY;
+                int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
+                int btnGap = Math.Max(5, (int)Math.Round(6 * dpi));
+                int addTodoBtnW = narrowPanel ? Math.Max(48, (int)Math.Round(52 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
+                addBtnRect = new Rectangle(panelR.Right - padX - addTodoBtnW, hdrY + (hdrH - btnH) / 2, addTodoBtnW, btnH);
+                slideHeaderClip = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, addBtnRect.Left - btnGap - (panelR.X + padX)), hdrH);
+                divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(3f * dpi));
+                slideListClip = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
+                    Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
+            }
+
+            // Always draw stationary "+ 待办" button (and divider in full mode) directly onto g — NEVER slides or fades!
+            AddHit(state, addBtnRect, "cal_add_todo", addTargetKey);
+            using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+                DrawPillButton(g, addBtnRect, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
+            if (!compactStrip)
+            {
+                using (Pen dp = new Pen(SubtleHairline(theme), 1f))
+                    g.DrawLine(dp, panelR.X + padX, divY, panelR.Right - padX, divY);
+            }
+
             if (!state.CalAgendaSlideAnimating || !state.CalAgendaHasPrevDate || panelR.Width < 16 || panelR.Height < 16)
             {
                 DrawCalendarAgendaInnerContent(g, data, panelR, theme, dpi, state, sel, selKey, hasNote, noteText,
@@ -2016,7 +2266,8 @@ namespace DeskFences
                 return;
             }
 
-            // Synchronized directional horizontal slide transition inside the rounded agenda container:
+            // Synchronized directional horizontal slide transition ONLY for the date label + todo content:
+            // - "+ 待办" button & divider stay 100% stationary!
             // - Later date  (+1): outgoing date slides left & fades out; incoming date enters from right & fades in.
             // - Earlier date (-1): outgoing date slides right & fades out; incoming date enters from left & fades in.
             double ease = EvalCalendarSmoothEase(state.CalAgendaSlideProgress);
@@ -2027,14 +2278,14 @@ namespace DeskFences
             float oldAlpha = (float)Math.Max(0.0, Math.Min(1.0, 1.0 - ease * 1.45));
             float newAlpha = (float)Math.Max(0.0, Math.Min(1.0, (ease - 0.08) / 0.72));
 
-            Rectangle clipRect = new Rectangle(panelR.X + 1, panelR.Y + 1, Math.Max(2, panelR.Width - 3), Math.Max(2, panelR.Height - 3));
-            int clipRad = Math.Max(3, (int)Math.Round(7 * dpi));
             GraphicsState outerSaved = g.Save();
             try
             {
-                using (GraphicsPath clipPath = FenceChromeForm.CreateRoundRectPath(clipRect, clipRad))
+                using (Region slideClip = new Region(slideHeaderClip))
                 {
-                    g.SetClip(clipPath, CombineMode.Intersect);
+                    if (!slideListClip.IsEmpty)
+                        slideClip.Union(slideListClip);
+                    g.SetClip(slideClip, CombineMode.Intersect);
 
                     // 1. Outgoing date pane (pure visual, dummy state so it never pollutes real HitRegions or scroll!)
                     if (oldAlpha > 0.02f)
@@ -2150,15 +2401,12 @@ namespace DeskFences
             bool narrowPanel = panelR.Width < (int)Math.Round(198 * dpi);
 
             // Compact single-line action strip (used for empty non-Today dates or compact-height cards -> ZERO wasted blank area!)
+            // Note: stationary "+ 待办" button & divider are rendered by DrawCalendarAgendaPanel so they NEVER slide!
             if (panelR.Height < (int)Math.Round(50 * dpi))
             {
-                int btnHStrip = Math.Max(22, Math.Min(panelR.Height - 6, (int)Math.Round(24 * dpi)));
-                int btnYStrip = panelR.Y + (panelR.Height - btnHStrip) / 2;
                 int gapStrip = Math.Max(5, (int)Math.Round(6 * dpi));
                 int addWStrip = narrowPanel ? Math.Max(46, (int)Math.Round(50 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-
-                Rectangle addBtnStrip = new Rectangle(panelR.Right - padX - addWStrip, btnYStrip, addWStrip, btnHStrip);
-                AddHit(state, addBtnStrip, "cal_add_todo", selKey);
+                int addBtnLeft = panelR.Right - padX - addWStrip;
 
                 string summary;
                 bool hasStripAlert = false;
@@ -2183,48 +2431,33 @@ namespace DeskFences
                 else
                     summary = narrowPanel ? sel.ToString("M月d日") : dateLbl;
 
-                int textRight = addBtnStrip.Left - gapStrip;
+                int textRight = addBtnLeft - gapStrip;
                 bool hasStripContent = dayTotalCount > 0 || showOverdueSection;
                 Color stripInk = hasStripAlert ? ReadableAccent(UrgentCoral, theme) : (hasStripContent ? BodyInk(theme) : MutedInk(theme, 168));
                 using (Font fn = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.2f) * dpi), hasStripContent ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush fb = new SolidBrush(stripInk))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
-                {
                     g.DrawString(summary, fn, fb, new Rectangle(panelR.X + padX, panelR.Y, Math.Max(16, textRight - (panelR.X + padX)), panelR.Height), sfL);
-                    DrawPillButton(g, addBtnStrip, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", selKey), dpi);
-                }
                 return;
             }
 
-            // Full Agenda Header + Scrollable Items (clean date title with NO parenthesized count + prominent "+ 待办" button)
+            // Full Agenda Header Date Label + Scrollable Items ("+ 待办" button & divider drawn stationary by DrawCalendarAgendaPanel!)
             int hdrH = Math.Max(23, (int)Math.Round(25 * dpi));
             int hdrY = panelR.Y + padY;
-            int btnH = Math.Max(22, (int)Math.Round(24 * dpi));
             int btnGap = Math.Max(5, (int)Math.Round(6 * dpi));
             int addTodoBtnW = narrowPanel ? Math.Max(48, (int)Math.Round(52 * dpi)) : Math.Max(58, (int)Math.Round(64 * dpi));
-
-            Rectangle addTodoBtn = new Rectangle(panelR.Right - padX - addTodoBtnW, hdrY + (hdrH - btnH) / 2, addTodoBtnW, btnH);
-            string addTargetKey = undatedOnly ? "__undated__" : selKey;
-            AddHit(state, addTodoBtn, "cal_add_todo", addTargetKey);
+            int leftLimit = (panelR.Right - padX - addTodoBtnW) - btnGap;
 
             using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
-                int leftLimit = addTodoBtn.Left - btnGap;
                 Rectangle dateR = new Rectangle(panelR.X + padX, hdrY, Math.Max(30, leftLimit - (panelR.X + padX)), hdrH);
                 string hdrText = undatedOnly ? "未定日期" : dateLbl;
-
                 using (Brush hb = new SolidBrush(BodyInk(theme)))
                     g.DrawString(hdrText, fHdr, hb, dateR, sfL);
-
-                DrawPillButton(g, addTodoBtn, narrowPanel ? "+待办" : "+ 待办", fAction, theme, true, IsHovered(state, "cal_add_todo", addTargetKey), dpi);
             }
 
             int divY = hdrY + hdrH + Math.Max(2, (int)Math.Round(3f * dpi));
-            using (Pen dp = new Pen(SubtleHairline(theme), 1f))
-                g.DrawLine(dp, panelR.X + padX, divY, panelR.Right - padX, divY);
 
             Rectangle listR = new Rectangle(panelR.X + padX, divY + Math.Max(2, (int)Math.Round(2.5f * dpi)),
                 Math.Max(20, panelR.Width - padX * 2), Math.Max(14, panelR.Bottom - divY - padY - 1));
@@ -4138,8 +4371,11 @@ namespace DeskFences
             {
                 case "cal_prev":
                 {
-                    DateTime d = new DateTime(state.CalendarYear, state.CalendarMonth, 1).AddMonths(-1);
-                    state.CalTodayPendingDurationMs = 300.0;
+                    int prevY = state.CalendarYear, prevM = state.CalendarMonth;
+                    DateTime d = new DateTime(prevY, prevM, 1).AddMonths(-1);
+                    const double monthDur = 320.0;
+                    state.StartCalendarMonthSlide(prevY, prevM, d.Year, d.Month, monthDur);
+                    state.CalTodayPendingDurationMs = monthDur;
                     state.CalendarYear = d.Year;
                     state.CalendarMonth = d.Month;
                     state.CalendarAgendaScrollPx = 0;
@@ -4149,8 +4385,11 @@ namespace DeskFences
                 }
                 case "cal_next":
                 {
-                    DateTime d = new DateTime(state.CalendarYear, state.CalendarMonth, 1).AddMonths(1);
-                    state.CalTodayPendingDurationMs = 300.0;
+                    int prevY = state.CalendarYear, prevM = state.CalendarMonth;
+                    DateTime d = new DateTime(prevY, prevM, 1).AddMonths(1);
+                    const double monthDur = 320.0;
+                    state.StartCalendarMonthSlide(prevY, prevM, d.Year, d.Month, monthDur);
+                    state.CalTodayPendingDurationMs = monthDur;
                     state.CalendarYear = d.Year;
                     state.CalendarMonth = d.Month;
                     state.CalendarAgendaScrollPx = 0;
@@ -4160,9 +4399,12 @@ namespace DeskFences
                 }
                 case "cal_today":
                 {
+                    int prevY = state.CalendarYear, prevM = state.CalendarMonth;
                     DateTime prevDate = state.SelectedDate.Date;
                     DateTime t = DateTime.Today;
                     double syncDurMs = ComputeCalendarDateTransitionDurationMs(state, t.Year, t.Month, t);
+                    if (prevY != t.Year || prevM != t.Month)
+                        state.StartCalendarMonthSlide(prevY, prevM, t.Year, t.Month, syncDurMs);
                     if (t != prevDate)
                         state.StartCalendarAgendaSlide(prevDate, t, syncDurMs);
                     state.CalendarAgendaDurationMs = syncDurMs;
@@ -4182,9 +4424,12 @@ namespace DeskFences
                     DateTime parsed;
                     if (DateTime.TryParse(hit.TargetId, out parsed))
                     {
+                        int prevY = state.CalendarYear, prevM = state.CalendarMonth;
                         DateTime prevDate = state.SelectedDate.Date;
                         DateTime nextDate = parsed.Date;
                         double syncDurMs = ComputeCalendarDateTransitionDurationMs(state, nextDate.Year, nextDate.Month, nextDate);
+                        if (prevY != nextDate.Year || prevM != nextDate.Month)
+                            state.StartCalendarMonthSlide(prevY, prevM, nextDate.Year, nextDate.Month, syncDurMs);
                         if (nextDate != prevDate)
                             state.StartCalendarAgendaSlide(prevDate, nextDate, syncDurMs);
                         state.CalendarAgendaDurationMs = syncDurMs;

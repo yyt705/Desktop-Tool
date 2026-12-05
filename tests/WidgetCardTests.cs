@@ -4161,20 +4161,92 @@ namespace DeskFences
                           ovForm.WidgetState.CalTodayAlpha > 0.05f && ovForm.WidgetState.CalTodayAlpha < 0.95f &&
                           ovForm.WidgetState.CalAgendaSlideProgress > 0.40f && ovForm.WidgetState.CalAgendaSlideProgress < 0.75f,
                         "At 55% of far duration, day glide, Today fade-out, and agenda slide must ALL remain smoothly mid-flight.");
-                    // Render mid-flight dual-pane slide & fading Today button cleanly
+                    // Render mid-flight dual-pane slide & fading Today button cleanly AND prove "+ 待办" stays 100% stationary!
+                    Bitmap bmpMidSlide = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb);
+                    Bitmap bmpSettled = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb);
+                    try
+                    {
+                        using (var g = Graphics.FromImage(bmpMidSlide))
+                            ovForm.DrawLayeredSurface(g);
+                        var addHitMid = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_add_todo");
+
+                        // Advance past farDur -> all three settle simultaneously!
+                        long doneTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(((farDur + 50.0) / 1000.0) * System.Diagnostics.Stopwatch.Frequency);
+                        ovForm.WidgetState.CalSelStartTicks = doneTicks;
+                        ovForm.WidgetState.CalTodayStartTicks = doneTicks;
+                        ovForm.WidgetState.CalAgendaSlideStartTicks = doneTicks;
+                        DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState);
+                        Check(!ovForm.WidgetState.CalSelAnimating && !ovForm.WidgetState.CalTodayAnimating && !ovForm.WidgetState.CalAgendaSlideAnimating &&
+                              ovForm.WidgetState.CalTodayAlpha <= 0.001f && ovForm.WidgetState.CalSelAnimProgress >= 0.99f,
+                            "All three Calendar animations must settle cleanly together.");
+
+                        using (var g = Graphics.FromImage(bmpSettled))
+                            ovForm.DrawLayeredSurface(g);
+
+                        int maxAddBtnDiff = 0;
+                        Rectangle addR = addHitMid.Bounds;
+                        for (int py = addR.Top + 2; py < addR.Bottom - 2; py++)
+                        {
+                            for (int px = addR.Left + 2; px < addR.Right - 2; px++)
+                            {
+                                Color c1 = bmpMidSlide.GetPixel(px, py);
+                                Color c2 = bmpSettled.GetPixel(px, py);
+                                int diff = Math.Max(Math.Max(Math.Abs(c1.R - c2.R), Math.Abs(c1.G - c2.G)),
+                                                    Math.Max(Math.Abs(c1.B - c2.B), Math.Abs(c1.A - c2.A)));
+                                if (diff > maxAddBtnDiff) maxAddBtnDiff = diff;
+                            }
+                        }
+                        Check(maxAddBtnDiff == 0,
+                            "'+ 待办' button MUST remain 100% pixel-identical (stationary, never sliding or fading) during agenda slide! maxDiff=" + maxAddBtnDiff);
+                    }
+                    finally
+                    {
+                        bmpMidSlide.Dispose();
+                        bmpSettled.Dispose();
+                    }
+
+                    // 6c. Month-switching directional slide (<, >, and cross-month '今天')
+                    int baseYear = ovForm.WidgetState.CalendarYear;
+                    int baseMonth = ovForm.WidgetState.CalendarMonth;
+                    var nextMoHit = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                    DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
+                        new Point(nextMoHit.Bounds.Left + nextMoHit.Bounds.Width / 2, nextMoHit.Bounds.Top + nextMoHit.Bounds.Height / 2), false);
+                    Check(ovForm.WidgetState.CalMonthSlideAnimating && ovForm.WidgetState.CalMonthSlideDir == 1 &&
+                          ovForm.WidgetState.CalMonthPrevYear == baseYear && ovForm.WidgetState.CalMonthPrevMonth == baseMonth,
+                        "Clicking '>' next month must start forward (+1) month slide animation preserving previous month.");
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.CalTodayAnimating &&
+                          Math.Abs(ovForm.WidgetState.CalTodayDurationMs - ovForm.WidgetState.CalMonthSlideDurationMs) < 0.5,
+                        "Next-month slide and '今天' button fade-in must share the exact same duration.");
+
+                    // Mid-flight month slide step & render
+                    ovForm.WidgetState.CalMonthSlideStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.16 * System.Diagnostics.Stopwatch.Frequency);
+                    Check(DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState) && ovForm.WidgetState.CalMonthSlideAnimating &&
+                          ovForm.WidgetState.CalMonthSlideProgress > 0.30f && ovForm.WidgetState.CalMonthSlideProgress < 0.75f,
+                        "Month slide must smoothly interpolate mid-flight.");
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
                     using (var g = Graphics.FromImage(bmp))
                         ovForm.DrawLayeredSurface(g);
 
-                    // Advance past farDur -> all three settle simultaneously!
-                    long doneTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(((farDur + 50.0) / 1000.0) * System.Diagnostics.Stopwatch.Frequency);
-                    ovForm.WidgetState.CalSelStartTicks = doneTicks;
-                    ovForm.WidgetState.CalTodayStartTicks = doneTicks;
-                    ovForm.WidgetState.CalAgendaSlideStartTicks = doneTicks;
+                    // Clicking '<' flips month slide direction to -1 (slides right, previous month enters from left) and fades '今天' back out
+                    var prevMoHit = ovForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
+                    DesktopWidgetRenderer.HandleClick(ovForm, ovMgr, ovForm.WidgetState,
+                        new Point(prevMoHit.Bounds.Left + prevMoHit.Bounds.Width / 2, prevMoHit.Bounds.Top + prevMoHit.Bounds.Height / 2), false);
+                    using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        ovForm.DrawLayeredSurface(g);
+                    Check(ovForm.WidgetState.CalMonthSlideAnimating && ovForm.WidgetState.CalMonthSlideDir == -1 &&
+                          ovForm.WidgetState.CalTodayAnimating && Math.Abs(ovForm.WidgetState.CalTodayTargetAlpha - 0f) < 0.01f,
+                        "Clicking '<' back to Today's month must start backward (-1) month slide and fade '今天' back out.");
+                    long settleMoTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.50 * System.Diagnostics.Stopwatch.Frequency);
+                    ovForm.WidgetState.CalMonthSlideStartTicks = settleMoTicks;
+                    ovForm.WidgetState.CalTodayStartTicks = settleMoTicks;
                     DesktopWidgetRenderer.StepWidgetAnimations(ovForm.WidgetState);
-                    Check(!ovForm.WidgetState.CalSelAnimating && !ovForm.WidgetState.CalTodayAnimating && !ovForm.WidgetState.CalAgendaSlideAnimating &&
-                          ovForm.WidgetState.CalTodayAlpha <= 0.001f && ovForm.WidgetState.CalSelAnimProgress >= 0.99f,
-                        "All three Calendar animations must settle cleanly together.");
+                    Check(!ovForm.WidgetState.CalMonthSlideAnimating && !ovForm.WidgetState.CalMonthHasPrev &&
+                          !ovForm.WidgetState.CalTodayAnimating && ovForm.WidgetState.CalTodayAlpha <= 0.001f,
+                        "Month slide and Today fade-out must settle cleanly back to Today.");
 
                     // Clicking a date in the OPPOSITE chronological direction flips CalAgendaSlideDir cleanly & fades '今天' back IN!
                     using (var bmp = new Bitmap(ovForm.Width, ovForm.Height, PixelFormat.Format32bppPArgb))
@@ -4255,6 +4327,45 @@ namespace DeskFences
                         Check(glassBrightHaloPx >= 40 && opaqueBrightHaloPx == 0 && darkShadowPx >= 40,
                             string.Format("Translucent glass text must emit soft adaptive contrast halo (light halo on dark bg, dark shadow on bright bg) while opaque themes emit zero halo! lightHaloPx={0} opaquePx={1} darkShadowPx={2}",
                                 glassBrightHaloPx, opaqueBrightHaloPx, darkShadowPx));
+                    }
+
+                    // 7b. Weekend headers "日"/"六" contrast over matching dark-teal ocean wallpaper (exact regression from screenshot!)
+                    var oceanTealTheme = FenceTheme.Resolve("liquid_clear", "#4AA6B2");
+                    using (var bmpOceanCal = new Bitmap(480, 270, PixelFormat.Format32bppPArgb))
+                    using (var gOcean = Graphics.FromImage(bmpOceanCal))
+                    {
+                        Color oceanBg = Color.FromArgb(255, 65, 97, 122);
+                        gOcean.Clear(oceanBg);
+                        gOcean.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        gOcean.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+                        var oceanCalCfg = new FenceConfig { Id = "ocean_cal", Title = "日历", CardKind = CardKinds.Calendar, ThemeId = "liquid_clear", AccentColorHex = "#4AA6B2", WidgetData = new WidgetCardData() };
+                        var oceanState = new WidgetRuntimeState { CalendarYear = 2026, CalendarMonth = 12, SelectedDate = new DateTime(2026, 12, 6) };
+                        Rectangle calBody = new Rectangle(12, 8, 456, 250);
+                        DesktopWidgetRenderer.DrawWidgetBody(gOcean, oceanCalCfg, calBody, oceanTealTheme, 1f, oceanState, null, null);
+
+                        // Sample col 0 ("日") and col 6 ("六") in the weekday header strip (split calArea width = round(456 * 0.515) = 235)
+                        int calW = (int)Math.Round(calBody.Width * 0.515);
+                        float wColW = calW / 7f;
+                        int wTop = calBody.Y + 21 + 3; // navH(21) + 3
+                        int wH = 17;
+                        foreach (int wkCol in new[] { 0, 6 })
+                        {
+                            int rx0 = calBody.X + (int)Math.Floor(wkCol * wColW) + 1;
+                            int rx1 = calBody.X + (int)Math.Ceiling((wkCol + 1) * wColW) - 1;
+                            double minL = 999.0, maxL = -1.0;
+                            for (int py = wTop; py < wTop + wH; py++)
+                            {
+                                for (int px = rx0; px < rx1; px++)
+                                {
+                                    double l = calcLum(bmpOceanCal.GetPixel(px, py));
+                                    if (l < minL) minL = l;
+                                    if (l > maxL) maxL = l;
+                                }
+                            }
+                            Check(maxL >= 165.0 && (maxL - minL) >= 70.0,
+                                string.Format("Weekend header col {0} ('日'/'六') over matching teal ocean MUST have crisp high contrast (frosted pill >=165 & delta>=70)! minLum={1:F1} maxLum={2:F1} delta={3:F1}",
+                                    wkCol, minL, maxL, maxL - minL));
+                        }
                     }
                 }
             }
