@@ -432,14 +432,18 @@ namespace DeskFences
             }
         }
 
-        public FluentPriorityPicker(FluentDialogPalette pal, float dpi, Font font, int initial)
+        public FluentPriorityPicker(FluentDialogPalette pal, float dpi, Font font, int initial, string[] customLabels = null, Color[] customDots = null)
         {
             _pal = pal;
             _dpi = Math.Max(1f, dpi);
             Font = font;
+            if (customLabels != null && customLabels.Length == 3)
+                _labels = customLabels;
             _selected = Math.Max(0, Math.Min(2, initial));
             _animPos = _animFrom = _animTarget = _selected;
-            _dots = new[] { pal.ReadableAccent(), Color.FromArgb(234, 154, 28), Color.FromArgb(232, 78, 68) };
+            _dots = (customDots != null && customDots.Length == 3)
+                ? customDots
+                : new[] { pal.ReadableAccent(), Color.FromArgb(234, 154, 28), Color.FromArgb(232, 78, 68) };
             Cursor = Cursors.Hand;
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
             BackColor = Color.Transparent;
@@ -1454,7 +1458,7 @@ namespace DeskFences
             float dpi,
             TodoItemData existing,
             DateTime? presetDueDate,
-            Action<string, int, string, string, string, string> onSave,
+            Action<string, int, string, string, string, string, string> onSave,
             Action onDelete,
             Action onCancel,
             bool? forceLight = null)
@@ -1479,7 +1483,7 @@ namespace DeskFences
                 Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(36 * dpi))
             };
             dlg.Controls.Add(titleInput);
-            y = titleInput.Bottom + (int)Math.Round(12 * dpi);
+            y = titleInput.Bottom + (int)Math.Round(10 * dpi);
 
             // 2. Priority segmented control
             var lblPrio = new Label
@@ -1492,30 +1496,51 @@ namespace DeskFences
                 Location = new Point(pad, y)
             };
             dlg.Controls.Add(lblPrio);
-            y += (int)Math.Round(20 * dpi);
+            y += (int)Math.Round(18 * dpi);
 
             var prioPicker = new FluentPriorityPicker(pal, dpi, fSmall, existing != null ? existing.Priority : 0)
             {
-                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(34 * dpi))
+                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(32 * dpi))
             };
             dlg.Controls.Add(prioPicker);
-            y = prioPicker.Bottom + (int)Math.Round(12 * dpi);
+            y = prioPicker.Bottom + (int)Math.Round(10 * dpi);
 
-            // 3. Optional Schedule Fluent Grouped Card (Start Date/Time + Due Date/Time)
+            // 3. Schedule Mode 3-way segmented selector: 不设日期 / 仅当日 / 截止前完成
+            int initMode = 0; // 0=undated, 1=single_day, 2=deadline
+            if (existing != null)
+            {
+                if (existing.IsSingleDaySchedule) initMode = 1;
+                else if (existing.IsDeadlineSchedule) initMode = 2;
+            }
+            else if (presetDueDate.HasValue)
+            {
+                initMode = 1; // Creating from a specific Calendar day defaults to "仅当日" (1-click switch to 截止前!)
+            }
+
             var lblSched = new Label
             {
-                Text = "时间安排（日期与具体时间均可选，设日期将同步至日历）",
-                Font = new Font("Microsoft YaHei UI", 10.4f * dpi, FontStyle.Regular, GraphicsUnit.Pixel),
+                Text = "日程类型",
+                Font = fLbl,
                 ForeColor = pal.TextMuted,
                 BackColor = Color.Transparent,
                 AutoSize = true,
                 Location = new Point(pad, y)
             };
-            dlg.Disposed += (s, e) => lblSched.Font.Dispose();
             dlg.Controls.Add(lblSched);
-            y += (int)Math.Round(19 * dpi);
+            y += (int)Math.Round(18 * dpi);
 
-            int rowH = (int)Math.Round(42 * dpi);
+            var modePicker = new FluentPriorityPicker(
+                pal, dpi, fSmall, initMode,
+                new[] { "不设日期", "仅当日", "截止前完成" },
+                new[] { pal.TextMuted, pal.ReadableAccent(), Color.FromArgb(234, 154, 28) })
+            {
+                Bounds = new Rectangle(pad, y, w - pad * 2, (int)Math.Round(32 * dpi))
+            };
+            dlg.Controls.Add(modePicker);
+            y = modePicker.Bottom + (int)Math.Round(8 * dpi);
+
+            // 4. Optional Schedule Fluent Grouped Card adapting cleanly to the selected mode
+            int rowH = (int)Math.Round(40 * dpi);
             var schedCard = CreateGroupedCard(pal, dpi, new Rectangle(pad, y, w - pad * 2, rowH * 2 + 1));
             schedCard.Paint += (s, ev) =>
             {
@@ -1523,22 +1548,25 @@ namespace DeskFences
                     ev.Graphics.DrawLine(hp, (int)(12 * dpi), rowH, schedCard.Width - (int)(12 * dpi), rowH);
             };
 
-            DateTime initStartDate = DateTime.Today;
+            DateTime defaultDate = presetDueDate.HasValue ? presetDueDate.Value.Date : DateTime.Today;
+            DateTime initStartDate = defaultDate;
             bool hasInitStart = existing != null && existing.TryGetStartDate(out initStartDate);
+            if (!hasInitStart) initStartDate = defaultDate;
             int startHr = 9, startMin = 0;
-            bool hasInitStartTime = hasInitStart && existing != null && !string.IsNullOrEmpty(existing.StartTime);
+            bool hasInitStartTime = existing != null && !string.IsNullOrEmpty(existing.StartTime);
             if (hasInitStartTime)
             {
                 TimeSpan stTs;
                 if (TimeSpan.TryParse(existing.StartTime, out stTs)) { startHr = stTs.Hours; startMin = stTs.Minutes; }
             }
 
-            DateTime initDueDate = presetDueDate.HasValue ? presetDueDate.Value.Date : DateTime.Today;
+            DateTime initDueDate = defaultDate;
             bool hasInitDue = presetDueDate.HasValue;
             DateTime parsedDue;
             if (existing != null && existing.TryGetDueDate(out parsedDue)) { initDueDate = parsedDue; hasInitDue = true; }
+            else if (hasInitStart) { initDueDate = initStartDate; }
             int dueHr = 18, dueMin = 0;
-            bool hasInitDueTime = hasInitDue && existing != null && !string.IsNullOrEmpty(existing.DueTime);
+            bool hasInitDueTime = existing != null && !string.IsNullOrEmpty(existing.DueTime);
             if (hasInitDueTime)
             {
                 TimeSpan dtTs;
@@ -1553,25 +1581,110 @@ namespace DeskFences
             int timeX = rPad + lblW + tglW + (int)(12 * dpi) + dateW + (int)(8 * dpi);
             int timeW = Math.Max((int)Math.Round(86 * dpi), schedCard.Width - timeX - rPad);
 
-            // Start Row
-            var lblS = new Label { Text = "开始", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, 0, lblW, rowH) };
-            var tglS = new FluentToggleSwitch(pal, dpi, hasInitStart) { Bounds = new Rectangle(rPad + lblW + 2, (rowH - ctrlH) / 2, tglW, ctrlH) };
-            var dateS = new FluentDateChip(pal, dpi, fSmall, initStartDate) { Enabled = hasInitStart, Bounds = new Rectangle(tglS.Right + (int)(10 * dpi), (rowH - ctrlH) / 2, dateW, ctrlH) };
-            var timeS = new FluentTimeChip(pal, dpi, fSmall, hasInitStartTime, startHr, startMin) { Enabled = hasInitStart, Bounds = new Rectangle(timeX, (rowH - ctrlH) / 2, timeW, ctrlH) };
-            tglS.CheckedChanged += (s, ev) => { dateS.Enabled = tglS.Checked; timeS.Enabled = tglS.Checked; };
+            // Row 1 (Single-day: required 日期 + opt start time | Deadline: optional 开始日期 + opt start time)
+            bool initRow1Checked = (initMode == 1) || (initMode == 2 && hasInitStart);
+            var lblS = new Label { Text = initMode == 1 ? "日期" : "开始", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, 0, lblW, rowH) };
+            var tglS = new FluentToggleSwitch(pal, dpi, initRow1Checked) { Bounds = new Rectangle(rPad + lblW + 2, (rowH - ctrlH) / 2, tglW, ctrlH) };
+            var dateS = new FluentDateChip(pal, dpi, fSmall, initStartDate) { Bounds = new Rectangle(tglS.Right + (int)(10 * dpi), (rowH - ctrlH) / 2, dateW, ctrlH) };
+            var timeS = new FluentTimeChip(pal, dpi, fSmall, hasInitStartTime, startHr, startMin) { Bounds = new Rectangle(timeX, (rowH - ctrlH) / 2, timeW, ctrlH) };
 
-            // Due Row
+            // Row 2 (Single-day: optional 结束时间 on same day | Deadline: required 截止日期 + opt due time)
             int r2Y = rowH + 1;
-            var lblD = new Label { Text = "截止", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, r2Y, lblW, rowH) };
-            var tglD = new FluentToggleSwitch(pal, dpi, hasInitDue) { Bounds = new Rectangle(rPad + lblW + 2, r2Y + (rowH - ctrlH) / 2, tglW, ctrlH) };
-            var dateD = new FluentDateChip(pal, dpi, fSmall, initDueDate) { Enabled = hasInitDue, Bounds = new Rectangle(tglD.Right + (int)(10 * dpi), r2Y + (rowH - ctrlH) / 2, dateW, ctrlH) };
-            var timeD = new FluentTimeChip(pal, dpi, fSmall, hasInitDueTime, dueHr, dueMin) { Enabled = hasInitDue, Bounds = new Rectangle(timeX, r2Y + (rowH - ctrlH) / 2, timeW, ctrlH) };
-            tglD.CheckedChanged += (s, ev) => { dateD.Enabled = tglD.Checked; timeD.Enabled = tglD.Checked; };
+            bool initRow2Checked = (initMode == 2) || (initMode == 1 && hasInitDueTime);
+            var lblD = new Label { Text = initMode == 1 ? "结束" : "截止", Font = fLbl, ForeColor = pal.TextPrimary, BackColor = Color.Transparent, AutoSize = false, TextAlign = ContentAlignment.MiddleLeft, Bounds = new Rectangle(rPad, r2Y, lblW, rowH) };
+            var tglD = new FluentToggleSwitch(pal, dpi, initRow2Checked) { Bounds = new Rectangle(rPad + lblW + 2, r2Y + (rowH - ctrlH) / 2, tglW, ctrlH) };
+            var dateD = new FluentDateChip(pal, dpi, fSmall, initDueDate) { Bounds = new Rectangle(tglD.Right + (int)(10 * dpi), r2Y + (rowH - ctrlH) / 2, dateW, ctrlH) };
+            var timeD = new FluentTimeChip(pal, dpi, fSmall, hasInitDueTime, dueHr, dueMin) { Bounds = new Rectangle(timeX, r2Y + (rowH - ctrlH) / 2, timeW, ctrlH) };
+
+            bool syncingMode = false;
+            Action applyModeUi = () =>
+            {
+                syncingMode = true;
+                try
+                {
+                    int m = modePicker.SelectedIndex;
+                    if (m == 0)
+                    {
+                        lblS.Text = "开始";
+                        lblD.Text = "截止";
+                        lblS.ForeColor = pal.TextMuted;
+                        lblD.ForeColor = pal.TextMuted;
+                        tglS.Checked = false;
+                        tglD.Checked = false;
+                        tglS.Enabled = false;
+                        tglD.Enabled = false;
+                        dateS.Enabled = false;
+                        timeS.Enabled = false;
+                        dateD.Enabled = false;
+                        timeD.Enabled = false;
+                    }
+                    else if (m == 1)
+                    {
+                        lblS.Text = "日期";
+                        lblD.Text = "结束";
+                        lblS.ForeColor = pal.TextPrimary;
+                        lblD.ForeColor = pal.TextPrimary;
+                        tglS.Checked = true;
+                        tglS.Enabled = false; // single-day date is required
+                        dateS.Enabled = true;
+                        timeS.Enabled = true;
+                        dateD.Value = dateS.Value;
+                        dateD.Enabled = false; // same day as Row 1
+                        tglD.Enabled = true;
+                        timeD.Enabled = tglD.Checked;
+                    }
+                    else
+                    {
+                        lblS.Text = "开始";
+                        lblD.Text = "截止";
+                        lblS.ForeColor = pal.TextPrimary;
+                        lblD.ForeColor = pal.TextPrimary;
+                        tglS.Enabled = true;
+                        dateS.Enabled = tglS.Checked;
+                        timeS.Enabled = tglS.Checked;
+                        tglD.Checked = true;
+                        tglD.Enabled = false; // deadline date is required
+                        dateD.Enabled = true;
+                        timeD.Enabled = true;
+                    }
+                }
+                finally { syncingMode = false; }
+            };
+
+            int prevMode = initMode;
+            modePicker.SelectedChanged += (s, ev) =>
+            {
+                int nextMode = modePicker.SelectedIndex;
+                if (prevMode == 1 && nextMode == 2)
+                {
+                    dateD.Value = dateS.Value;
+                    tglS.Checked = false; // default: no start date in deadline mode unless user opts in
+                }
+                else if (prevMode == 2 && nextMode == 1)
+                {
+                    dateS.Value = dateD.Value;
+                    tglD.Checked = timeD.HasTime;
+                }
+                else if (prevMode == 0 && nextMode == 2)
+                {
+                    tglS.Checked = false;
+                }
+                else if (prevMode == 0 && nextMode == 1)
+                {
+                    tglD.Checked = false;
+                }
+                prevMode = nextMode;
+                applyModeUi();
+            };
+            tglS.CheckedChanged += (s, ev) => { if (!syncingMode && modePicker.SelectedIndex == 2) { dateS.Enabled = tglS.Checked; timeS.Enabled = tglS.Checked; } };
+            tglD.CheckedChanged += (s, ev) => { if (!syncingMode && modePicker.SelectedIndex == 1) { timeD.Enabled = tglD.Checked; } };
+            dateS.ValueChanged += (s, ev) => { if (!syncingMode && modePicker.SelectedIndex == 1) dateD.Value = dateS.Value; };
+            applyModeUi();
 
             schedCard.Controls.AddRange(new Control[] { lblS, tglS, dateS, timeS, lblD, tglD, dateD, timeD });
             dlg.Controls.Add(schedCard);
 
-            // 4. Unified Footer Buttons
+            // 5. Unified Footer Buttons
             int btnW = (int)Math.Round(76 * dpi);
             int btnH = (int)Math.Round(32 * dpi);
             int btnY = h - dlg.FooterHeightPx + (dlg.FooterHeightPx - btnH) / 2;
@@ -1580,11 +1693,25 @@ namespace DeskFences
             {
                 string txt = titleInput.InnerBox.Text.Trim();
                 if (string.IsNullOrEmpty(txt)) { titleInput.InnerBox.Focus(); return; }
-                string sd = tglS.Checked ? dateS.Value.ToString("yyyy-MM-dd") : null;
-                string st = tglS.Checked ? timeS.FormattedTime : null;
-                string dd = tglD.Checked ? dateD.Value.ToString("yyyy-MM-dd") : null;
-                string dt = tglD.Checked ? timeD.FormattedTime : null;
-                if (onSave != null) onSave(txt, prioPicker.SelectedIndex, sd, st, dd, dt);
+                int m = modePicker.SelectedIndex;
+                string kind = null, sd = null, st = null, dd = null, dt = null;
+                if (m == 1)
+                {
+                    kind = TodoItemData.ScheduleKindSingleDay;
+                    sd = dateS.Value.ToString("yyyy-MM-dd");
+                    st = timeS.FormattedTime;
+                    dd = sd;
+                    dt = tglD.Checked ? timeD.FormattedTime : null;
+                }
+                else if (m == 2)
+                {
+                    kind = TodoItemData.ScheduleKindDeadline;
+                    sd = tglS.Checked ? dateS.Value.ToString("yyyy-MM-dd") : null;
+                    st = tglS.Checked ? timeS.FormattedTime : null;
+                    dd = dateD.Value.ToString("yyyy-MM-dd");
+                    dt = timeD.FormattedTime;
+                }
+                if (onSave != null) onSave(txt, prioPicker.SelectedIndex, kind, sd, st, dd, dt);
             };
 
             var okBtn = new FluentRoundButton(existing != null ? "保存" : "添加", pal, FluentButtonKind.Primary, dpi, fBtnB)

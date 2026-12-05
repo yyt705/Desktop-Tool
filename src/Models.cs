@@ -767,10 +767,14 @@ namespace DeskFences
 
     public class TodoItemData
     {
+        public const string ScheduleKindSingleDay = "single_day";
+        public const string ScheduleKindDeadline = "deadline";
+
         public string Id { get; set; }
         public string Text { get; set; }
         public bool Done { get; set; }
         public int Priority { get; set; } // 0=normal, 1=high, 2=urgent
+        public string ScheduleKind { get; set; } // "single_day" (只在某一天做) | "deadline" (截止到某天之前做) | null (legacy auto-infer)
         public string StartDate { get; set; } // optional yyyy-MM-dd
         public string StartTime { get; set; } // optional HH:mm (only meaningful with StartDate)
         public string DueDate { get; set; }   // optional yyyy-MM-dd
@@ -814,9 +818,43 @@ namespace DeskFences
         public void NormalizeSchedule()
         {
             StartDate = NormalizeDateToken(StartDate);
-            StartTime = string.IsNullOrEmpty(StartDate) ? null : NormalizeTimeToken(StartTime);
             DueDate = NormalizeDateToken(DueDate);
-            DueTime = string.IsNullOrEmpty(DueDate) ? null : NormalizeTimeToken(DueTime);
+
+            if (string.IsNullOrEmpty(StartDate) && string.IsNullOrEmpty(DueDate))
+            {
+                StartTime = null;
+                DueTime = null;
+                ScheduleKind = null;
+                return;
+            }
+            if (string.Equals(ScheduleKind, ScheduleKindSingleDay, StringComparison.OrdinalIgnoreCase))
+            {
+                ScheduleKind = ScheduleKindSingleDay;
+                string day = !string.IsNullOrEmpty(StartDate) ? StartDate : DueDate;
+                StartDate = day;
+                DueDate = day;
+                StartTime = NormalizeTimeToken(StartTime);
+                DueTime = NormalizeTimeToken(DueTime);
+            }
+            else if (string.Equals(ScheduleKind, ScheduleKindDeadline, StringComparison.OrdinalIgnoreCase))
+            {
+                ScheduleKind = ScheduleKindDeadline;
+                if (string.IsNullOrEmpty(DueDate) && !string.IsNullOrEmpty(StartDate))
+                {
+                    DueDate = StartDate;
+                    DueTime = StartTime;
+                    StartDate = null;
+                    StartTime = null;
+                }
+                StartTime = string.IsNullOrEmpty(StartDate) ? null : NormalizeTimeToken(StartTime);
+                DueTime = string.IsNullOrEmpty(DueDate) ? null : NormalizeTimeToken(DueTime);
+            }
+            else
+            {
+                ScheduleKind = null;
+                StartTime = string.IsNullOrEmpty(StartDate) ? null : NormalizeTimeToken(StartTime);
+                DueTime = string.IsNullOrEmpty(DueDate) ? null : NormalizeTimeToken(DueTime);
+            }
         }
 
         public bool TryGetStartDate(out DateTime date)
@@ -864,6 +902,34 @@ namespace DeskFences
         [System.Web.Script.Serialization.ScriptIgnore]
         public bool HasAnySchedule { get { return HasStartDate || HasDueDate; } }
 
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public string EffectiveScheduleKind
+        {
+            get
+            {
+                DateTime sd, dd;
+                bool hasS = TryGetStartDate(out sd);
+                bool hasD = TryGetDueDate(out dd);
+                if (!hasS && !hasD) return "";
+                if (string.Equals(ScheduleKind, ScheduleKindSingleDay, StringComparison.OrdinalIgnoreCase))
+                    return ScheduleKindSingleDay;
+                if (string.Equals(ScheduleKind, ScheduleKindDeadline, StringComparison.OrdinalIgnoreCase))
+                    return ScheduleKindDeadline;
+                // Legacy auto-inference for configs saved before v1.24.0:
+                // - StartDate only, or StartDate == DueDate -> single_day (只在某一天做)
+                // - DueDate only, or multi-day [StartDate, DueDate] -> deadline (截止到某天之前做)
+                if (hasS && (!hasD || sd == dd))
+                    return ScheduleKindSingleDay;
+                return ScheduleKindDeadline;
+            }
+        }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool IsSingleDaySchedule { get { return EffectiveScheduleKind == ScheduleKindSingleDay; } }
+
+        [System.Web.Script.Serialization.ScriptIgnore]
+        public bool IsDeadlineSchedule { get { return EffectiveScheduleKind == ScheduleKindDeadline; } }
+
         public bool IsOverdue(DateTime now)
         {
             if (Done) return false;
@@ -880,13 +946,26 @@ namespace DeskFences
             bool hasS = TryGetStartDate(out sd);
             bool hasD = TryGetDueDate(out dd);
             if (!hasS && !hasD) return false;
-            if (hasS && hasD)
+
+            if (IsSingleDaySchedule)
             {
-                DateTime lo = sd <= dd ? sd : dd;
-                DateTime hi = sd <= dd ? dd : sd;
-                return target >= lo && target <= hi;
+                DateTime anchor = hasS ? sd : dd;
+                return target == anchor;
             }
-            return (hasS && sd == target) || (hasD && dd == target);
+
+            // Deadline task ("截止到某天之前做的"):
+            // Visible on `target <= dueDate`, EXCEPT hidden when an optional StartDate lies in the future (`sd > target`).
+            DateTime deadline = hasD ? dd : sd;
+            if (target > deadline) return false;
+            if (hasS && sd > target) return false;
+            return true;
+        }
+
+        public bool IsUpcomingDeadlineOnDate(DateTime day)
+        {
+            if (!IsDeadlineSchedule || !OccursOnDate(day)) return false;
+            DateTime dd;
+            return TryGetDueDate(out dd) && dd > day.Date;
         }
 
         private static string FormatFriendlyDay(DateTime date, DateTime today)
@@ -915,18 +994,26 @@ namespace DeskFences
                 return !string.IsNullOrEmpty(DueTime) ? ("已逾期 " + DueTime) : "已逾期";
             }
 
+            if (IsSingleDaySchedule)
+            {
+                DateTime anchor = hasS ? sd : dd;
+                string dayStr = FormatFriendlyDay(anchor, today);
+                if (!string.IsNullOrEmpty(StartTime) && !string.IsNullOrEmpty(DueTime))
+                    return string.Format("{0} {1}-{2}", dayStr, StartTime, DueTime);
+                if (!string.IsNullOrEmpty(StartTime))
+                    return string.Format("{0} {1}", dayStr, StartTime);
+                if (!string.IsNullOrEmpty(DueTime))
+                    return string.Format("{0} {1}", dayStr, DueTime);
+                return compact ? (dayStr + "当日") : (dayStr + " 当日");
+            }
             if (hasS && hasD)
             {
                 if (sd == dd)
                 {
                     string dayStr = FormatFriendlyDay(dd, today);
-                    if (!string.IsNullOrEmpty(StartTime) && !string.IsNullOrEmpty(DueTime))
-                        return string.Format("{0} {1}-{2}", dayStr, StartTime, DueTime);
                     if (!string.IsNullOrEmpty(DueTime))
-                        return string.Format("{0} {1} 截止", dayStr, DueTime);
-                    if (!string.IsNullOrEmpty(StartTime))
-                        return string.Format("{0} {1} 开始", dayStr, StartTime);
-                    return dayStr;
+                        return compact ? (dayStr + " " + DueTime) : (dayStr + " " + DueTime + " 截止");
+                    return compact ? (dayStr + "止") : (dayStr + " 截止");
                 }
                 string sPart = FormatFriendlyDay(sd, today) + (!compact && !string.IsNullOrEmpty(StartTime) ? (" " + StartTime) : "");
                 string dPart = FormatFriendlyDay(dd, today) + (!compact && !string.IsNullOrEmpty(DueTime) ? (" " + DueTime) : "");
@@ -939,7 +1026,7 @@ namespace DeskFences
                     return compact ? (dayStr + " " + DueTime) : (dayStr + " " + DueTime + " 截止");
                 return compact ? (dayStr + " 止") : (dayStr + " 截止");
             }
-            // Only StartDate
+            // Only StartDate fallback
             string stDay = FormatFriendlyDay(sd, today);
             if (!string.IsNullOrEmpty(StartTime))
                 return compact ? (stDay + " " + StartTime) : (stDay + " " + StartTime + " 开始");
@@ -952,20 +1039,26 @@ namespace DeskFences
             DateTime sd, dd;
             bool hasS = TryGetStartDate(out sd);
             bool hasD = TryGetDueDate(out dd);
-            if (hasS && hasD && sd == target && dd == target)
+
+            if (IsSingleDaySchedule)
             {
                 if (!string.IsNullOrEmpty(StartTime) && !string.IsNullOrEmpty(DueTime))
                     return StartTime + "-" + DueTime;
-                if (!string.IsNullOrEmpty(DueTime)) return DueTime + " 止";
-                if (!string.IsNullOrEmpty(StartTime)) return StartTime + " 起";
-                return "全天";
+                if (!string.IsNullOrEmpty(StartTime)) return StartTime;
+                if (!string.IsNullOrEmpty(DueTime)) return DueTime;
+                return "当日";
             }
+
             if (hasD && dd == target)
-                return !string.IsNullOrEmpty(DueTime) ? (DueTime + " 止") : "截止";
+                return !string.IsNullOrEmpty(DueTime) ? (DueTime + " 止") : "当日截止";
+            if (hasD && dd > target)
+            {
+                int daysLeft = (dd - target).Days;
+                if (daysLeft == 1) return "明天止";
+                return dd.ToString("M/d") + " 止";
+            }
             if (hasS && sd == target)
                 return !string.IsNullOrEmpty(StartTime) ? (StartTime + " 起") : "开始";
-            if (hasS && hasD && target > sd && target < dd)
-                return "进行中";
             return "";
         }
     }

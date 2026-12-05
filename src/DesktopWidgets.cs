@@ -564,7 +564,13 @@ namespace DeskFences
                 }
             }
             return list
-                .OrderBy(x => x.Item.Done ? 1 : 0)
+                .OrderBy(x => x.Item.IsUpcomingDeadlineOnDate(target) ? 1 : 0)
+                .ThenBy(x => x.Item.Done ? 1 : 0)
+                .ThenBy(x =>
+                {
+                    DateTime dd;
+                    return x.Item.IsUpcomingDeadlineOnDate(target) && x.Item.TryGetDueDate(out dd) ? dd : DateTime.MinValue;
+                })
                 .ThenByDescending(x => x.Item.Priority)
                 .ThenBy(x => string.IsNullOrEmpty(x.Item.StartTime) ? (x.Item.DueTime ?? "99:99") : x.Item.StartTime, StringComparer.Ordinal)
                 .ToList();
@@ -619,8 +625,24 @@ namespace DeskFences
                 DateTime sd, dd;
                 bool hasS = item.TryGetStartDate(out sd);
                 bool hasD = item.TryGetDueDate(out dd);
-                DateTime lo = hasS && hasD ? (sd <= dd ? sd : dd) : (hasS ? sd : dd);
-                DateTime hi = hasS && hasD ? (sd <= dd ? dd : sd) : lo;
+                DateTime lo, hi;
+                if (item.IsSingleDaySchedule)
+                {
+                    // Single-day tasks ("仅当日") mark only their exact scheduled date on the month grid.
+                    lo = hi = hasS ? sd : dd;
+                }
+                else if (hasS && hasD && sd <= dd)
+                {
+                    // Deadline tasks with an explicit start date mark their active [start..due] span.
+                    lo = sd;
+                    hi = dd;
+                }
+                else
+                {
+                    // Deadline tasks without a start date mark their due date cell on the grid (keeping earlier cells uncluttered),
+                    // while selecting any date <= dueDate still surfaces them under "截止前完成" in the agenda panel.
+                    lo = hi = hasD ? dd : sd;
+                }
                 if (hi < gridStart || lo > gridEnd) return;
 
                 DateTime cur = lo < gridStart ? gridStart : lo;
@@ -1051,6 +1073,27 @@ namespace DeskFences
                 g.DrawLines(cp, pts);
         }
 
+        private static void DrawCalendarTodayButton(Graphics g, Rectangle r, string text, Font f, FenceTheme theme, bool hover, float dpi)
+        {
+            if (r.Width <= 2 || r.Height <= 2) return;
+            Rectangle drawR = new Rectangle(r.X, r.Y, Math.Max(2, r.Width - 1), Math.Max(2, r.Height - 1));
+            int rad = Math.Max(4, Math.Min(drawR.Height / 2, (int)Math.Round(6.5f * dpi)));
+            Color accentInk = ReadableAccent(theme.AccentColor, theme);
+            Color fill = AccentSoftTint(theme, hover ? 44 : 22, hover ? 66 : 40);
+            Color borderCol = Color.FromArgb(hover ? 210 : 135, accentInk);
+
+            using (GraphicsPath p = FenceChromeForm.CreateRoundRectPath(drawR, rad))
+            using (Brush bg = new SolidBrush(fill))
+            using (Pen bd = new Pen(borderCol, 1f))
+            {
+                g.FillPath(bg, p);
+                g.DrawPath(bd, p);
+            }
+            using (Brush tb = new SolidBrush(accentInk))
+            using (StringFormat sf = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
+                g.DrawString(text, f, tb, drawR, sf);
+        }
+
         private static float MeasureDigitPathMidY(FontFamily family, FontStyle style, float emSizePx, StringFormat sf)
         {
             using (var p = new GraphicsPath())
@@ -1135,44 +1178,62 @@ namespace DeskFences
             bool compactW = calArea.Width < (int)Math.Round(205 * dpi);
             int navH = compactW ? Math.Max(20, (int)Math.Round(22 * dpi)) : Math.Max(22, (int)Math.Round(24 * dpi));
             int btnW = navH; // exact square nav icon buttons so vector chevrons sit visually balanced
-            int todayW = tightW ? Math.Max(22, (int)Math.Round(24 * dpi)) : (compactW ? Math.Max(26, (int)Math.Round(30 * dpi)) : Math.Max(36, (int)Math.Round(38 * dpi)));
-            int navGap = tightW ? Math.Max(2, (int)Math.Round(2 * dpi)) : Math.Max(3, (int)Math.Round(4 * dpi));
+            int todayW = tightW ? Math.Max(22, (int)Math.Round(24 * dpi)) : (compactW ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(36, (int)Math.Round(38 * dpi)));
+            int arrowGap = Math.Max(2, (int)Math.Round(2.5f * dpi));
+            int todayGroupGap = tightW ? Math.Max(6, (int)Math.Round(7 * dpi)) : Math.Max(9, (int)Math.Round(10 * dpi));
+            int titleGap = tightW ? Math.Max(3, (int)Math.Round(4 * dpi)) : Math.Max(5, (int)Math.Round(6 * dpi));
+
+            // Keep prev/next arrows paired closely at the right; show "今天" in its own separate nearby spot ONLY when away from today.
+            bool onToday = !state.CalendarShowUndated &&
+                           state.CalendarYear == today.Year &&
+                           state.CalendarMonth == today.Month &&
+                           state.SelectedDate.Date == today;
+            bool showTodayBtn = !onToday;
 
             Rectangle nextBtn = new Rectangle(calArea.Right - btnW, calArea.Y, btnW, navH);
-            Rectangle todayBtn = new Rectangle(nextBtn.Left - navGap - todayW, calArea.Y, todayW, navH);
-            Rectangle prevBtn = new Rectangle(todayBtn.Left - navGap - btnW, calArea.Y, btnW, navH);
-            Rectangle monthRect = new Rectangle(calArea.X, calArea.Y, Math.Max(30, prevBtn.Left - calArea.X - navGap), navH);
+            Rectangle prevBtn = new Rectangle(nextBtn.Left - arrowGap - btnW, calArea.Y, btnW, navH);
+            Rectangle todayBtn = showTodayBtn
+                ? new Rectangle(prevBtn.Left - todayGroupGap - todayW, calArea.Y, todayW, navH)
+                : Rectangle.Empty;
+            int monthRight = (showTodayBtn ? todayBtn.Left : prevBtn.Left) - titleGap;
+            Rectangle monthRect = new Rectangle(calArea.X, calArea.Y, Math.Max(30, monthRight - calArea.X), navH);
 
             using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.2f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.5f : 11.2f) * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.4f : 11.0f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Brush tb = new SolidBrush(BodyInk(theme)))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
-                string title = calArea.Width < (int)Math.Round(168 * dpi)
+                string title = monthRect.Width < (int)Math.Round(74 * dpi)
                     ? string.Format("{0}/{1:D2}", state.CalendarYear % 100, state.CalendarMonth)
-                    : (calArea.Width < (int)Math.Round(212 * dpi)
+                    : (monthRect.Width < (int)Math.Round(106 * dpi)
                         ? string.Format("{0}.{1:D2}", state.CalendarYear, state.CalendarMonth)
                         : string.Format("{0}年 {1}月", state.CalendarYear, state.CalendarMonth));
                 g.DrawString(title, fMonth, tb, monthRect, sfLeft);
 
+                if (showTodayBtn)
+                    DrawCalendarTodayButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, IsHovered(state, "cal_today"), dpi);
                 DrawCalendarNavArrowButton(g, prevBtn, false, theme, IsHovered(state, "cal_prev"), dpi);
-                bool onToday = !state.CalendarShowUndated && state.CalendarYear == today.Year && state.CalendarMonth == today.Month && state.SelectedDate == today;
-                DrawPillButton(g, todayBtn, compactW ? "今" : "今天", fNav, theme, onToday, IsHovered(state, "cal_today"), dpi);
                 DrawCalendarNavArrowButton(g, nextBtn, true, theme, IsHovered(state, "cal_next"), dpi);
             }
+            if (showTodayBtn) AddHit(state, todayBtn, "cal_today");
             AddHit(state, prevBtn, "cal_prev");
-            AddHit(state, todayBtn, "cal_today");
             AddHit(state, nextBtn, "cal_next");
 
             // In stacked mode:
             // - Explicit undated mode shows all undated todos.
             // - Today with 0 dated events but active undated todos auto-surfaces undated todos so they are never hidden!
             // - Empty non-Today dates keep the sleek single-line strip (with clickable '未定 N' pill to expand on demand).
+            int upcomingDeadlineCount = 0;
+            for (int i = 0; i < selTodos.Count; i++)
+                if (selTodos[i].Item.IsUpcomingDeadlineOnDate(selDay)) upcomingDeadlineCount++;
+
             bool autoShowUndatedInStacked = !splitLayout && !state.CalendarShowUndated &&
                 selDay == today && selEventCount == 0 && activeUndatedCount > 0;
             int stackedVisibleCount = state.CalendarShowUndated
                 ? undatedTodos.Count
-                : (autoShowUndatedInStacked ? undatedTodos.Count : selEventCount);
+                : (autoShowUndatedInStacked
+                    ? undatedTodos.Count
+                    : selEventCount + (upcomingDeadlineCount > 0 ? 1 : 0));
 
             // Content-adaptive agenda height with smooth 60fps animated transition when clicking between dates:
             // - 0 items: whisper-compact single-line action strip (~30 DIP)
@@ -1401,7 +1462,7 @@ namespace DeskFences
                                     if (isToday) c = Color.FromArgb(tr.Item.Done ? 145 : 235, fg);
                                     else if (tr.Item.Done) c = MutedInk(theme, 110);
                                     else if (tr.Item.IsOverdue(DateTime.Now) || tr.Item.Priority == 2) c = UrgentCoral;
-                                    else if (tr.Item.Priority == 1) c = HighAmber;
+                                    else if (tr.Item.Priority == 1 || tr.Item.IsDeadlineSchedule) c = HighAmber;
                                     else c = ReadableAccent(theme.AccentColor, theme);
                                     dotColors.Add(c);
                                 }
@@ -1502,11 +1563,16 @@ namespace DeskFences
             if (tagW > 0)
             {
                 bool overdue = !showUndatedBadge && it.IsOverdue(now);
-                Color rawCol = showUndatedBadge ? MutedInk(theme, 175) : (overdue ? UrgentCoral : theme.AccentColor);
-                Color tFg = it.Done ? MutedInk(theme, 130) : (showUndatedBadge ? MutedInk(theme, 175) : ReadableAccent(rawCol, theme));
+                bool isDeadlineStyle = !showUndatedBadge && it.IsDeadlineSchedule;
+                Color rawCol = showUndatedBadge
+                    ? MutedInk(theme, 175)
+                    : (overdue ? UrgentCoral : (isDeadlineStyle ? HighAmber : theme.AccentColor));
+                Color tFg = it.Done
+                    ? MutedInk(theme, 130)
+                    : (showUndatedBadge ? MutedInk(theme, 175) : ReadableAccent(rawCol, theme));
                 Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - Math.Max(15, (int)(16 * dpi))) / 2), tagW, Math.Max(15, (int)(16 * dpi)));
                 using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(tagR, tagR.Height / 2))
-                using (Brush tbg = new SolidBrush(showUndatedBadge ? SoftPillFill(theme, false) : Color.FromArgb(IsLightBody(theme) ? 24 : 52, rawCol)))
+                using (Brush tbg = new SolidBrush(showUndatedBadge ? SoftPillFill(theme, false) : Color.FromArgb(IsLightBody(theme) ? 26 : 54, rawCol)))
                     g.FillPath(tbg, tp);
                 using (Brush tf = new SolidBrush(tFg))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
@@ -1663,6 +1729,20 @@ namespace DeskFences
             int rowGap = Math.Max(2, (int)Math.Round(2 * dpi));
             int secH = Math.Max(15, (int)Math.Round(16 * dpi));
 
+            // Partition SelectedDate todos into:
+            //   1) onDayTodos       : single-day tasks on `sel` + deadline tasks whose DueDate == `sel`
+            //   2) upcomingDeadlines: deadline tasks due strictly AFTER `sel` (with StartDate absent or <= `sel`)
+            var onDayTodos = new List<LinkedTodoRef>();
+            var upcomingDeadlines = new List<LinkedTodoRef>();
+            for (int i = 0; i < dayTodos.Count; i++)
+            {
+                if (dayTodos[i].Item.IsUpcomingDeadlineOnDate(sel))
+                    upcomingDeadlines.Add(dayTodos[i]);
+                else
+                    onDayTodos.Add(dayTodos[i]);
+            }
+            int onDayTotalCount = onDayTodos.Count + (hasNote ? 1 : 0);
+            bool showUpcomingSection = !undatedOnly && upcomingDeadlines.Count > 0;
             bool drawDayEmptyBanner = showInlineUndatedSection && splitLayout && dayTotalCount == 0;
             bool drawUndatedSectionHeader = showInlineUndatedSection && (dayTotalCount > 0 || splitLayout);
 
@@ -1675,8 +1755,13 @@ namespace DeskFences
             {
                 if (drawDayEmptyBanner)
                     contentH += secH + rowGap;
-                if (dayTotalCount > 0)
-                    contentH += dayTotalCount * (rowH + rowGap);
+                if (onDayTotalCount > 0)
+                    contentH += onDayTotalCount * (rowH + rowGap);
+                if (showUpcomingSection)
+                {
+                    contentH += secH + rowGap;
+                    contentH += upcomingDeadlines.Count * (rowH + rowGap);
+                }
                 if (showInlineUndatedSection)
                 {
                     if (drawUndatedSectionHeader)
@@ -1728,8 +1813,8 @@ namespace DeskFences
                             }
                         }
 
-                        // 1. Linked Todo items for SelectedDate (interactive toggle + edit!)
-                        foreach (var lt in dayTodos)
+                        // 1. On-day Todo items (single-day tasks on SelectedDate + deadline tasks due ON SelectedDate)
+                        foreach (var lt in onDayTodos)
                         {
                             Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
                             y += rowH + rowGap;
@@ -1753,7 +1838,34 @@ namespace DeskFences
                             }
                         }
 
-                        // 3. Unscheduled / undated Todo section (always inline in wide split, and auto-shown on empty Today in stacked)
+                        // 3. Active upcoming deadlines ("截止前完成": tasks due after SelectedDate whose optional StartDate <= SelectedDate)
+                        if (showUpcomingSection)
+                        {
+                            Rectangle sr = new Rectangle(listR.X, y, rowW, secH);
+                            y += secH + rowGap;
+                            if (sr.Bottom >= listR.Top && sr.Top <= listR.Bottom)
+                            {
+                                string secLabel = string.Format("截止前完成 ({0})", upcomingDeadlines.Count);
+                                Color secCol = ReadableAccent(HighAmber, theme);
+                                using (Brush sb = new SolidBrush(Color.FromArgb(205, secCol)))
+                                    g.DrawString(secLabel, fSec, sb, sr, sfL);
+                                int lblW = (int)Math.Ceiling(g.MeasureString(secLabel, fSec, PointF.Empty, sfM).Width);
+                                int lineX = sr.X + lblW + Math.Max(6, (int)Math.Round(6 * dpi));
+                                if (lineX < sr.Right - 8)
+                                {
+                                    using (Pen sp = new Pen(SubtleHairline(theme), 1f))
+                                        g.DrawLine(sp, lineX, sr.Y + sr.Height / 2, sr.Right, sr.Y + sr.Height / 2);
+                                }
+                            }
+                            foreach (var lt in upcomingDeadlines)
+                            {
+                                Rectangle rr = new Rectangle(listR.X, y, rowW, rowH);
+                                y += rowH + rowGap;
+                                DrawCalendarAgendaTodoRow(g, lt, rr, listR, rowH, chkSz, sel, now, false, theme, dpi, state, fRow, fRowDone, fTag, sfL, sfM);
+                            }
+                        }
+
+                        // 4. Unscheduled / undated Todo section (always inline in wide split, and auto-shown on empty Today in stacked)
                         if (showInlineUndatedSection)
                         {
                             if (drawUndatedSectionHeader)
@@ -2002,7 +2114,7 @@ namespace DeskFences
                             if (!string.IsNullOrEmpty(badge))
                             {
                                 bool overdue = item.IsOverdue(now);
-                                Color rawCol = overdue ? UrgentCoral : theme.AccentColor;
+                                Color rawCol = overdue ? UrgentCoral : (item.IsDeadlineSchedule ? HighAmber : theme.AccentColor);
                                 Color bFg = item.Done ? MutedInk(theme, 128) : ReadableAccent(rawCol, theme);
                                 Color bBg = item.Done
                                     ? Color.FromArgb(IsLightBody(theme) ? 14 : 26, BodyInk(theme))
@@ -3895,7 +4007,7 @@ namespace DeskFences
             float dpi = form.DpiScale;
 
             int w = (int)Math.Round(412 * dpi);
-            int h = (int)Math.Round(342 * dpi);
+            int h = (int)Math.Round(380 * dpi);
             Rectangle bounds = ClampPopupToScreen(form, new Rectangle(
                 form.Left + (form.Width - w) / 2,
                 form.Top + form.HeaderHeight + (int)(8 * dpi),
@@ -3921,7 +4033,7 @@ namespace DeskFences
                 dpi,
                 existing,
                 presetDueDate,
-                (txt, prio, sDate, sTime, dDate, dTime) =>
+                (txt, prio, schedKind, sDate, sTime, dDate, dTime) =>
                 {
                     var store = manager != null && manager.Config != null ? manager.Config.EnsureWidgetStore() : null;
                     List<TodoItemData> targetList = ownerCfg != null
@@ -3933,6 +4045,7 @@ namespace DeskFences
                         {
                             existing.Text = txt;
                             existing.Priority = prio;
+                            existing.ScheduleKind = schedKind;
                             existing.StartDate = sDate;
                             existing.StartTime = sTime;
                             existing.DueDate = dDate;
@@ -3945,6 +4058,7 @@ namespace DeskFences
                             {
                                 Text = txt,
                                 Priority = prio,
+                                ScheduleKind = schedKind,
                                 StartDate = sDate,
                                 StartTime = sTime,
                                 DueDate = dDate,

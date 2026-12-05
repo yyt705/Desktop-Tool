@@ -131,12 +131,18 @@ namespace DeskFences
 
                 int origMonth = calForm.WidgetState.CalendarMonth;
                 int origYear = calForm.WidgetState.CalendarYear;
+                Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
+                    "Calendar on Today must hide the '今天' button.");
                 var nextHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
                 Point nextPt = new Point(nextHit.Bounds.Left + nextHit.Bounds.Width / 2, nextHit.Bounds.Top + nextHit.Bounds.Height / 2);
                 Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, nextPt, false), "Clicking calendar next month must be handled.");
                 DateTime expectedNext = new DateTime(origYear, origMonth, 1).AddMonths(1);
                 Check(calForm.WidgetState.CalendarYear == expectedNext.Year && calForm.WidgetState.CalendarMonth == expectedNext.Month,
                     "Calendar next button must advance month.");
+
+                using (var bmp2 = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                using (var g2 = Graphics.FromImage(bmp2))
+                    calForm.DrawLayeredSurface(g2);
 
                 var todayHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_today");
                 Point todayPt = new Point(todayHit.Bounds.Left + todayHit.Bounds.Width / 2, todayHit.Bounds.Top + todayHit.Bounds.Height / 2);
@@ -501,7 +507,7 @@ namespace DeskFences
             // Note & Todo at double-flush minimum 4x3 (144x104)
             assertCleanRender(CardKinds.Note, new Size(144, 104), null);
             assertCleanRender(CardKinds.Todo, new Size(144, 104), null);
-            // Calendar at double-flush minimum 4x4 (144x192): verify all 42 days & non-overlapping nav buttons
+            // Calendar at double-flush minimum 4x4 (144x192): verify all 42 days & non-overlapping nav buttons (on Today & away from Today)
             {
                 var calCfg = new FenceConfig { CardKind = CardKinds.Calendar, Title = "日历", WidgetData = new WidgetCardData() };
                 var calSt = new WidgetRuntimeState();
@@ -512,11 +518,24 @@ namespace DeskFences
                     DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, calBody, theme, 1f, calSt);
                 }
                 Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42, "Double-flush 4x4 calendar must render all 42 day cells.");
-                var prevH = calSt.HitRegions.Single(h => h.Action == "cal_prev").Bounds;
+                Check(!calSt.HitRegions.Any(h => h.Action == "cal_today"), "Double-flush 4x4 calendar on Today must hide '今天' button.");
+                var prevOnToday = calSt.HitRegions.Single(h => h.Action == "cal_prev").Bounds;
+                var nextOnToday = calSt.HitRegions.Single(h => h.Action == "cal_next").Bounds;
+                Check(prevOnToday.Right <= nextOnToday.Left && nextOnToday.Right <= calBody.Right,
+                    "Double-flush 4x4 calendar paired nav arrows must never overlap or clip!");
+
+                // Away from Today: '今天' button appears in its own separate spot left of paired arrows without clipping
+                calSt.SelectedDate = DateTime.Today.AddDays(1);
+                using (var bmp = new Bitmap(calBody.Width, calBody.Height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb))
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, calBody, theme, 1f, calSt);
+                }
                 var todayH = calSt.HitRegions.Single(h => h.Action == "cal_today").Bounds;
+                var prevH = calSt.HitRegions.Single(h => h.Action == "cal_prev").Bounds;
                 var nextH = calSt.HitRegions.Single(h => h.Action == "cal_next").Bounds;
-                Check(prevH.Right <= todayH.Left && todayH.Right <= nextH.Left && nextH.Right <= calBody.Right,
-                    "Double-flush 4x4 calendar nav buttons must never overlap or clip!");
+                Check(todayH.Left >= calBody.Left && todayH.Right < prevH.Left && prevH.Right <= nextH.Left && nextH.Right <= calBody.Right,
+                    "Double-flush 4x4 calendar nav buttons ('今天' + paired arrows) must never overlap or clip!");
             }
         }
 
@@ -2936,7 +2955,7 @@ namespace DeskFences
             var dlgTheme = FenceTheme.Resolve("acrylic_light");
             foreach (bool isLight in new[] { true, false })
             {
-                using (var dTodo = FluentWidgetDialogs.BuildTodoDialog(new Rectangle(0, 0, 412, 342), dlgTheme, 1f, null, today, null, null, null, isLight))
+                using (var dTodo = FluentWidgetDialogs.BuildTodoDialog(new Rectangle(0, 0, 412, 380), dlgTheme, 1f, null, today, null, null, null, isLight))
                 using (var dCd = FluentWidgetDialogs.BuildCountdownDialog(new Rectangle(0, 0, 380, 222), dlgTheme, 1f, null, null, null, null, isLight))
                 using (var dCal = FluentWidgetDialogs.BuildCalendarNoteDialog(new Rectangle(0, 0, 348, 206), dlgTheme, 1f, "12月3日 周四 · 日程备忘", "例会", null, null, null, isLight))
                 {
@@ -3434,7 +3453,7 @@ namespace DeskFences
             cfg.WidgetStore.HasTodoStore = true;
             cfg.WidgetStore.TodoItems = new List<TodoItemData>
             {
-                new TodoItemData { Id = "td_dated", Text = "定时任务", DueDate = "2026-12-20", Priority = 0, Done = false },
+                new TodoItemData { Id = "td_dated", Text = "定时任务", ScheduleKind = TodoItemData.ScheduleKindSingleDay, StartDate = "2026-12-20", DueDate = "2026-12-20", Priority = 0, Done = false },
                 new TodoItemData { Id = "td_undated_hi", Text = "未定高优待办", Priority = 1, Done = false },
                 new TodoItemData { Id = "td_undated_lo", Text = "未定普通待办", Priority = 0, Done = false }
             };
@@ -3639,6 +3658,246 @@ namespace DeskFences
             }
         }
 
+        private static void CheckCalendarTwoTodoKindsAndHeaderLayout(string dir)
+        {
+            // 1. Two distinct Todo schedule categories: single_day ("仅当日") vs deadline ("截止前完成")
+            var singleTimed = new TodoItemData
+            {
+                Id = "sd_timed",
+                Text = "当日评审会",
+                ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                StartDate = "2026-12-10",
+                StartTime = "14:00",
+                DueTime = "15:30",
+                Priority = 1
+            };
+            singleTimed.NormalizeSchedule();
+            Check(singleTimed.IsSingleDaySchedule && !singleTimed.IsDeadlineSchedule &&
+                  singleTimed.StartDate == "2026-12-10" && singleTimed.DueDate == "2026-12-10" &&
+                  singleTimed.StartTime == "14:00" && singleTimed.DueTime == "15:30",
+                "Single-day todo must normalize StartDate==DueDate while keeping optional start/end times.");
+            Check(!singleTimed.OccursOnDate(new DateTime(2026, 12, 6)) &&
+                  !singleTimed.OccursOnDate(new DateTime(2026, 12, 9)) &&
+                  singleTimed.OccursOnDate(new DateTime(2026, 12, 10)) &&
+                  !singleTimed.OccursOnDate(new DateTime(2026, 12, 11)) &&
+                  !singleTimed.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 10)) &&
+                  singleTimed.FormatForDateAgenda(new DateTime(2026, 12, 10)) == "14:00-15:30",
+                "Single-day todo must appear ONLY on its exact day and format its single-day time range.");
+
+            var singleAllDay = new TodoItemData
+            {
+                Id = "sd_allday",
+                Text = "当日体检",
+                ScheduleKind = TodoItemData.ScheduleKindSingleDay,
+                DueDate = "2026-12-10"
+            };
+            singleAllDay.NormalizeSchedule();
+            Check(singleAllDay.IsSingleDaySchedule && singleAllDay.FormatForDateAgenda(new DateTime(2026, 12, 10)) == "当日",
+                "All-day single-day todo must display '当日' agenda badge.");
+
+            var deadlineOpen = new TodoItemData
+            {
+                Id = "dl_open",
+                Text = "提交季度汇报",
+                ScheduleKind = TodoItemData.ScheduleKindDeadline,
+                DueDate = "2026-12-15",
+                Priority = 0
+            };
+            deadlineOpen.NormalizeSchedule();
+            Check(deadlineOpen.IsDeadlineSchedule && !deadlineOpen.IsSingleDaySchedule && !deadlineOpen.HasStartDate,
+                "Open-start deadline todo must resolve to deadline schedule with no StartDate.");
+            Check(deadlineOpen.OccursOnDate(new DateTime(2026, 12, 6)) &&
+                  deadlineOpen.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 6)) &&
+                  deadlineOpen.FormatForDateAgenda(new DateTime(2026, 12, 6)) == "12/15 止",
+                "Deadline todo without StartDate must appear on earlier dates as an upcoming deadline ('12/15 止').");
+            Check(deadlineOpen.OccursOnDate(new DateTime(2026, 12, 14)) &&
+                  deadlineOpen.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 14)) &&
+                  deadlineOpen.FormatForDateAgenda(new DateTime(2026, 12, 14)) == "明天止",
+                "Deadline todo one day before DueDate must show '明天止'.");
+            Check(deadlineOpen.OccursOnDate(new DateTime(2026, 12, 15)) &&
+                  !deadlineOpen.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 15)) &&
+                  deadlineOpen.FormatForDateAgenda(new DateTime(2026, 12, 15)) == "当日截止",
+                "Deadline todo on its DueDate must appear as due-today ('当日截止'), not upcoming.");
+            Check(!deadlineOpen.OccursOnDate(new DateTime(2026, 12, 16)),
+                "Deadline todo must NOT appear on dates strictly after its DueDate.");
+
+            var deadlineFutureStart = new TodoItemData
+            {
+                Id = "dl_future_start",
+                Text = "十号后开始准备发布",
+                ScheduleKind = TodoItemData.ScheduleKindDeadline,
+                StartDate = "2026-12-10",
+                DueDate = "2026-12-15",
+                DueTime = "18:00",
+                Priority = 2
+            };
+            deadlineFutureStart.NormalizeSchedule();
+            Check(!deadlineFutureStart.OccursOnDate(new DateTime(2026, 12, 6)) &&
+                  !deadlineFutureStart.OccursOnDate(new DateTime(2026, 12, 9)),
+                "Deadline todo whose StartDate is later than the viewed date MUST be hidden on earlier dates.");
+            Check(deadlineFutureStart.OccursOnDate(new DateTime(2026, 12, 10)) &&
+                  deadlineFutureStart.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 10)) &&
+                  deadlineFutureStart.OccursOnDate(new DateTime(2026, 12, 15)) &&
+                  !deadlineFutureStart.IsUpcomingDeadlineOnDate(new DateTime(2026, 12, 15)) &&
+                  deadlineFutureStart.FormatForDateAgenda(new DateTime(2026, 12, 15)) == "18:00 止" &&
+                  !deadlineFutureStart.OccursOnDate(new DateTime(2026, 12, 16)),
+                "Deadline todo with StartDate must appear across [StartDate..DueDate] and hide after DueDate.");
+
+            // Legacy backward compatibility (ScheduleKind == null)
+            var legacyDueOnly = new TodoItemData { Id = "leg_due", Text = "旧版截止", DueDate = "2026-12-15" };
+            var legacySameDay = new TodoItemData { Id = "leg_day", Text = "旧版当日", StartDate = "2026-12-10", DueDate = "2026-12-10" };
+            Check(legacyDueOnly.IsDeadlineSchedule && legacyDueOnly.OccursOnDate(new DateTime(2026, 12, 6)),
+                "Legacy DueDate-only todo must infer deadline behavior cleanly.");
+            Check(legacySameDay.IsSingleDaySchedule && legacySameDay.OccursOnDate(new DateTime(2026, 12, 10)) && !legacySameDay.OccursOnDate(new DateTime(2026, 12, 6)),
+                "Legacy StartDate==DueDate todo must infer single-day behavior cleanly.");
+
+            // 2. JSON round-trip persistence for explicit ScheduleKind
+            var cfg = new AppConfig { GlobalThemeId = "acrylic_light", GlobalOpacityPercent = 15 };
+            cfg.WidgetStore.HasTodoStore = true;
+            cfg.WidgetStore.TodoItems = new List<TodoItemData> { singleTimed, deadlineOpen, deadlineFutureStart };
+            var calCfg = new FenceConfig
+            {
+                Id = "cal_v124",
+                Title = "日历",
+                CardKind = CardKinds.Calendar,
+                ThemeId = "acrylic_light",
+                GlassOpacityPercent = 15,
+                WidgetData = new WidgetCardData()
+            };
+            cfg.Fences.Add(calCfg);
+
+            string p = Path.Combine(dir, "todo_two_kinds_v124.json");
+            cfg.Save(p);
+            var reloaded = AppConfig.Load(p);
+            var rSingle = reloaded.WidgetStore.TodoItems.Single(x => x.Id == "sd_timed");
+            var rDl = reloaded.WidgetStore.TodoItems.Single(x => x.Id == "dl_open");
+            Check(rSingle.ScheduleKind == TodoItemData.ScheduleKindSingleDay && rDl.ScheduleKind == TodoItemData.ScheduleKindDeadline,
+                "Explicit ScheduleKind must survive JSON save/load round-trip intact.");
+
+            // 3. Calendar collector ordering + live agenda rendering for both on-day & upcoming deadlines
+            var dec06List = DesktopWidgetRenderer.CollectLinkedTodosForDate(cfg.Fences, new DateTime(2026, 12, 6), cfg.WidgetStore);
+            Check(dec06List.Count == 1 && dec06List[0].Item.Id == "dl_open",
+                "On 12/06 only open-start deadline due later should show (single-day 12/10 and future-start 12/10..15 must be hidden). Got " + dec06List.Count);
+
+            var dec10List = DesktopWidgetRenderer.CollectLinkedTodosForDate(cfg.Fences, new DateTime(2026, 12, 10), cfg.WidgetStore);
+            Check(dec10List.Count == 3 && dec10List[0].Item.Id == "sd_timed",
+                "On 12/10 on-day task must come first followed by both active upcoming deadlines. Got " + dec10List.Count);
+
+            var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+            typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, new Dictionary<string, FenceChromeForm>());
+            typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase));
+            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+
+            using (var calForm = new FenceChromeForm(mgr, calCfg))
+            {
+                float dpi = calForm.DpiScale;
+                Action redrawCal = () =>
+                {
+                    using (var bmp = new Bitmap(calForm.Width, calForm.Height, PixelFormat.Format32bppPArgb))
+                    using (var g = Graphics.FromImage(bmp))
+                        calForm.DrawLayeredSurface(g);
+                };
+
+                // Wide split rendering of 12/10 shows BOTH single-day AND upcoming deadline interactive toggles
+                calForm.Size = new Size((int)Math.Ceiling(470 * dpi), (int)Math.Ceiling(310 * dpi));
+                calForm.WidgetState.CalendarYear = 2026;
+                calForm.WidgetState.CalendarMonth = 12;
+                calForm.WidgetState.SelectedDate = new DateTime(2026, 12, 10);
+                calForm.WidgetState.CalendarShowUndated = false;
+                redrawCal();
+                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|sd_timed") &&
+                      calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|dl_open") &&
+                      calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|dl_future_start"),
+                    "Calendar agenda on 12/10 must render interactive toggles for both on-day single-day task and upcoming deadlines.");
+
+                // Toggle upcoming deadline directly from Calendar agenda
+                var dlToggle = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_todo_toggle" && h.TargetId == "__store__|dl_open");
+                Point dlPt = new Point(dlToggle.Bounds.Left + dlToggle.Bounds.Width / 2, dlToggle.Bounds.Top + dlToggle.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, dlPt, false) && deadlineOpen.Done,
+                    "Toggling an upcoming deadline item inside Calendar agenda must persist Done=true.");
+
+                // 4. Calendar Header Navigation Layout:
+                //    - Prev/Next arrows sit closely paired side-by-side at right
+                //    - '今天' button sits in its own separate nearby spot left of Prev
+                //    - '今天' button appears ONLY when NOT on today!
+                DateTime today = DateTime.Today;
+                calForm.Size = new Size((int)Math.Ceiling(340 * dpi), (int)Math.Ceiling(340 * dpi));
+                calForm.WidgetState.CalendarYear = today.Year;
+                calForm.WidgetState.CalendarMonth = today.Month;
+                calForm.WidgetState.SelectedDate = today;
+                calForm.WidgetState.CalendarShowUndated = false;
+                redrawCal();
+
+                var prevOnToday = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
+                var nextOnToday = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                var todayOnToday = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_today");
+                int arrowGap = nextOnToday.Bounds.Left - prevOnToday.Bounds.Right;
+                Check(todayOnToday == null,
+                    "Calendar header MUST hide '今天' button when already viewing & selecting Today.");
+                Check(prevOnToday.Bounds.Y == nextOnToday.Bounds.Y && arrowGap >= 2 && arrowGap <= (int)Math.Ceiling(5 * dpi),
+                    string.Format("Prev and Next arrows must sit adjacent side-by-side! arrowGap={0} prev={1} next={2}",
+                        arrowGap, prevOnToday.Bounds, nextOnToday.Bounds));
+
+                // Select a different date in the SAME month -> '今天' button MUST appear in its separate nearby spot!
+                calForm.WidgetState.SelectedDate = today.Day == 1 ? today.AddDays(1) : today.AddDays(-1);
+                redrawCal();
+                var prevAway = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_prev");
+                var nextAway = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                var todayAway = calForm.WidgetState.HitRegions.FirstOrDefault(h => h.Action == "cal_today");
+                Check(todayAway != null,
+                    "Calendar header MUST show '今天' button when another date is selected.");
+                int arrowGapAway = nextAway.Bounds.Left - prevAway.Bounds.Right;
+                int todayGroupGap = prevAway.Bounds.Left - todayAway.Bounds.Right;
+                Check(todayAway.Bounds.Y == prevAway.Bounds.Y &&
+                      todayGroupGap >= arrowGapAway + 3 && todayGroupGap <= (int)Math.Ceiling(16 * dpi),
+                    string.Format("'今天' button must sit in a separate nearby spot to the left of paired arrows! arrowGap={0} todayGroupGap={1}",
+                        arrowGapAway, todayGroupGap));
+
+                // Click '今天' -> returns to Today and hides '今天' button again!
+                Point tPt = new Point(todayAway.Bounds.Left + todayAway.Bounds.Width / 2, todayAway.Bounds.Top + todayAway.Bounds.Height / 2);
+                Check(DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState, tPt, false) &&
+                      calForm.WidgetState.SelectedDate.Date == today,
+                    "Clicking '今天' must jump back to Today.");
+                redrawCal();
+                Check(!calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
+                    "After returning to Today, '今天' button must disappear again.");
+
+                // Navigating to another month also brings back '今天' button
+                var nextBtnHit = calForm.WidgetState.HitRegions.First(h => h.Action == "cal_next");
+                DesktopWidgetRenderer.HandleClick(calForm, mgr, calForm.WidgetState,
+                    new Point(nextBtnHit.Bounds.Left + nextBtnHit.Bounds.Width / 2, nextBtnHit.Bounds.Top + nextBtnHit.Bounds.Height / 2), false);
+                redrawCal();
+                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
+                    "Viewing a different month must display the '今天' button.");
+
+                // Viewing undated-only mode while on Today also displays '今天' button
+                cfg.WidgetStore.TodoItems.Add(new TodoItemData { Id = "u_mode_chk", Text = "未定验证" });
+                calForm.WidgetState.CalendarYear = today.Year;
+                calForm.WidgetState.CalendarMonth = today.Month;
+                calForm.WidgetState.SelectedDate = today;
+                calForm.WidgetState.CalendarShowUndated = true;
+                redrawCal();
+                Check(calForm.WidgetState.HitRegions.Any(h => h.Action == "cal_today"),
+                    "Viewing dedicated undated-only mode must display the '今天' button to return to Today.");
+            }
+
+            // 5. BuildTodoDialog renders all 3 schedule modes cleanly in Light and Dark themes
+            var dlgTheme = FenceTheme.Resolve("acrylic_light");
+            TodoItemData[] samples = { null, singleTimed, deadlineOpen, deadlineFutureStart };
+            foreach (bool isLight in new[] { true, false })
+            {
+                foreach (var sample in samples)
+                {
+                    using (var dlg = FluentWidgetDialogs.BuildTodoDialog(new Rectangle(0, 0, 412, 380), dlgTheme, 1f, sample, new DateTime(2026, 12, 10), null, null, null, isLight))
+                    {
+                        Check(dlg.Controls.Count >= 6,
+                            "BuildTodoDialog must construct full 3-mode schedule UI cleanly for every schedule kind.");
+                    }
+                }
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -3648,6 +3907,7 @@ namespace DeskFences
             CheckNoteZOrderMenuDismissConfirmAndAnimations(dir);
             CheckPerformanceAndBackdropStability();
             CheckCalendarV123Enhancements();
+            CheckCalendarTwoTodoKindsAndHeaderLayout(dir);
             CheckInlineTextPopupGeometryAndStyle();
             CheckLiquidGlassPhysicsAndReadability();
             CheckMinSizeProtectionAndCompactLayouts(dir);
