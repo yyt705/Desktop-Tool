@@ -3862,8 +3862,8 @@ namespace DeskFences
                 Check(todayOnToday == null,
                     "Calendar header MUST hide '今天' button when already viewing & selecting Today.");
                 Check(prevOnToday.Bounds.Y == nextOnToday.Bounds.Y && arrowGap >= 3 && arrowGap <= (int)Math.Ceiling(6 * dpi) &&
-                      prevOnToday.Bounds.Height >= (int)Math.Floor(25 * dpi),
-                    string.Format("Prev and Next arrows must be generously sized and cleanly spaced! arrowGap={0} prev={1} next={2}",
+                      prevOnToday.Bounds.Height >= (int)Math.Floor(19 * dpi) && prevOnToday.Bounds.Height <= (int)Math.Ceiling(23 * dpi),
+                    string.Format("Prev and Next arrows must have sleek height and clean spacing! arrowGap={0} prev={1} next={2}",
                         arrowGap, prevOnToday.Bounds, nextOnToday.Bounds));
 
                 // Select a different date in the SAME month -> '今天' button MUST appear with EXACTLY equal gap as prev<->next!

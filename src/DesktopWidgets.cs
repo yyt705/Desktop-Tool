@@ -1053,9 +1053,9 @@ namespace DeskFences
             // Geometrically exact vector chevron centered on drawR (zero font baseline/overhang bias!)
             float cx = drawR.X + drawR.Width * 0.5f;
             float cy = drawR.Y + drawR.Height * 0.5f;
-            float armY = Math.Max(3.2f, Math.Min(drawR.Height * 0.21f, 4.8f * dpi));
+            float armY = Math.Max(2.8f, Math.Min(drawR.Height * 0.21f, 4.0f * dpi));
             float armX = armY * 0.56f;
-            float strokeW = Math.Max(1.5f, 1.65f * dpi);
+            float strokeW = Math.Max(1.4f, 1.5f * dpi);
             PointF[] pts = isNext
                 ? new[]
                 {
@@ -1177,14 +1177,14 @@ namespace DeskFences
             bool tightW = calArea.Width < (int)Math.Round(165 * dpi);
             bool compactW = calArea.Width < (int)Math.Round(205 * dpi);
             int navH = tightW
-                ? Math.Max(22, (int)Math.Round(23 * dpi))
-                : (compactW ? Math.Max(24, (int)Math.Round(25 * dpi)) : Math.Max(26, (int)Math.Round(27 * dpi)));
+                ? Math.Max(18, (int)Math.Round(19 * dpi))
+                : (compactW ? Math.Max(19, (int)Math.Round(20 * dpi)) : Math.Max(20, (int)Math.Round(21 * dpi)));
             int btnW = navH; // exact square nav icon buttons so vector chevrons sit visually balanced
             int todayW = tightW
-                ? Math.Max(24, (int)Math.Round(26 * dpi))
-                : (compactW ? Math.Max(30, (int)Math.Round(32 * dpi)) : Math.Max(42, (int)Math.Round(44 * dpi)));
+                ? Math.Max(22, (int)Math.Round(24 * dpi))
+                : (compactW ? Math.Max(28, (int)Math.Round(30 * dpi)) : Math.Max(36, (int)Math.Round(38 * dpi)));
             // Strictly equal gap between "今天", "<", and ">" (show "今天" ONLY when away from today)
-            int navGap = tightW ? Math.Max(3, (int)Math.Round(3 * dpi)) : Math.Max(4, (int)Math.Round(4.5f * dpi));
+            int navGap = tightW ? Math.Max(3, (int)Math.Round(3 * dpi)) : Math.Max(4, (int)Math.Round(4f * dpi));
             int titleGap = tightW ? Math.Max(3, (int)Math.Round(4 * dpi)) : Math.Max(5, (int)Math.Round(6 * dpi));
 
             bool onToday = !state.CalendarShowUndated &&
@@ -1201,8 +1201,8 @@ namespace DeskFences
             int monthRight = (showTodayBtn ? todayBtn.Left : prevBtn.Left) - titleGap;
             Rectangle monthRect = new Rectangle(calArea.X, calArea.Y, Math.Max(30, monthRight - calArea.X), navH);
 
-            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.4f : 13.8f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
-            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(10f, (compactW ? 10.8f : 11.6f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fMonth = new Font("Microsoft YaHei UI", Math.Max(10f, (tightW ? 11.5f : (compactW ? 12.2f : 13.5f)) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fNav = new Font("Microsoft YaHei UI", Math.Max(9.5f, (compactW ? 10.2f : 10.8f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Brush tb = new SolidBrush(BodyInk(theme)))
             using (StringFormat sfLeft = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
@@ -1251,7 +1251,7 @@ namespace DeskFences
                 else if (stackedVisibleCount == 1)
                 {
                     targetAgendaH = area.Height >= (int)Math.Round(186 * dpi)
-                        ? Math.Max(56, (int)Math.Round(60 * dpi))
+                        ? Math.Max(60, (int)Math.Round(64 * dpi))
                         : Math.Max(31, (int)Math.Round(35 * dpi));
                 }
                 else
@@ -1534,17 +1534,17 @@ namespace DeskFences
 
             string timeTag = showUndatedBadge ? "未定" : it.FormatForDateAgenda(sel);
             int tagW = !string.IsNullOrEmpty(timeTag)
-                ? Math.Min((int)(rr.Width * 0.42f), (int)Math.Ceiling(g.MeasureString(timeTag, fTag, PointF.Empty, sfM).Width) + (int)Math.Round(8 * dpi))
+                ? Math.Min((int)(rr.Width * 0.42f), (int)Math.Ceiling(g.MeasureString(timeTag, fTag, PointF.Empty, sfM).Width) + (int)Math.Round(10 * dpi))
                 : 0;
-            Rectangle txtR = new Rectangle(chkR.Right + Math.Max(5, (int)(6 * dpi)), rr.Y,
-                Math.Max(16, rr.Right - (chkR.Right + Math.Max(5, (int)(6 * dpi))) - tagW - 4), rowH);
+            Rectangle txtR = new Rectangle(chkR.Right + Math.Max(6, (int)(7 * dpi)), rr.Y,
+                Math.Max(16, rr.Right - (chkR.Right + Math.Max(6, (int)(7 * dpi))) - tagW - 4), rowH);
             AddHit(state, Rectangle.Intersect(txtR, listR), "cal_todo_edit", keyId);
 
             if (it.Done)
             {
                 using (Brush ab = new SolidBrush(theme.AccentColor))
                     g.FillEllipse(ab, chkR);
-                using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.3f, 1.5f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.4f, 1.6f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                 {
                     g.DrawLines(cp, new[]
                     {
@@ -1557,7 +1557,7 @@ namespace DeskFences
             else
             {
                 Color ringCol = it.IsOverdue(now) || it.Priority == 2 ? UrgentCoral : (it.Priority == 1 ? HighAmber : theme.AccentColor);
-                using (Pen rp = new Pen(ringCol, Math.Max(1.3f, 1.4f * dpi)))
+                using (Pen rp = new Pen(ringCol, Math.Max(1.4f, 1.5f * dpi)))
                     g.DrawEllipse(rp, chkR);
             }
 
@@ -1574,7 +1574,8 @@ namespace DeskFences
                 Color tFg = it.Done
                     ? MutedInk(theme, 130)
                     : (showUndatedBadge ? MutedInk(theme, 175) : ReadableAccent(rawCol, theme));
-                Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - Math.Max(15, (int)(16 * dpi))) / 2), tagW, Math.Max(15, (int)(16 * dpi)));
+                int tagH = Math.Max(17, (int)Math.Round(18.5f * dpi));
+                Rectangle tagR = new Rectangle(rr.Right - tagW, rr.Y + Math.Max(1, (rowH - tagH) / 2), tagW, tagH);
                 using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(tagR, tagR.Height / 2))
                 using (Brush tbg = new SolidBrush(showUndatedBadge ? SoftPillFill(theme, false) : Color.FromArgb(IsLightBody(theme) ? 26 : 54, rawCol)))
                     g.FillPath(tbg, tp);
@@ -1642,7 +1643,7 @@ namespace DeskFences
                     summary = narrowPanel ? sel.ToString("M月d日") : dateLbl;
 
                 int textRight = addBtnStrip.Left - gapStrip;
-                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(10f, 11.2f * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fn = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.2f) * dpi), dayTotalCount > 0 ? FontStyle.Regular : FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (Brush fb = new SolidBrush(dayTotalCount > 0 ? BodyInk(theme) : MutedInk(theme, 168)))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
@@ -1664,7 +1665,7 @@ namespace DeskFences
             string addTargetKey = undatedOnly ? "__undated__" : selKey;
             AddHit(state, addTodoBtn, "cal_add_todo", addTargetKey);
 
-            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(10.2f, 11.4f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fHdr = new Font("Microsoft YaHei UI", Math.Max(11f, (narrowPanel ? 11.6f : 12.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font fAction = new Font("Microsoft YaHei UI", Math.Max(10f, (narrowPanel ? 10.6f : 11.4f) * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
             using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
             {
@@ -1694,16 +1695,16 @@ namespace DeskFences
             if (!undatedOnly && dayTotalCount == 0 && !showInlineUndatedSection)
             {
                 // Wide split empty state when neither dated nor undated items exist
-                using (Font fEmpty = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fEmpty = new Font("Microsoft YaHei UI", Math.Max(10.8f, 12.0f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
                 using (Brush eb = new SolidBrush(MutedInk(theme, 138)))
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
                     g.DrawString("当日暂无待办", fEmpty, eb, listR, sfC);
                 return;
             }
 
-            int rowH = Math.Max(18, (int)Math.Round(20 * dpi));
-            int rowGap = Math.Max(2, (int)Math.Round(2 * dpi));
-            int secH = Math.Max(15, (int)Math.Round(16 * dpi));
+            int rowH = Math.Max(22, (int)Math.Round(24 * dpi));
+            int rowGap = Math.Max(2, (int)Math.Round(3 * dpi));
+            int secH = Math.Max(18, (int)Math.Round(19 * dpi));
 
             // Partition SelectedDate todos into:
             //   1) onDayTodos       : single-day tasks on `sel` + deadline tasks whose DueDate == `sel`
@@ -1757,13 +1758,14 @@ namespace DeskFences
                 int y = listR.Y - state.CalendarAgendaScrollPx;
                 int rightScrollPad = state.CalendarAgendaMaxScrollPx > 0 ? Math.Max(5, (int)Math.Round(6 * dpi)) : 0;
                 int rowW = Math.Max(20, listR.Width - rightScrollPad);
-                int chkSz = Math.Max(11, (int)Math.Round(12.5f * dpi));
+                int chkSz = Math.Max(13, (int)Math.Round(14.5f * dpi));
                 DateTime now = DateTime.Now;
 
-                using (Font fRow = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.8f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Font fRowDone = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.8f * dpi), FontStyle.Strikeout, GraphicsUnit.Pixel))
-                using (Font fTag = new Font("Microsoft YaHei UI", Math.Max(8.5f, 9.5f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
-                using (Font fSec = new Font("Microsoft YaHei UI", Math.Max(8.4f, 9.2f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+                float rowFontPx = Math.Max(11.2f, (narrowPanel ? 11.8f : 12.6f) * dpi);
+                using (Font fRow = new Font("Microsoft YaHei UI", rowFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fRowDone = new Font("Microsoft YaHei UI", rowFontPx, FontStyle.Strikeout, GraphicsUnit.Pixel))
+                using (Font fTag = new Font("Microsoft YaHei UI", Math.Max(9.6f, 10.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fSec = new Font("Microsoft YaHei UI", Math.Max(9.6f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
                 using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
                 using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                 {
