@@ -10,26 +10,22 @@ namespace DeskFences
 {
     /// <summary>
     /// Single-source pure-vector brand identity &amp; multi-resolution Windows icon renderer
-    /// for 方糖桌面 (white rounded tile + warm tangerine 3-face isometric sugar cube).
+    /// for 方糖桌面 (borderless floating warm-tangerine 3-face isometric sugar cube).
     /// </summary>
     internal static class AppBrandIcon
     {
         public const string BrandDisplayName = "方糖桌面";
         public const string BrandTagline = "轻量液态玻璃桌面分区与卡片工具";
 
-        // Warm tangerine-caramel sugar cube palette (Scheme C: 白底暖橘小方糖)
-        private static readonly Color TileTop = Color.FromArgb(255, 255, 255, 255);
-        private static readonly Color TileBottom = Color.FromArgb(255, 246, 249, 253);
-        private static readonly Color TileRim = Color.FromArgb(54, 148, 163, 184);
+        // Borderless warm tangerine-caramel sugar cube palette (rich honey-gold top so it pops cleanly on both light & dark taskbars)
+        private static readonly Color TopFaceLight = Color.FromArgb(255, 255, 218, 128);
+        private static readonly Color TopFaceDeep = Color.FromArgb(255, 248, 190, 78);
 
-        private static readonly Color TopFaceLight = Color.FromArgb(255, 255, 228, 168);
-        private static readonly Color TopFaceDeep = Color.FromArgb(255, 250, 206, 126);
+        private static readonly Color LeftFaceLight = Color.FromArgb(255, 255, 166, 44);
+        private static readonly Color LeftFaceDeep = Color.FromArgb(255, 243, 130, 16);
 
-        private static readonly Color LeftFaceLight = Color.FromArgb(255, 255, 178, 58);
-        private static readonly Color LeftFaceDeep = Color.FromArgb(255, 246, 142, 24);
-
-        private static readonly Color RightFaceLight = Color.FromArgb(255, 255, 118, 38);
-        private static readonly Color RightFaceDeep = Color.FromArgb(255, 234, 82, 16);
+        private static readonly Color RightFaceLight = Color.FromArgb(255, 255, 108, 30);
+        private static readonly Color RightFaceDeep = Color.FromArgb(255, 226, 72, 12);
 
         private static readonly int[] MultiIcoSizes = new[] { 16, 20, 24, 32, 48, 64, 128, 256 };
         private static readonly int[] RuntimeIconSizes = new[] { 16, 20, 24, 32, 48 };
@@ -50,45 +46,18 @@ namespace DeskFences
                 g.PixelOffsetMode = PixelOffsetMode.HighQuality;
                 g.CompositingQuality = CompositingQuality.HighQuality;
 
-                // 1. Crisp pure-white rounded-square base tile (leaves subtle breathing margin so anti-alias edges never clip)
-                float pad = smallTray ? 0.5f : Math.Max(1.0f, size * 0.032f);
-                float tileSize = Math.Max(4f, size - pad * 2f);
-                RectangleF tileRect = new RectangleF(ox + pad, oy + pad, tileSize, tileSize);
-                float tileRad = tileSize * (smallTray ? 0.24f : 0.235f);
-
-                if (drawShadow && size >= 28f)
-                {
-                    RectangleF shRect = new RectangleF(tileRect.X, tileRect.Y + Math.Max(1f, size * 0.03f), tileRect.Width, tileRect.Height);
-                    using (GraphicsPath shPath = CreateRoundRectF(shRect, tileRad))
-                    using (Brush shBr = new SolidBrush(Color.FromArgb(26, 20, 28, 42)))
-                        g.FillPath(shBr, shPath);
-                }
-
-                using (GraphicsPath tilePath = CreateRoundRectF(tileRect, tileRad))
-                using (LinearGradientBrush tileBg = new LinearGradientBrush(
-                    new PointF(tileRect.X, tileRect.Top),
-                    new PointF(tileRect.X, tileRect.Bottom),
-                    TileTop,
-                    TileBottom))
-                {
-                    g.FillPath(tileBg, tilePath);
-                    float rimW = smallTray ? 0.8f : Math.Max(1.0f, Math.Min(2.0f, size * 0.008f));
-                    using (Pen rimPen = new Pen(TileRim, rimW))
-                        g.DrawPath(rimPen, tilePath);
-                }
-
-                // 2. Centered 3-face warm-tangerine rounded isometric sugar cube with crisp uniform white Y-seam
+                // Borderless floating 3-face warm-tangerine rounded isometric sugar cube with crisp transparent Y-seam
                 const float cos30 = 0.8660254f;
                 const float sin30 = 0.5f;
-                float cx = tileRect.X + tileRect.Width * 0.5f;
-                float cy = tileRect.Y + tileRect.Height * 0.5f + (smallTray ? 0f : tileSize * 0.005f);
-                float outerR = tileSize * (smallTray ? 0.415f : 0.37f);
+                float cx = ox + size * 0.5f;
+                float cy = oy + size * 0.5f;
+                float outerR = size * (smallTray ? 0.475f : 0.46f);
 
-                // Shift each face slightly outward along its own bisector to produce an exact uniform white Y-seam
-                float seamGap = smallTray ? Math.Max(1.25f, outerR * 0.19f) : Math.Max(1.6f, outerR * 0.145f);
+                // Shift each face slightly outward along its own bisector to produce an exact uniform transparent Y-seam
+                float seamGap = smallTray ? Math.Max(1.35f, outerR * 0.145f) : Math.Max(2.0f, outerR * 0.118f);
                 float shift = seamGap / (2f * cos30);
                 float faceR = Math.Max(2f, outerR - shift);
-                float faceCornerR = smallTray ? Math.Max(0.55f, faceR * 0.10f) : Math.Max(1.0f, faceR * 0.105f);
+                float faceCornerR = smallTray ? Math.Max(0.65f, faceR * 0.105f) : Math.Max(1.2f, faceR * 0.105f);
 
                 // Top face (bisector: 0, -1)
                 PointF topO = new PointF(cx, cy - shift);
@@ -99,10 +68,6 @@ namespace DeskFences
                     topO,
                     new PointF(topO.X - faceR * cos30, topO.Y - faceR * sin30)
                 };
-                FillRoundedFace(g, topPts, faceCornerR,
-                    new PointF(topO.X - faceR * 0.6f, topO.Y - faceR),
-                    new PointF(topO.X + faceR * 0.6f, topO.Y),
-                    TopFaceLight, TopFaceDeep);
 
                 // Left face (bisector: -cos30, +sin30)
                 PointF leftO = new PointF(cx - shift * cos30, cy + shift * sin30);
@@ -113,10 +78,6 @@ namespace DeskFences
                     new PointF(leftO.X, leftO.Y + faceR),
                     new PointF(leftO.X - faceR * cos30, leftO.Y + faceR * sin30)
                 };
-                FillRoundedFace(g, leftPts, faceCornerR,
-                    new PointF(leftO.X - faceR * cos30, leftO.Y - faceR * sin30),
-                    new PointF(leftO.X, leftO.Y + faceR),
-                    LeftFaceLight, LeftFaceDeep);
 
                 // Right face (bisector: +cos30, +sin30)
                 PointF rightO = new PointF(cx + shift * cos30, cy + shift * sin30);
@@ -127,6 +88,30 @@ namespace DeskFences
                     new PointF(rightO.X + faceR * cos30, rightO.Y + faceR * sin30),
                     new PointF(rightO.X, rightO.Y + faceR)
                 };
+
+                if (drawShadow && size >= 28f)
+                {
+                    float shDy = Math.Max(1.2f, size * 0.032f);
+                    GraphicsState shState = g.Save();
+                    g.TranslateTransform(0f, shDy);
+                    using (Brush shBr = new SolidBrush(Color.FromArgb(24, 140, 56, 12)))
+                    {
+                        using (GraphicsPath pL = CreateRoundedPolygonPath(leftPts, faceCornerR)) g.FillPath(shBr, pL);
+                        using (GraphicsPath pR = CreateRoundedPolygonPath(rightPts, faceCornerR)) g.FillPath(shBr, pR);
+                    }
+                    g.Restore(shState);
+                }
+
+                FillRoundedFace(g, topPts, faceCornerR,
+                    new PointF(topO.X - faceR * 0.6f, topO.Y - faceR),
+                    new PointF(topO.X + faceR * 0.6f, topO.Y),
+                    TopFaceLight, TopFaceDeep);
+
+                FillRoundedFace(g, leftPts, faceCornerR,
+                    new PointF(leftO.X - faceR * cos30, leftO.Y - faceR * sin30),
+                    new PointF(leftO.X, leftO.Y + faceR),
+                    LeftFaceLight, LeftFaceDeep);
+
                 FillRoundedFace(g, rightPts, faceCornerR,
                     new PointF(rightO.X + faceR * cos30, rightO.Y - faceR * sin30),
                     new PointF(rightO.X, rightO.Y + faceR),
@@ -346,19 +331,6 @@ namespace DeskFences
                 PointF c2 = new PointF(b.X + (curr.X - b.X) * k, b.Y + (curr.Y - b.Y) * k);
                 path.AddBezier(a, c1, c2, b);
             }
-            path.CloseFigure();
-            return path;
-        }
-
-        private static GraphicsPath CreateRoundRectF(RectangleF r, float radius)
-        {
-            var path = new GraphicsPath();
-            float rad = Math.Max(0.5f, Math.Min(radius, Math.Min(r.Width, r.Height) * 0.5f));
-            float d = rad * 2f;
-            path.AddArc(r.X, r.Y, d, d, 180f, 90f);
-            path.AddArc(r.Right - d, r.Y, d, d, 270f, 90f);
-            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0f, 90f);
-            path.AddArc(r.X, r.Bottom - d, d, d, 90f, 90f);
             path.CloseFigure();
             return path;
         }

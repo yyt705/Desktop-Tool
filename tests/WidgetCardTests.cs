@@ -2506,20 +2506,20 @@ namespace DeskFences
                 "Multi-size ICO generator must emit a valid 8-resolution Windows ICO header.");
             using (var bmpLogo = AppBrandIcon.RenderBitmap(48))
             {
-                Check(bmpLogo.GetPixel(0, 0).A == 0 && bmpLogo.GetPixel(47, 47).A == 0,
-                    "Sugar-cube brand icon corners outside rounded tile must remain cleanly transparent.");
+                Check(bmpLogo.GetPixel(0, 0).A == 0 && bmpLogo.GetPixel(47, 47).A == 0 && bmpLogo.GetPixel(24, 24).A == 0,
+                    "Borderless sugar-cube icon must keep outer corners and center Y-seam cleanly transparent (no white box!).");
                 int whiteTilePx = 0, warmOrangeCubePx = 0;
-                for (int ly = 2; ly < 46; ly++)
+                for (int ly = 1; ly < 47; ly++)
                 {
-                    for (int lx = 2; lx < 46; lx++)
+                    for (int lx = 1; lx < 47; lx++)
                     {
                         Color p = bmpLogo.GetPixel(lx, ly);
-                        if (p.A > 240 && p.R > 240 && p.G > 240 && p.B > 240) whiteTilePx++;
-                        if (p.A > 240 && p.R > 220 && p.G >= 70 && p.G <= 215 && p.B < 130) warmOrangeCubePx++;
+                        if (p.A > 200 && p.R > 240 && p.G > 240 && p.B > 240) whiteTilePx++;
+                        if (p.A > 240 && p.R > 215 && p.G >= 65 && p.G <= 225 && p.B < 140) warmOrangeCubePx++;
                     }
                 }
-                Check(whiteTilePx >= 300 && warmOrangeCubePx >= 350,
-                    string.Format("Brand icon must render crisp white tile + warm tangerine 3-face sugar cube! whitePx={0} orangePx={1}", whiteTilePx, warmOrangeCubePx));
+                Check(whiteTilePx == 0 && warmOrangeCubePx >= 750,
+                    string.Format("Borderless brand icon must have ZERO white tile pixels and bold warm tangerine 3-face cube! whitePx={0} orangePx={1}", whiteTilePx, warmOrangeCubePx));
             }
 
             // 4. SettingsForm full 5-tab render, dynamic accent color following, live appearance & card/profile/backup controls
