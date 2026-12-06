@@ -2277,6 +2277,7 @@ namespace DeskFences
             public bool EverMoved;
         }
         private List<ResizeMemberTrack> _resizeTracks;
+        private double _lastResizeIconPushMs = -1000.0;
 
         private Form _renamePopup;
         private bool _isHeaderRenaming;
@@ -3246,40 +3247,26 @@ namespace DeskFences
 
         /// <summary>
         /// Advances every displaced resize member along its own critically damped 2nd-order spring
-        /// (omega=30.0 > resize frame omega=22.0) so squeezed icons immediately glide smoothly ahead of the
-        /// shrinking border via ultra-fast direct LVM_SETITEMPOSITION32 (~0.15ms per icon).
+        /// (omega=30.0 > resize frame omega=22.0) on every tick while pacing Explorer SysListView32
+        /// pushes to clean 60 Hz atomic batches (WM_SETREDRAW + tight dirty region) so compact
+        /// 15-20 icon reflow stays silky smooth with zero tearing or Explorer UI-thread backlog.
         /// </summary>
-        private bool StepResizeIconSprings(double dt)
+        private bool StepResizeIconSprings(double dt, bool forcePush = false)
         {
             if (_resizeTracks == null || _resizeTracks.Count == 0) return true;
             const double omegaIcon = 30.0;
             bool allSettled = true;
-            List<KeyValuePair<int, Point>> directMoves = null;
-            List<KeyValuePair<string, Point>> pidlMoves = null;
-
             foreach (var tr in _resizeTracks)
             {
                 bool trackDone =
-                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 0.5 && Math.Abs(tr.VelX) < 10.0 &&
-                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 0.5 && Math.Abs(tr.VelY) < 10.0;
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 1.0 && Math.Abs(tr.VelX) < 16.0 &&
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 1.0 && Math.Abs(tr.VelY) < 16.0;
                 if (trackDone)
                 {
                     tr.CurX = tr.AnimTargetClientPos.X;
                     tr.CurY = tr.AnimTargetClientPos.Y;
                     tr.VelX = 0;
                     tr.VelY = 0;
-                    if (tr.CurrentClientPos != tr.AnimTargetClientPos)
-                    {
-                        tr.CurrentClientPos = tr.AnimTargetClientPos;
-                        tr.EverMoved = true;
-                        if (directMoves == null)
-                        {
-                            directMoves = new List<KeyValuePair<int, Point>>();
-                            pidlMoves = new List<KeyValuePair<string, Point>>();
-                        }
-                        directMoves.Add(new KeyValuePair<int, Point>(tr.Index, tr.AnimTargetClientPos));
-                        pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, tr.AnimTargetClientPos));
-                    }
                     continue;
                 }
 
@@ -3287,45 +3274,80 @@ namespace DeskFences
                 StepCriticallyDampedSpring(ref tr.CurY, ref tr.VelY, tr.AnimTargetClientPos.Y, omegaIcon, dt);
 
                 bool nowDone =
-                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 0.5 && Math.Abs(tr.VelX) < 10.0 &&
-                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 0.5 && Math.Abs(tr.VelY) < 10.0;
-                if (!nowDone) allSettled = false;
-
-                int nx = nowDone ? tr.AnimTargetClientPos.X : (int)Math.Round(tr.CurX);
-                int ny = nowDone ? tr.AnimTargetClientPos.Y : (int)Math.Round(tr.CurY);
-                if (nowDone)
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 1.0 && Math.Abs(tr.VelX) < 16.0 &&
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 1.0 && Math.Abs(tr.VelY) < 16.0;
+                if (!nowDone)
+                    allSettled = false;
+                else
                 {
                     tr.CurX = tr.AnimTargetClientPos.X;
                     tr.CurY = tr.AnimTargetClientPos.Y;
                     tr.VelX = 0;
                     tr.VelY = 0;
                 }
-                Point next = new Point(nx, ny);
+            }
+
+            double nowMs = _animWatch != null && _animWatch.IsRunning ? _animWatch.Elapsed.TotalMilliseconds : 0.0;
+            bool shouldPush = forcePush || allSettled || (nowMs - _lastResizeIconPushMs >= 15.0) || (_lastResizeIconPushMs < 0);
+            if (!shouldPush)
+                return allSettled;
+
+            List<KeyValuePair<int, Point>> directMoves = null;
+            List<KeyValuePair<string, Point>> pidlMoves = null;
+            List<Rectangle> dirtyRects = null;
+            int cw = _resizeMetrics.CellWidth > 0 ? _resizeMetrics.CellWidth : 96;
+            int ch = _resizeMetrics.CellHeight > 0 ? _resizeMetrics.CellHeight : 112;
+            int padLeft = cw / 2 + 20;
+            int padRight = cw + 24;
+            const int padTop = 16;
+            int padBot = ch + 32;
+
+            foreach (var tr in _resizeTracks)
+            {
+                bool settledTrack =
+                    Math.Abs(tr.AnimTargetClientPos.X - tr.CurX) < 1.0 &&
+                    Math.Abs(tr.AnimTargetClientPos.Y - tr.CurY) < 1.0;
+                Point next = settledTrack
+                    ? tr.AnimTargetClientPos
+                    : new Point((int)Math.Round(tr.CurX), (int)Math.Round(tr.CurY));
                 if (next != tr.CurrentClientPos)
                 {
+                    Point prev = tr.CurrentClientPos;
                     tr.CurrentClientPos = next;
                     tr.EverMoved = true;
                     if (directMoves == null)
                     {
-                        directMoves = new List<KeyValuePair<int, Point>>();
-                        pidlMoves = new List<KeyValuePair<string, Point>>();
+                        directMoves = new List<KeyValuePair<int, Point>>(_resizeTracks.Count);
+                        pidlMoves = new List<KeyValuePair<string, Point>>(_resizeTracks.Count);
+                        dirtyRects = new List<Rectangle>(_resizeTracks.Count * 2);
                     }
                     directMoves.Add(new KeyValuePair<int, Point>(tr.Index, next));
                     pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, next));
+                    dirtyRects.Add(new Rectangle(prev.X - padLeft, prev.Y - padTop, padLeft + padRight, padTop + padBot));
+                    dirtyRects.Add(new Rectangle(next.X - padLeft, next.Y - padTop, padLeft + padRight, padTop + padBot));
                 }
             }
 
             if (directMoves != null && directMoves.Count > 0)
-                _manager.MoveResizeIconsLiveFrame(directMoves, pidlMoves);
+            {
+                _lastResizeIconPushMs = nowMs;
+                _manager.MoveResizeIconsLiveFrame(directMoves, pidlMoves, dirtyRects);
+            }
             return allSettled;
         }
 
-        private void CommitResizeTracksFinal(bool applyIconPositions)
+        private void CollectResizeTrackCommits(
+            bool applyIconPositions,
+            out List<KeyValuePair<int, Point>> directMoves,
+            out List<KeyValuePair<string, Point>> pidlMoves,
+            out Dictionary<string, Point> logicalStarts,
+            out Dictionary<string, Point> finalCells)
         {
+            directMoves = new List<KeyValuePair<int, Point>>();
+            pidlMoves = new List<KeyValuePair<string, Point>>();
+            logicalStarts = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+            finalCells = applyIconPositions ? new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase) : null;
             if (_resizeTracks == null || _resizeTracks.Count == 0) return;
-            var directMoves = new List<KeyValuePair<int, Point>>();
-            var pidlMoves = new List<KeyValuePair<string, Point>>();
-            var finalCells = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var tr in _resizeTracks)
             {
@@ -3339,13 +3361,24 @@ namespace DeskFences
                     tr.CurrentClientPos = target;
                     directMoves.Add(new KeyValuePair<int, Point>(tr.Index, target));
                     pidlMoves.Add(new KeyValuePair<string, Point>(tr.Identity, target));
+                    logicalStarts[tr.Identity] = tr.StartClientPos;
                 }
                 if (applyIconPositions)
                     finalCells[tr.Identity] = new Point(tr.Col, tr.Row);
             }
+        }
+
+        private void CommitResizeTracksFinal(bool applyIconPositions, bool insideRedrawBatch = false)
+        {
+            if (_resizeTracks == null || _resizeTracks.Count == 0) return;
+            List<KeyValuePair<int, Point>> directMoves;
+            List<KeyValuePair<string, Point>> pidlMoves;
+            Dictionary<string, Point> logicalStarts;
+            Dictionary<string, Point> finalCells;
+            CollectResizeTrackCommits(applyIconPositions, out directMoves, out pidlMoves, out logicalStarts, out finalCells);
 
             if (pidlMoves.Count > 0)
-                _manager.CommitResizeIconsFinal(directMoves, pidlMoves, applyIconPositions ? finalCells : null);
+                _manager.CommitResizeIconsFinal(directMoves, pidlMoves, finalCells, insideRedrawBatch, logicalStarts);
         }
 
         private bool HasUnsettledResizeTracks()
@@ -3372,7 +3405,7 @@ namespace DeskFences
                 CompleteResize(true, true, true);
             else
             {
-                StepResizeIconSprings(1.0);
+                StepResizeIconSprings(1.0, true);
                 // If a dragged neighbor's OldSlotMaskForm still overlaps our expanded margin,
                 // keep Wing-on-Chrome active (ZERO SetWindowPos mid-drag!) and do a crisp 1:1 redraw;
                 // otherwise hand off cleanly back to FenceBackdropForm at rest (SyncBackdrop FIRST, then clear wing!).
@@ -3446,6 +3479,7 @@ namespace DeskFences
                 _velDragIconOffsetX = 0;
                 _animWatch.Restart();
                 _animLastMs = 0;
+                _lastResizeIconPushMs = -1000.0;
                 StartAnimTimer();
                 // Gentle immediate frame-0 spring launch so both fence and squeezed icons visibly start
                 // gliding on the exact mouse-move event with zero frame delay!
@@ -5544,6 +5578,7 @@ namespace DeskFences
             }
             _resizeEdge = edge;
             _resizeCapturedMembers = members;
+            _lastResizeIconPushMs = -1000.0;
             _resizeWorkAreas = MonitorGrid.GetAreas(_resizeMetrics);
             _resizeWorkArea = MonitorGrid.BestArea(_resizeWorkAreas,
                 new Point(_resizeStartCol, _resizeStartRow), new Size(_resizeStartCols, _resizeStartRows), _resizeMetrics);
@@ -5822,10 +5857,11 @@ namespace DeskFences
                     Config.OuterRows = newRows;
 
                     bool anyDisplaced = PlanResizeMemberTargets();
+                    if (anyDisplaced && !_animTimer.Enabled) _lastResizeIconPushMs = -1000.0;
                     // Real-time live outsider icon evasion & automatic return-to-home during resize
                     // (runs BEFORE adaptive border sync so both this card and siblings reflect live evaded targets).
-                    _manager.UpdateLiveDragOutsiders(this, _resizeCapturedMembers, newCol, newRow, newCols, newRows, _resizeWorkAreas, _resizeMetrics, true);
-                    AnimateToBounds(ComputeGridBounds(_resizeMetrics), anyDisplaced);
+                    _manager.UpdateLiveDragOutsiders(this, _resizeCapturedMembers, newCol, newRow, newCols, newRows, _resizeWorkAreas, _resizeMetrics, true, true);
+                    AnimateToBounds(ComputeGridBounds(_resizeMetrics), anyDisplaced && !_animTimer.Enabled);
                     _manager.SyncAllFenceAdaptiveBounds(_resizeMetrics, true, Config.Id);
                 }
                 else
@@ -6426,10 +6462,20 @@ namespace DeskFences
                 {
                     bool usedLiveOutsiders = false;
                     bool outsidersCommitted = true;
+                    bool membersAlreadyCommitted = false;
                     if (_manager != null && _manager.CanCommitToCurrentDesktop())
                     {
+                        List<KeyValuePair<int, Point>> memDirect;
+                        List<KeyValuePair<string, Point>> memPidl;
+                        Dictionary<string, Point> memStarts;
+                        Dictionary<string, Point> memFinalCells;
+                        CollectResizeTrackCommits(true, out memDirect, out memPidl, out memStarts, out memFinalCells);
+
                         outsidersCommitted = _manager.CommitLiveResizeOutsiders(
-                            this, captured, _resizeMetrics, workAreas, animateNeighbors, out usedLiveOutsiders);
+                            this, captured, _resizeMetrics, workAreas, animateNeighbors, out usedLiveOutsiders,
+                            memPidl, memStarts, memFinalCells);
+                        if (outsidersCommitted)
+                            membersAlreadyCommitted = true;
                     }
 
                     if (!outsidersCommitted)
@@ -6457,7 +6503,8 @@ namespace DeskFences
                             SyncBackdrop();
                             RedrawLayeredSurface();
                         }
-                        CommitResizeTracksFinal(true);
+                        if (!membersAlreadyCommitted)
+                            CommitResizeTracksFinal(true);
                         if (usedLiveOutsiders)
                             runEnforce = false;
                     }

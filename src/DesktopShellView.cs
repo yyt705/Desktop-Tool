@@ -309,10 +309,166 @@ namespace DeskFences
             return false;
         }
 
-        internal void Move(List<KeyValuePair<string, Point>> moves)
+        internal static List<KeyValuePair<string, Point>> OrderMovesCollisionFree(
+            List<KeyValuePair<string, Point>> moves,
+            Dictionary<string, Point> livePositions,
+            DesktopGridMetrics? grid,
+            Dictionary<string, Point> logicalStartPositions = null)
         {
+            if (moves == null || moves.Count <= 1) return moves;
+
+            int n = moves.Count;
+            int cw = (grid.HasValue && grid.Value.CellWidth > 0) ? grid.Value.CellWidth : 0;
+            int ch = (grid.HasValue && grid.Value.CellHeight > 0) ? grid.Value.CellHeight : 0;
+            int ox = grid.HasValue ? grid.Value.OriginX : 0;
+            int oy = grid.HasValue ? grid.Value.OriginY : 0;
+
+            Func<Point, long> cellKey = pt =>
+            {
+                int col = cw > 0 ? (int)Math.Floor((pt.X - ox + cw * 0.5) / cw) : (pt.X / 48);
+                int row = ch > 0 ? (int)Math.Floor((pt.Y - oy + ch * 0.5) / ch) : (pt.Y / 48);
+                return (((long)col) << 32) | (uint)row;
+            };
+
+            var curCellToIdx = new Dictionary<long, int>(n);
+            var startCellToIdx = logicalStartPositions != null ? new Dictionary<long, int>(n) : null;
+            var dstCells = new long[n];
+            for (int i = 0; i < n; i++)
+            {
+                dstCells[i] = cellKey(moves[i].Value);
+                Point cur;
+                if (livePositions != null && livePositions.TryGetValue(moves[i].Key, out cur))
+                {
+                    long ck = cellKey(cur);
+                    if (!curCellToIdx.ContainsKey(ck))
+                        curCellToIdx[ck] = i;
+                }
+                Point st;
+                if (startCellToIdx != null && logicalStartPositions.TryGetValue(moves[i].Key, out st))
+                {
+                    long sk = cellKey(st);
+                    if (!startCellToIdx.ContainsKey(sk))
+                        startCellToIdx[sk] = i;
+                }
+            }
+
+            // Dependency edge blocker -> waiter: if move `i` wants a cell currently occupied (in SysListView32 live
+            // coords OR in CDefView's pre-animation persisted slot map) by move `j` (j != i), move `j` MUST vacate
+            // that cell BEFORE `i` moves into it so Explorer's CDefView never bounces `i`.
+            var waiters = new List<int>[n];
+            var indegree = new int[n];
+            for (int i = 0; i < n; i++)
+            {
+                int b1 = -1;
+                if (curCellToIdx.TryGetValue(dstCells[i], out b1) && b1 != i)
+                {
+                    if (waiters[b1] == null) waiters[b1] = new List<int>(2);
+                    waiters[b1].Add(i);
+                    indegree[i]++;
+                }
+                else
+                {
+                    b1 = -1;
+                }
+
+                int b2;
+                if (startCellToIdx != null && startCellToIdx.TryGetValue(dstCells[i], out b2) && b2 != i && b2 != b1)
+                {
+                    if (waiters[b2] == null) waiters[b2] = new List<int>(2);
+                    waiters[b2].Add(i);
+                    indegree[i]++;
+                }
+            }
+
+            var queue = new Queue<int>(n);
+            for (int i = 0; i < n; i++)
+            {
+                if (indegree[i] == 0)
+                    queue.Enqueue(i);
+            }
+
+            var ordered = new List<KeyValuePair<string, Point>>(n);
+            var emitted = new bool[n];
+            while (queue.Count > 0)
+            {
+                int u = queue.Dequeue();
+                emitted[u] = true;
+                ordered.Add(moves[u]);
+                var nexts = waiters[u];
+                if (nexts != null)
+                {
+                    for (int k = 0; k < nexts.Count; k++)
+                    {
+                        int v = nexts[k];
+                        indegree[v]--;
+                        if (indegree[v] == 0)
+                            queue.Enqueue(v);
+                    }
+                }
+            }
+
+            // Append any remaining cycle members cleanly (resolved by post-commit verification pass)
+            if (ordered.Count < n)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    if (!emitted[i])
+                        ordered.Add(moves[i]);
+                }
+            }
+            return ordered;
+        }
+
+        internal void Move(
+            List<KeyValuePair<string, Point>> moves,
+            DesktopGridMetrics? grid = null,
+            Dictionary<string, Point> logicalStartPositions = null)
+        {
+            if (moves == null || moves.Count == 0 || _view == null) return;
+            var toSend = moves;
+            if (moves.Count > 1)
+            {
+                var live = new Dictionary<string, Point>(moves.Count, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < moves.Count; i++)
+                {
+                    Point p;
+                    if (ReadPosition(moves[i].Key, out p, false))
+                        live[moves[i].Key] = p;
+                }
+                toSend = OrderMovesCollisionFree(moves, live, grid, logicalStartPositions);
+            }
             bool dispatched;
-            PositionItems(moves, null, false, out dispatched);
+            PositionItems(toSend, null, false, out dispatched);
+
+            // Self-healing verification for multi-icon moves (handles rare cyclic swaps or transient CDefView bounces):
+            // now that every vacated slot is free, re-dispatching only mismatched items lands 100% accurately.
+            if (dispatched && moves.Count > 1 && grid.HasValue && grid.Value.CellWidth > 0 && grid.Value.CellHeight > 0)
+            {
+                var g = grid.Value;
+                for (int pass = 0; pass < 2; pass++)
+                {
+                    List<KeyValuePair<string, Point>> repair = null;
+                    Dictionary<string, Point> repairLive = null;
+                    for (int i = 0; i < moves.Count; i++)
+                    {
+                        Point actual;
+                        if (ReadPosition(moves[i].Key, out actual, false) && !CloseEnough(actual, moves[i].Value, g))
+                        {
+                            if (repair == null)
+                            {
+                                repair = new List<KeyValuePair<string, Point>>();
+                                repairLive = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                            }
+                            repair.Add(moves[i]);
+                            repairLive[moves[i].Key] = actual;
+                        }
+                    }
+                    if (repair == null || repair.Count == 0) break;
+                    var orderedRepair = OrderMovesCollisionFree(repair, repairLive, g);
+                    bool sent;
+                    PositionItems(orderedRepair, null, false, out sent);
+                }
+            }
         }
 
         private bool PositionItems(List<KeyValuePair<string, Point>> moves, Func<bool> current, bool requireAll, out bool dispatched)

@@ -3939,7 +3939,10 @@ namespace DeskFences
                 // '今天' button fades in smoothly and settles to the exact same solid theme-accent fill style as '+ 待办'
                 Check(calForm.WidgetState.CalTodayAnimating && Math.Abs(calForm.WidgetState.CalTodayTargetAlpha - 1f) < 0.01f,
                     "Navigating away from Today must start smooth fade-in animation for the '今天' button.");
-                calForm.WidgetState.CalTodayStartTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                long settledTicks = System.Diagnostics.Stopwatch.GetTimestamp() - (long)(0.60 * System.Diagnostics.Stopwatch.Frequency);
+                calForm.WidgetState.CalTodayStartTicks = settledTicks;
+                calForm.WidgetState.CalAgendaSlideStartTicks = settledTicks;
+                calForm.WidgetState.CalMonthSlideStartTicks = settledTicks;
                 DesktopWidgetRenderer.StepWidgetAnimations(calForm.WidgetState);
                 Check(!calForm.WidgetState.CalTodayAnimating && Math.Abs(calForm.WidgetState.CalTodayAlpha - 1f) < 0.01f,
                     "'今天' button fade-in must settle cleanly to full opacity.");

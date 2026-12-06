@@ -475,11 +475,259 @@ namespace DeskFences
             });
         }
 
+        private sealed class ResizeTestChrome : FenceChromeForm
+        {
+            internal ResizeTestChrome(FenceManager manager, FenceConfig config) : base(manager, config) { }
+            internal bool BeginResizeBottomRight()
+            {
+                var edgeType = typeof(FenceChromeForm).GetNestedType("ResizeEdge", BindingFlags.NonPublic);
+                object br = Enum.Parse(edgeType, "BottomRight");
+                var mi = typeof(FenceChromeForm).GetMethod("StartActualResize", Instance);
+                return (bool)mi.Invoke(this, new object[] { br });
+            }
+            internal void DragResizeDelta(int dx, int dy)
+            {
+                Point cursor = Cursor.Position;
+                typeof(FenceChromeForm).GetField("_resizeStartMouse", Instance).SetValue(this, new Point(cursor.X - dx, cursor.Y - dy));
+                OnMouseMove(new MouseEventArgs(MouseButtons.Left, 0, 10, 10, 0));
+            }
+            internal bool StepMemberSprings(double dt, bool forcePush = false)
+            {
+                var mi = typeof(FenceChromeForm).GetMethod("StepResizeIconSprings", Instance);
+                return (bool)mi.Invoke(this, new object[] { dt, forcePush });
+            }
+            internal void FinishResizeNow(bool apply = true, bool enforce = true, bool animateNeighbors = true)
+            {
+                var mi = typeof(FenceChromeForm).GetMethod("CompleteResize", Instance);
+                mi.Invoke(this, new object[] { apply, enforce, animateNeighbors });
+            }
+        }
+
+        private static void CheckFastCompactResizeAndLiveOutsidersStress(string dir)
+        {
+            string testDir = Path.Combine(dir, "compact_fast_resize");
+            Directory.CreateDirectory(testDir);
+            // 17 compact members + 3 right-edge outsiders + 3 bottom-edge outsiders + 2 unrelated icons = 25 files
+            var paths = new List<string>(25);
+            for (int i = 0; i < 17; i++) paths.Add(Path.Combine(testDir, "M" + i.ToString("D2") + ".txt"));
+            for (int i = 0; i < 3; i++) paths.Add(Path.Combine(testDir, "R" + i + ".txt"));
+            for (int i = 0; i < 3; i++) paths.Add(Path.Combine(testDir, "B" + i + ".txt"));
+            paths.Add(Path.Combine(testDir, "Innocent0.txt"));
+            paths.Add(Path.Combine(testDir, "Innocent1.txt"));
+            foreach (string p in paths) File.WriteAllText(p, Path.GetFileName(p));
+
+            PrivateDesktopView.OnPrivateDesktop(delegate
+            {
+                const int cell = 64;
+                using (var host = new Form
+                {
+                    FormBorderStyle = FormBorderStyle.None,
+                    StartPosition = FormStartPosition.Manual,
+                    Bounds = new Rectangle(0, 0, 1280, 640),
+                    AutoScaleMode = AutoScaleMode.None,
+                    ShowInTaskbar = false
+                })
+                using (var panel = new Panel { Dock = DockStyle.Fill })
+                using (var view = new PrivateDesktopView(paths.ToArray()))
+                using (var controller = new DesktopIconController())
+                using (var animTimer = new Timer { Interval = 16 })
+                {
+                    host.Controls.Add(panel);
+                    panel.Controls.Add(view);
+                    host.Show();
+                    view.SetSnap(false);
+                    NativeMethods.SendMessage(view.Handle, 0x1000 + 53, IntPtr.Zero, new IntPtr(cell | (cell << 16)));
+                    view.SetWorkArea(new Rectangle(0, 0, 1280, 640));
+
+                    Action<int, int, int> put = (idx, c, r) => view.Items[idx].Position = new Point(c * cell + 8, r * cell + 8);
+                    // Fence starts at OuterCol=1, OuterRow=1, OuterCols=8, OuterRows=5 (inner 6x3: cols 2..7, rows 2..4)
+                    for (int i = 0; i < 17; i++)
+                        put(i, 2 + (i % 6), 2 + (i / 6));
+                    // Right-edge outsiders adjacent at col 8 (rows 2..4) — immediately outside 8x5 border (which ends at col 8 exclusive -> wait: border cols 1..8 means col 8 IS border!)
+                    // Fence OuterCol=1, OuterCols=8 covers cols 1..8 (inner cols 2..7, border col 1 and col 8) and rows 1..5 (inner rows 2..4, border row 1 and row 5).
+                    // Place R0..R2 right outside right edge at col 9, rows 2..4; B0..B2 right outside bottom edge at cols 2..4, row 6.
+                    put(17, 9, 2); // R0
+                    put(18, 9, 3); // R1
+                    put(19, 9, 4); // R2
+                    put(20, 2, 6); // B0
+                    put(21, 3, 6); // B1
+                    put(22, 4, 6); // B2
+                    put(23, 0, 0); // Innocent0 at top-left
+                    put(24, 16, 0); // Innocent1 far right
+                    view.SetSnap(true);
+
+                    Check(controller.BindHandles(host.Handle, panel.Handle, view.Handle), "Bind ComCtl v6 ListView for fast resize stress.");
+                    typeof(DesktopIconController).GetField("_shellView", Instance).SetValue(controller, new DesktopShellView(view));
+
+                    var icons0 = controller.GetAllIcons();
+                    var grid = controller.GetGridMetrics(icons0);
+                    Check(grid.SnapToGridEnabled, "Fast resize stress test must start with SnapToGrid enabled.");
+
+                    Point innocent0Start = view.Items[23].Position;
+                    Point innocent1Start = view.Items[24].Position;
+                    var memberIds = icons0.Take(17).Select(ic => ic.Identity).ToList();
+                    var fence = new FenceConfig
+                    {
+                        Id = "f-fast",
+                        Title = "工具",
+                        OuterCol = 1,
+                        OuterRow = 1,
+                        OuterCols = 8,
+                        OuterRows = 5,
+                        MemberIconIds = memberIds
+                    };
+                    var cfg = new AppConfig { CompactFenceIcons = true };
+                    cfg.Fences.Add(fence);
+
+                    var forms = new Dictionary<string, FenceChromeForm>();
+                    var mgr = (FenceManager)FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                    typeof(FenceManager).GetField("<Config>k__BackingField", Instance).SetValue(mgr, cfg);
+                    typeof(FenceManager).GetField("_controller", Instance).SetValue(mgr, controller);
+                    typeof(FenceManager).GetField("_forms", Instance).SetValue(mgr, forms);
+                    typeof(FenceManager).GetField("_attachedGeneration", Instance).SetValue(mgr, controller.HostGeneration);
+                    typeof(FenceManager).GetField("_interlayerParent", Instance).SetValue(mgr, panel.Handle);
+                    typeof(FenceManager).GetField("_interlayerInsertAfter", Instance).SetValue(mgr, NativeMethods.HWND_BOTTOM);
+                    typeof(FenceManager).GetField("_iconAnimTimer", Instance).SetValue(mgr, animTimer);
+                    typeof(FenceManager).GetField("_iconAnimWatch", Instance).SetValue(mgr, new System.Diagnostics.Stopwatch());
+                    typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(mgr, System.Diagnostics.Stopwatch.StartNew());
+                    typeof(FenceManager).GetField("_membership", Instance).SetValue(mgr, new DesktopMembership());
+                    typeof(FenceManager).GetField("_desktopMenu", Instance).SetValue(mgr, new DesktopMenuPlacement());
+                    typeof(FenceManager).GetField("_recentContextPlacements", Instance).SetValue(mgr,
+                        Activator.CreateInstance(typeof(FenceManager).GetField("_recentContextPlacements", Instance).FieldType, true));
+                    var known = new Dictionary<string, Point>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var ic in icons0) known[ic.Identity] = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                    typeof(FenceManager).GetField("_knownIconCells", Instance).SetValue(mgr, known);
+                    typeof(FenceManager).GetField("_inputSnapshot", Instance).SetValue(mgr, icons0);
+                    typeof(FenceManager).GetField("_lastGridMetrics", Instance).SetValue(mgr, grid);
+                    typeof(FenceManager).GetField("_lastRawItemSpacing", Instance).SetValue(mgr, controller.GetRawItemSpacing());
+                    typeof(FenceManager).GetField("_lastItemCount", Instance).SetValue(mgr, icons0.Count);
+                    typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, false);
+
+                    using (var chrome = new ResizeTestChrome(mgr, fence))
+                    {
+                        forms.Add(fence.Id, chrome);
+                        chrome.Show();
+                        try
+                        {
+                            Check(chrome.BeginResizeBottomRight(), "Must start live compact resize cleanly.");
+
+                            // 1. Expand to 9x6 (+1 col, +1 row) -> covers R0..R2 AND B0..B2!
+                            chrome.DragResizeDelta(cell, cell);
+                            Check(fence.OuterCols == 9 && fence.OuterRows == 6,
+                                "Step 1 must expand fence to 9x6, got " + fence.OuterCols + "x" + fence.OuterRows);
+
+                            // Verify 60 Hz Explorer push pacing: rapid consecutive calls within <15ms must NOT push every call!
+                            int directBefore = view.DirectPositions.Count;
+                            chrome.StepMemberSprings(0.005, false);
+                            int directAfterBurst1 = view.DirectPositions.Count;
+                            chrome.StepMemberSprings(0.005, false);
+                            int directAfterBurst2 = view.DirectPositions.Count;
+                            Check(directAfterBurst1 == directBefore && directAfterBurst2 == directBefore,
+                                "StepResizeIconSprings must throttle rapid <15ms ticks instead of flooding Explorer at 120-166 Hz!");
+
+                            // Step live outsiders partially (mid-flight!)
+                            mgr.StepLiveDragOutsiders(0.016);
+
+                            // 2. Rapidly zigzag shrink width to 7x6 (-1 col from start, +1 row from start -> inner 5x4 = 20 slots)!
+                            //    Triggers full 17-icon compact reflow (6->5 cols) AND vacates col 9 so R0..R2 start returning home!
+                            chrome.DragResizeDelta(-cell, cell);
+                            Check(fence.OuterCols == 7 && fence.OuterRows == 6,
+                                "Step 2 must reshape fence to 7x6, got " + fence.OuterCols + "x" + fence.OuterRows);
+                            chrome.StepMemberSprings(0.016, true);
+                            mgr.StepLiveDragOutsiders(0.016);
+
+                            // 3. Rapidly zigzag expand width back to 9x5 (+1 col, 0 row -> inner 7x3 = 21 slots)!
+                            //    Reflows 5->7 cols AND re-evicts R0..R2 while vacating B0..B2!
+                            chrome.DragResizeDelta(cell, 0);
+                            Check(fence.OuterCols == 9 && fence.OuterRows == 5,
+                                "Step 3 must reshape fence to 9x5, got " + fence.OuterCols + "x" + fence.OuterRows);
+                            chrome.StepMemberSprings(0.016, true);
+                            mgr.StepLiveDragOutsiders(0.016);
+
+                            // 4. Rapidly whip back to 7x6 (-1 col, +1 row -> inner 5x4 = 20 slots) and RELEASE MID-FLIGHT!
+                            chrome.DragResizeDelta(-cell, cell);
+                            Check(fence.OuterCols == 7 && fence.OuterRows == 6,
+                                "Step 4 must reshape fence to 7x6, got " + fence.OuterCols + "x" + fence.OuterRows);
+                            chrome.StepMemberSprings(0.016, true);
+                            mgr.StepLiveDragOutsiders(0.016);
+
+                            // Release immediately while both members and outsiders are mid-glide!
+                            chrome.FinishResizeNow(true, true, true);
+                            // Settle any handed-off post-resize outsider slide animation cleanly
+                            var finishAnimMi = typeof(FenceManager).GetMethod("FinishIconAnimationImmediately", Instance);
+                            finishAnimMi.Invoke(mgr, new object[] { true });
+
+                            var iconsFinal = controller.GetAllIcons();
+                            var byId = iconsFinal.ToDictionary(ic => ic.Identity, StringComparer.OrdinalIgnoreCase);
+
+                            // Assert ALL 17 compact members sit in EXACT row-major 5-column cells with ZERO scrambling!
+                            var occupiedCells = new HashSet<Point>();
+                            for (int i = 0; i < 17; i++)
+                            {
+                                var ic = byId[memberIds[i]];
+                                Point got = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                                Point expected = new Point(fence.OuterCol + 1 + (i % 5), fence.OuterRow + 1 + (i / 5));
+                                Check(got == expected,
+                                    string.Format("Fast zigzag compact resize scrambled member M{0:D2}: expected {1}, got {2}",
+                                        i, expected, got));
+                                Check(occupiedCells.Add(got), "Duplicate member cell detected at " + got);
+                            }
+
+                            // Assert right-edge outsiders R0..R2 returned cleanly to exact original Home cells (9,2)..(9,4)!
+                            for (int k = 0; k < 3; k++)
+                            {
+                                var ic = byId[icons0[17 + k].Identity];
+                                Point got = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                                Point expected = new Point(9, 2 + k);
+                                Check(got == expected,
+                                    string.Format("Vacated right-edge outsider R{0} must return to exact Home {1}, got {2}",
+                                        k, expected, got));
+                                Check(occupiedCells.Add(got), "Right-edge outsider overlapped another icon at " + got);
+                            }
+
+                            // Assert bottom-edge outsiders B0..B2 sit cleanly OUTSIDE the final 7x6 footprint with ZERO overlap!
+                            for (int k = 0; k < 3; k++)
+                            {
+                                var ic = byId[icons0[20 + k].Identity];
+                                Point got = new Point(ic.GridCol(grid), ic.GridRow(grid));
+                                Check(!fence.IsInRequiredFootprint(got.X, got.Y),
+                                    string.Format("Covered bottom-edge outsider B{0} remained inside final fence footprint at {1}!",
+                                        k, got));
+                                Check(occupiedCells.Add(got), "Bottom-edge outsider overlapped another icon at " + got);
+                            }
+
+                            // Assert innocent unrelated icons moved ZERO pixels!
+                            Check(view.Items[23].Position == innocent0Start && view.Items[24].Position == innocent1Start,
+                                "Fast compact resize + outsider evasion MUST NEVER displace unrelated desktop icons!");
+
+                            // Assert LVS_EX_SNAPTOGRID is cleanly restored at rest!
+                            Check(controller.GetGridMetrics(iconsFinal).SnapToGridEnabled,
+                                "LVS_EX_SNAPTOGRID must be cleanly restored after fast resize settles!");
+                        }
+                        finally
+                        {
+                            typeof(FenceManager).GetField("_exiting", Instance).SetValue(mgr, true);
+                            var liveTimer = typeof(FenceManager).GetField("_liveOutsiderTimer", Instance).GetValue(mgr) as Timer;
+                            if (liveTimer != null) { liveTimer.Stop(); liveTimer.Dispose(); }
+                            string cfgFile = AppConfig.GetConfigPath();
+                            if (cfgFile.StartsWith(Path.GetFullPath(Path.GetTempPath()), StringComparison.OrdinalIgnoreCase))
+                            {
+                                if (File.Exists(cfgFile)) File.Delete(cfgFile);
+                                string bakFile = AppConfig.GetBackupPath(cfgFile);
+                                if (File.Exists(bakFile)) File.Delete(bakFile);
+                            }
+                        }
+                    }
+                }
+            });
+        }
+
         internal static void Run(string dir)
         {
             CheckConfigAndSettingsToggle(dir);
             CheckCompactGroupPlannerUnitCases();
             CheckEndToEndNativeCompactAndMultiDrag(dir);
+            CheckFastCompactResizeAndLiveOutsidersStress(dir);
         }
     }
 }

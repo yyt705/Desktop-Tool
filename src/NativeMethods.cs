@@ -513,6 +513,9 @@ namespace DeskFences
         public static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
 
         [DllImport("user32.dll")]
+        public static extern int GetUpdateRgn(IntPtr hWnd, IntPtr hRgn, bool bErase);
+
+        [DllImport("user32.dll")]
         public static extern IntPtr MonitorFromPoint(POINT pt, uint dwFlags);
 
         [DllImport("shcore.dll")]
@@ -2725,10 +2728,13 @@ namespace DeskFences
             NativeMethods.UpdateWindow(editHwnd);
         }
 
-        public void MoveIconsBatch(List<KeyValuePair<string, Point>> targets)
+        public void MoveIconsBatch(
+            List<KeyValuePair<string, Point>> targets,
+            DesktopGridMetrics? grid = null,
+            Dictionary<string, Point> logicalStartPositions = null)
         {
             if (targets == null || targets.Count == 0 || !HasCurrentHandles()) return;
-            try { _shellView.Move(targets); }
+            try { _shellView.Move(targets, grid, logicalStartPositions); }
             catch (COMException) { ResetShellView(); }
         }
 
@@ -2765,18 +2771,104 @@ namespace DeskFences
             NativeMethods.SendMessage(ListView, NativeMethods.WM_SETREDRAW, enabled ? new IntPtr(1) : IntPtr.Zero, IntPtr.Zero);
         }
 
-        public void MoveIconsDirectByIndex(List<KeyValuePair<int, Point>> indexMoves)
+        public void MoveIconsDirectByIndex(
+            List<KeyValuePair<int, Point>> indexMoves,
+            List<Rectangle> dirtyClientRects = null)
         {
             if (indexMoves == null || indexMoves.Count == 0 || !HasCurrentHandles()) return;
+            int count = indexMoves.Count;
             int ptSize = Marshal.SizeOf(typeof(NativeMethods.POINT));
-            if (!EnsureRemoteBuffer(ptSize)) return;
-            foreach (var kv in indexMoves)
+            int totalBytes = count * ptSize;
+            if (!EnsureRemoteBuffer(totalBytes)) return;
+
+            // Pack all POINT coordinates and transfer to Explorer in ONE single WriteProcessMemory syscall!
+            for (int i = 0; i < count; i++)
             {
-                var pt = new NativeMethods.POINT { X = kv.Value.X, Y = kv.Value.Y };
-                Marshal.StructureToPtr(pt, _localMem, false);
-                UIntPtr written;
-                if (NativeMethods.WriteProcessMemory(_hProc, _remoteMem, _localMem, (UIntPtr)ptSize, out written))
-                    NativeMethods.SendMessage(ListView, NativeMethods.LVM_SETITEMPOSITION32, new IntPtr(kv.Key), _remoteMem);
+                var pt = new NativeMethods.POINT { X = indexMoves[i].Value.X, Y = indexMoves[i].Value.Y };
+                Marshal.StructureToPtr(pt, IntPtr.Add(_localMem, i * ptSize), false);
+            }
+            UIntPtr written;
+            if (!NativeMethods.WriteProcessMemory(_hProc, _remoteMem, _localMem, (UIntPtr)totalBytes, out written))
+                return;
+
+            bool atomicBatch = count >= 2 && dirtyClientRects != null && dirtyClientRects.Count > 0;
+            // Capture any previously pending unpainted dirty region BEFORE WM_SETREDRAW(0) so fast consecutive
+            // frames (or concurrent member + outsider animations) NEVER drop an earlier frame's erasure rect!
+            IntPtr prevRgn = IntPtr.Zero;
+            if (atomicBatch)
+            {
+                try
+                {
+                    IntPtr tmp = NativeMethods.CreateRectRgn(0, 0, 0, 0);
+                    if (tmp != IntPtr.Zero)
+                    {
+                        int rgnType = NativeMethods.GetUpdateRgn(ListView, tmp, false);
+                        if (rgnType == 2 || rgnType == 3) // SIMPLEREGION or COMPLEXREGION
+                            prevRgn = tmp;
+                        else
+                            NativeMethods.DeleteObject(tmp);
+                    }
+                }
+                catch
+                {
+                    if (prevRgn != IntPtr.Zero) { NativeMethods.DeleteObject(prevRgn); prevRgn = IntPtr.Zero; }
+                }
+                NativeMethods.SendMessage(ListView, NativeMethods.WM_SETREDRAW, IntPtr.Zero, IntPtr.Zero);
+            }
+            try
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    NativeMethods.SendMessage(
+                        ListView,
+                        NativeMethods.LVM_SETITEMPOSITION32,
+                        new IntPtr(indexMoves[i].Key),
+                        IntPtr.Add(_remoteMem, i * ptSize));
+                }
+            }
+            finally
+            {
+                if (atomicBatch)
+                {
+                    NativeMethods.SendMessage(ListView, NativeMethods.WM_SETREDRAW, new IntPtr(1), IntPtr.Zero);
+                    // Discard only any full-desktop invalidation caused by WM_SETREDRAW(1), then union all
+                    // previously pending rects + this frame's moved icon rects (async VSync paint, zero ghosting!).
+                    IntPtr hRgn = prevRgn;
+                    prevRgn = IntPtr.Zero;
+                    try
+                    {
+                        NativeMethods.ValidateRect(ListView, IntPtr.Zero);
+                        for (int i = 0; i < dirtyClientRects.Count; i++)
+                        {
+                            Rectangle r = dirtyClientRects[i];
+                            if (r.Width <= 0 || r.Height <= 0) continue;
+                            IntPtr itemRgn = NativeMethods.CreateRectRgn(r.Left, r.Top, r.Right, r.Bottom);
+                            if (itemRgn == IntPtr.Zero) continue;
+                            if (hRgn == IntPtr.Zero)
+                                hRgn = itemRgn;
+                            else
+                            {
+                                NativeMethods.CombineRgn(hRgn, hRgn, itemRgn, NativeMethods.RGN_OR);
+                                NativeMethods.DeleteObject(itemRgn);
+                            }
+                        }
+                        if (hRgn != IntPtr.Zero)
+                        {
+                            NativeMethods.RedrawWindow(ListView, IntPtr.Zero, hRgn,
+                                NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_ERASE);
+                        }
+                    }
+                    catch { }
+                    finally
+                    {
+                        if (hRgn != IntPtr.Zero)
+                            NativeMethods.DeleteObject(hRgn);
+                    }
+                }
+                else if (prevRgn != IntPtr.Zero)
+                {
+                    NativeMethods.DeleteObject(prevRgn);
+                }
             }
         }
 
