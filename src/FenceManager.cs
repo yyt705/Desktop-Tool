@@ -383,6 +383,7 @@ namespace DeskFences
         private readonly Timer _burstWatchTimer;
         private readonly Timer _iconAnimTimer;
         private readonly Timer _displayChangeTimer;
+        private readonly Timer _interlayerRecoveryTimer;
         private readonly Timer _widgetTimer;
         private readonly Stopwatch _iconAnimWatch = new Stopwatch();
         private readonly Stopwatch _sessionClock = Stopwatch.StartNew();
@@ -513,6 +514,9 @@ namespace DeskFences
         private IntPtr _interlayerParent = IntPtr.Zero;
         private IntPtr _interlayerInsertAfter = IntPtr.Zero;
         private int _interlayerMissCount;
+        private long _nextInterlayerSpawnRetryMs;
+        private string _pendingInterlayerRecoveryReason;
+        private bool _interlayerRecoveryVerifyPass;
         private bool _warnedAutoArrange;
         private bool _isMutatingFence;
         private bool _canMoveMembers;
@@ -655,11 +659,130 @@ namespace DeskFences
         private ToolStripMenuItem _miLock;
         private ToolStripMenuItem _miHideAll;
 
+        /// <summary>
+        /// Hidden top-level message window that receives Modern Standby display wake notifications
+        /// (GUID_SESSION_DISPLAY_STATUS / GUID_CONSOLE_DISPLAY_STATE), S0/S3 suspend-resume broadcasts
+        /// (RegisterSuspendResumeNotification), DWM composition resets, and Explorer TaskbarCreated broadcasts.
+        /// </summary>
+        private sealed class DesktopPowerMessageControl : Control
+        {
+            private readonly Action<string> _onWakeEvent;
+            private IntPtr _consoleDisplayNotify;
+            private IntPtr _sessionDisplayNotify;
+            private IntPtr _suspendResumeNotify;
+            private uint _taskbarCreatedMsg;
+            private bool _displayWasOff;
+
+            public DesktopPowerMessageControl(Action<string> onWakeEvent)
+            {
+                _onWakeEvent = onWakeEvent;
+            }
+
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                try { _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated"); }
+                catch { _taskbarCreatedMsg = 0; }
+                try
+                {
+                    Guid gSession = NativeMethods.GUID_SESSION_DISPLAY_STATUS;
+                    _sessionDisplayNotify = NativeMethods.RegisterPowerSettingNotification(
+                        Handle, ref gSession, NativeMethods.DEVICE_NOTIFY_WINDOW_HANDLE);
+                }
+                catch { _sessionDisplayNotify = IntPtr.Zero; }
+                try
+                {
+                    Guid gConsole = NativeMethods.GUID_CONSOLE_DISPLAY_STATE;
+                    _consoleDisplayNotify = NativeMethods.RegisterPowerSettingNotification(
+                        Handle, ref gConsole, NativeMethods.DEVICE_NOTIFY_WINDOW_HANDLE);
+                }
+                catch { _consoleDisplayNotify = IntPtr.Zero; }
+                try
+                {
+                    _suspendResumeNotify = NativeMethods.RegisterSuspendResumeNotification(
+                        Handle, NativeMethods.DEVICE_NOTIFY_WINDOW_HANDLE);
+                }
+                catch { _suspendResumeNotify = IntPtr.Zero; }
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == NativeMethods.WM_POWERBROADCAST)
+                {
+                    int wp = unchecked((int)m.WParam.ToInt64());
+                    if (wp == NativeMethods.PBT_APMRESUMESUSPEND || wp == NativeMethods.PBT_APMRESUMEAUTOMATIC)
+                    {
+                        if (_onWakeEvent != null)
+                            _onWakeEvent(wp == NativeMethods.PBT_APMRESUMESUSPEND ? "pwr_resume" : "pwr_resume_auto");
+                    }
+                    else if (wp == NativeMethods.PBT_POWERSETTINGCHANGE && m.LParam != IntPtr.Zero)
+                    {
+                        try
+                        {
+                            byte[] guidBytes = new byte[16];
+                            System.Runtime.InteropServices.Marshal.Copy(m.LParam, guidBytes, 0, 16);
+                            Guid settingGuid = new Guid(guidBytes);
+                            if (settingGuid == NativeMethods.GUID_CONSOLE_DISPLAY_STATE ||
+                                settingGuid == NativeMethods.GUID_SESSION_DISPLAY_STATUS)
+                            {
+                                int dataLen = System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 16);
+                                int state = dataLen >= 4
+                                    ? System.Runtime.InteropServices.Marshal.ReadInt32(m.LParam, 20)
+                                    : (dataLen >= 1 ? System.Runtime.InteropServices.Marshal.ReadByte(m.LParam, 20) : -1);
+                                if (state == 0)
+                                {
+                                    _displayWasOff = true;
+                                }
+                                else if ((state == 1 || state == 2) && _displayWasOff)
+                                {
+                                    _displayWasOff = false;
+                                    if (_onWakeEvent != null)
+                                        _onWakeEvent("disp_wake");
+                                }
+                            }
+                        }
+                        catch { }
+                    }
+                }
+                else if (m.Msg == NativeMethods.WM_DWMCOMPOSITIONCHANGED)
+                {
+                    if (_onWakeEvent != null)
+                        _onWakeEvent("dwm_comp");
+                }
+                else if (_taskbarCreatedMsg != 0 && unchecked((uint)m.Msg) == _taskbarCreatedMsg)
+                {
+                    if (_onWakeEvent != null)
+                        _onWakeEvent("taskbar_created");
+                }
+                base.WndProc(ref m);
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                if (_sessionDisplayNotify != IntPtr.Zero)
+                {
+                    try { NativeMethods.UnregisterPowerSettingNotification(_sessionDisplayNotify); } catch { }
+                    _sessionDisplayNotify = IntPtr.Zero;
+                }
+                if (_consoleDisplayNotify != IntPtr.Zero)
+                {
+                    try { NativeMethods.UnregisterPowerSettingNotification(_consoleDisplayNotify); } catch { }
+                    _consoleDisplayNotify = IntPtr.Zero;
+                }
+                if (_suspendResumeNotify != IntPtr.Zero)
+                {
+                    try { NativeMethods.UnregisterSuspendResumeNotification(_suspendResumeNotify); } catch { }
+                    _suspendResumeNotify = IntPtr.Zero;
+                }
+                base.Dispose(disposing);
+            }
+        }
+
         public FenceManager() : this(AppConfig.Load()) { }
 
         public FenceManager(AppConfig loadedConfig)
         {
-            _uiInvoker = new Control();
+            _uiInvoker = new DesktopPowerMessageControl(ScheduleInterlayerRecovery);
             var ensureInvokerHandle = _uiInvoker.Handle;
 
             Config = loadedConfig;
@@ -680,6 +803,9 @@ namespace DeskFences
             _displayChangeTimer = new Timer { Interval = 700 };
             _displayChangeTimer.Tick += OnDisplayChangeTimerTick;
 
+            _interlayerRecoveryTimer = new Timer { Interval = 450 };
+            _interlayerRecoveryTimer.Tick += OnInterlayerRecoveryTimerTick;
+
             _wallpaperDebounceTimer = new Timer { Interval = 320 };
             _wallpaperDebounceTimer.Tick += OnWallpaperDebounceTimerTick;
 
@@ -697,6 +823,8 @@ namespace DeskFences
 
             SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged += OnUserPreferenceChanged;
+            SystemEvents.SessionSwitch += OnSessionSwitch;
+            SystemEvents.PowerModeChanged += OnPowerModeChanged;
             SystemEvents.SessionEnding += OnSessionEnding;
             InstallPassiveMouseHook();
             InstallDesktopFileWatcher();
@@ -3291,17 +3419,27 @@ namespace DeskFences
             }
 
             // Always verify interlayer backdrops cheaply (<0.01ms) even when Chrome Z-order is spotless:
-            // immediately re-seats backdrops if Windows 11 Slideshow / WorkerW slipped in front of them!
+            // immediately re-seats backdrops if Windows 11 Slideshow / WorkerW slipped in front of them,
+            // or recreates the HWND if WS_EX_LAYERED was stripped across standby/DWM reset!
+            int bdIconCount = 0;
+            int bdEmbCount = 0;
             foreach (var form in _forms.Values)
             {
                 if (form.EnsureBackdropVisibleAndOrdered())
                     bdTouch++;
+                if (form.Config != null && !form.Config.IsWidgetCard && !form.IsDisposed)
+                {
+                    bdIconCount++;
+                    if (form.Backdrop != null && !form.Backdrop.IsDisposed && form.Backdrop.IsEmbeddedInInterlayer)
+                        bdEmbCount++;
+                }
             }
 
             if (batchLift == null || batchLift.Count == 0)
             {
                 if (IsWinDDiagActive)
-                    RecordWinDDiag(string.Format("ENSURE src={0} lift=0/{1} ownOk={2} bdTouch={3}", source, _forms.Count, ownOkCnt, bdTouch));
+                    RecordWinDDiag(string.Format("ENSURE src={0} lift=0/{1} ownOk={2} bdTouch={3} bdEmb={4}/{5} inter=0x{6:X}",
+                        source, _forms.Count, ownOkCnt, bdTouch, bdEmbCount, bdIconCount, _interlayerParent.ToInt64()));
                 return;
             }
 
@@ -3359,10 +3497,10 @@ namespace DeskFences
             {
                 double dur = t0 > 0 ? (_sessionClock.Elapsed.TotalMilliseconds - t0) : 0;
                 RecordWinDDiag(string.Format(
-                    "ENSURE src={0} lift={1}/{2} ownOk={3} (behind={4} aboveApp={5}{6} min={7} hid={8}) after={9} stillBehind={10} bdTouch={11} dur={12:F2}ms",
+                    "ENSURE src={0} lift={1}/{2} ownOk={3} (behind={4} aboveApp={5}{6} min={7} hid={8}) after={9} stillBehind={10} bdTouch={11} bdEmb={12}/{13} inter=0x{14:X} dur={15:F2}ms",
                     source, batchLift.Count, _forms.Count, ownOkCnt, behindCnt, aboveAppCnt,
                     firstBlocker != IntPtr.Zero ? "[" + DescribeWindowBrief(firstBlocker) + "]" : "",
-                    minCnt, hidCnt, DescribeWindowBrief(after), stillBehindCnt, bdTouch, dur));
+                    minCnt, hidCnt, DescribeWindowBrief(after), stillBehindCnt, bdTouch, bdEmbCount, bdIconCount, _interlayerParent.ToInt64(), dur));
             }
         }
 
@@ -3727,10 +3865,12 @@ namespace DeskFences
                 f.Backdrop.IsDisposed || !f.Backdrop.IsHandleCreated || !NativeMethods.IsWindow(f.Backdrop.Handle));
             bool interacting = _isMutatingFence || _forms.Values.Any(f => f.IsInteracting);
             bool layerChanged = false;
+            bool recreateBackdrops = false;
             if (available && (hostChanged || displayChanged || (!interacting && _sessionClock.ElapsedMilliseconds >= _nextLayerCheckMs)))
             {
                 IntPtr parent, after;
-                bool foundLayer = NativeMethods.FindDesktopInterlayerHost(out parent, out after, hostChanged || displayChanged);
+                bool allowSpawn = hostChanged || displayChanged;
+                bool foundLayer = NativeMethods.FindDesktopInterlayerHost(out parent, out after, allowSpawn, false);
                 bool existingValid = !hostChanged && !displayChanged &&
                     _interlayerParent != IntPtr.Zero &&
                     NativeMethods.IsWindow(_interlayerParent) &&
@@ -3742,6 +3882,28 @@ namespace DeskFences
                     // keep the valid Progman/DefView interlayer intact instead of detaching & flashing backdrops!
                     parent = _interlayerParent;
                     after = _interlayerInsertAfter;
+                }
+                else if (!foundLayer && !allowSpawn && _controller.IsOutOfProcessHost() &&
+                         _sessionClock.ElapsedMilliseconds >= _nextInterlayerSpawnRetryMs)
+                {
+                    // Windows 11 24H2/26H2 Modern Standby / lock-screen / wallpaper resets can tear down Progman's
+                    // WorkerW while keeping the SAME Progman & DefView HWNDs (hostChanged==false).
+                    // Never silently wipe _interlayerParent to IntPtr.Zero (which evicts icon backdrops to HWND_BOTTOM
+                    // behind Progman!); send ONE rate-limited WM_SPAWN_WORKER (0x052C) to restore Raised Desktop!
+                    _nextInterlayerSpawnRetryMs = _sessionClock.ElapsedMilliseconds + 4000;
+                    foundLayer = NativeMethods.FindDesktopInterlayerHost(out parent, out after, true, false);
+                    if (foundLayer)
+                    {
+                        _interlayerMissCount = 0;
+                        recreateBackdrops = true;
+                        OpenWinDDiagWindow("INTERLAYER_RESPAWN", true);
+                        RecordWinDDiag(string.Format("RESPAWN_OK parent=0x{0:X} after=0x{1:X}", parent.ToInt64(), after.ToInt64()));
+                    }
+                    else if (existingValid)
+                    {
+                        parent = _interlayerParent;
+                        after = _interlayerInsertAfter;
+                    }
                 }
                 else if (foundLayer)
                 {
@@ -3755,9 +3917,15 @@ namespace DeskFences
                 // Re-seat any visible icon-fence backdrop whose WorkerW slipped in front of it without touching Chrome.
                 if (!layerChanged && !hostChanged && !displayChanged && _interlayerParent != IntPtr.Zero)
                 {
-                    foreach (var form in _forms.Values)
+                    if (recreateBackdrops)
                     {
-                        form.EnsureBackdropVisibleAndOrdered();
+                        foreach (var form in _forms.Values)
+                            form.RecreateBackdropForInterlayer();
+                    }
+                    else
+                    {
+                        foreach (var form in _forms.Values)
+                            form.EnsureBackdropVisibleAndOrdered();
                     }
                 }
             }
@@ -3814,7 +3982,7 @@ namespace DeskFences
                 }
                 else
                 {
-                    restoredByProfile = ApplyDisplayProfileOnHostRefresh(icons, metrics, displayChanged, rebuild);
+                    restoredByProfile = ApplyDisplayProfileOnHostRefresh(icons, metrics, displayChanged, rebuild, recreateBackdrops);
                 }
                 if (_winEventHook == IntPtr.Zero) InstallDesktopWinEventHook();
                 if (restoredByProfile) return;
@@ -3827,7 +3995,8 @@ namespace DeskFences
             List<DesktopIconInfo> icons,
             DesktopGridMetrics metrics,
             bool displayChanged,
-            bool rebuild)
+            bool rebuild,
+            bool recreateBackdrops = false)
         {
             Rectangle[] areas = MonitorGrid.GetAreas(metrics);
             float dpi = Config.Fences.Count > 0
@@ -3868,7 +4037,7 @@ namespace DeskFences
             if (rebuild)
                 RebuildAllForms(metrics);
             else
-                SyncFormsWithActiveFences(metrics);
+                SyncFormsWithActiveFences(metrics, displayChanged || recreateBackdrops);
 
             int curParkedCount = DisplayProfileManager.GetParkedFences(Config.Fences).Count;
             if (curParkedCount != prevParkedCount)
@@ -4328,6 +4497,161 @@ namespace DeskFences
                 CaptureWallpaperCalibrationContext(cardScreenRect),
                 () => PostDesktopUpdate(RefreshAllOpticalVisuals));
             return null;
+        }
+
+        private void OnSessionSwitch(object sender, SessionSwitchEventArgs e)
+        {
+            if (_exiting || e == null) return;
+            if (e.Reason == SessionSwitchReason.SessionUnlock ||
+                e.Reason == SessionSwitchReason.ConsoleConnect ||
+                e.Reason == SessionSwitchReason.RemoteConnect)
+            {
+                string reason = "session_" + e.Reason.ToString();
+                PostDesktopUpdate(() => ScheduleInterlayerRecovery(reason));
+            }
+        }
+
+        private void OnPowerModeChanged(object sender, PowerModeChangedEventArgs e)
+        {
+            if (_exiting || e == null) return;
+            if (e.Mode == PowerModes.Resume)
+            {
+                PostDesktopUpdate(() => ScheduleInterlayerRecovery("power_resume"));
+            }
+        }
+
+        internal void ScheduleInterlayerRecovery(string reason)
+        {
+            if (_exiting || _interlayerRecoveryTimer == null) return;
+            _pendingInterlayerRecoveryReason = string.IsNullOrEmpty(reason) ? "wake" : reason;
+            _interlayerRecoveryVerifyPass = false;
+            _interlayerRecoveryTimer.Stop();
+            _interlayerRecoveryTimer.Interval = 450;
+            _interlayerRecoveryTimer.Start();
+        }
+
+        private void OnInterlayerRecoveryTimerTick(object sender, EventArgs e)
+        {
+            if (_interlayerRecoveryTimer != null)
+                _interlayerRecoveryTimer.Stop();
+            if (_exiting) return;
+            string reason = _pendingInterlayerRecoveryReason ?? "wake";
+            bool isVerify = _interlayerRecoveryVerifyPass;
+            if (!isVerify)
+            {
+                if (_rebindingDesktop || _isEnforcing || _isMutatingFence ||
+                    _forms.Values.Any(f => f != null && !f.IsDisposed && f.IsInteracting))
+                {
+                    if (_interlayerRecoveryTimer != null)
+                    {
+                        _interlayerRecoveryTimer.Interval = 400;
+                        _interlayerRecoveryTimer.Start();
+                    }
+                    return;
+                }
+                ExecuteInterlayerRecovery(reason, true);
+                if (!_exiting && _interlayerRecoveryTimer != null)
+                {
+                    _interlayerRecoveryVerifyPass = true;
+                    _interlayerRecoveryTimer.Interval = 2000;
+                    _interlayerRecoveryTimer.Start();
+                }
+            }
+            else
+            {
+                _interlayerRecoveryVerifyPass = false;
+                if (_rebindingDesktop || _isEnforcing || _isMutatingFence ||
+                    _forms.Values.Any(f => f != null && !f.IsDisposed && f.IsInteracting))
+                {
+                    return;
+                }
+                ExecuteInterlayerRecovery(reason + "_verify", false);
+            }
+        }
+
+        /// <summary>
+        /// Recovers the Windows 11 Raised Desktop interlayer (Progman -> SHELLDLL_DefView -> Backdrops -> WorkerW)
+        /// after Modern Standby, S3 sleep, lock-screen unlock, display wake, or DWM/Explorer composition resets.
+        /// When <paramref name="forceRecreate"/> is true, guarantees Progman is in Raised Desktop mode (0x052C)
+        /// and replaces each icon fence's FenceBackdropForm with a fresh HWND so DWM creates a new child sprite.
+        /// When false (verification pass), only intervenes if any backdrop or WorkerW anomaly is detected.
+        /// </summary>
+        internal int ExecuteInterlayerRecovery(string reason, bool forceRecreate)
+        {
+            if (_exiting || _controller == null || _forms == null) return 0;
+            if (_controller.IsOutOfProcessHost())
+            {
+                bool avail = _controller.RefreshHandles();
+                if (!avail || _attachedGeneration != _controller.HostGeneration)
+                {
+                    RefreshDesktopHostHandles(false);
+                    return 0;
+                }
+            }
+            if (!DesktopReady) return 0;
+
+            bool needRecreate = forceRecreate;
+            if (_controller.IsOutOfProcessHost())
+            {
+                IntPtr parent, after;
+                bool found = NativeMethods.FindDesktopInterlayerHost(out parent, out after, true, forceRecreate);
+                if (!found && !forceRecreate)
+                {
+                    found = NativeMethods.FindDesktopInterlayerHost(out parent, out after, true, true);
+                    if (found) needRecreate = true;
+                }
+                if (found)
+                {
+                    if (parent != _interlayerParent || after != _interlayerInsertAfter)
+                        needRecreate = true;
+                    _interlayerParent = parent;
+                    _interlayerInsertAfter = after;
+                    _interlayerMissCount = 0;
+                }
+                else
+                {
+                    needRecreate = false;
+                }
+            }
+
+            if (!needRecreate && _lastDesktopVisible && !_fencesHiddenByUser)
+            {
+                foreach (var form in _forms.Values)
+                {
+                    if (form == null || form.IsDisposed || !form.IsHandleCreated || form.Config == null ||
+                        form.Config.IsWidgetCard || form.Config.EffectiveOpacityPercent <= 0 || form.IsInteracting)
+                        continue;
+                    if (form.Backdrop == null || form.Backdrop.IsDisposed || !form.Backdrop.IsHandleCreated ||
+                        !form.Backdrop.IsLayeredStateHealthy() || !form.Backdrop.IsEmbeddedInInterlayer ||
+                        !NativeMethods.IsWindowVisible(form.Backdrop.Handle))
+                    {
+                        needRecreate = true;
+                        break;
+                    }
+                }
+            }
+
+            int recreated = 0;
+            int iconTotal = 0;
+            if (needRecreate)
+            {
+                foreach (var form in _forms.Values)
+                {
+                    if (form == null || form.IsDisposed || !form.IsHandleCreated || form.Config == null || form.Config.IsWidgetCard)
+                        continue;
+                    iconTotal++;
+                    if (form.RecreateBackdropForInterlayer())
+                        recreated++;
+                }
+                OpenWinDDiagWindow("INTERLAYER_RECOVER:" + reason, true);
+                RecordWinDDiag(string.Format("RECOVER reason={0} force={1} parent=0x{2:X} after=0x{3:X} rebuilt={4}/{5}",
+                    reason, forceRecreate ? 1 : 0, _interlayerParent.ToInt64(), _interlayerInsertAfter.ToInt64(), recreated, iconTotal));
+            }
+
+            if (_lastDesktopVisible && !_fencesHiddenByUser)
+                EnsureChromeAboveDesktop(false, "recover:" + reason);
+
+            return recreated;
         }
 
         private void OnSessionEnding(object sender, SessionEndingEventArgs e)
@@ -5025,7 +5349,7 @@ namespace DeskFences
             SyncWidgetTimerState();
         }
 
-        private void SyncFormsWithActiveFences(DesktopGridMetrics m)
+        private void SyncFormsWithActiveFences(DesktopGridMetrics m, bool recreateBackdrops = false)
         {
             bool visible = !_fencesHiddenByUser && _controller.IsDesktopVisible();
             _lastDesktopVisible = visible;
@@ -5048,7 +5372,16 @@ namespace DeskFences
                 if (_forms.TryGetValue(fc.Id, out form) && form != null && !form.IsDisposed)
                 {
                     form.UpdateDpiScale();
-                    form.AttachToDesktopLayer();
+                    if (recreateBackdrops && !fc.IsWidgetCard)
+                    {
+                        form.EnsureDesktopOwnership();
+                        form.RecreateBackdropForInterlayer();
+                        form.SendToDesktopBottom();
+                    }
+                    else
+                    {
+                        form.AttachToDesktopLayer();
+                    }
                     form.SyncBoundsFromGrid(m);
                     form.SetDesktopVisibility(visible);
                 }
@@ -9741,6 +10074,8 @@ namespace DeskFences
         {
             SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
             SystemEvents.UserPreferenceChanged -= OnUserPreferenceChanged;
+            SystemEvents.SessionSwitch -= OnSessionSwitch;
+            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
             SystemEvents.SessionEnding -= OnSessionEnding;
             _watchTimer.Stop();
             _burstWatchTimer.Stop();
@@ -9749,6 +10084,7 @@ namespace DeskFences
             StopLiveOutsiderTimer();
             if (_liveOutsiderTimer != null) { try { _liveOutsiderTimer.Dispose(); } catch { } _liveOutsiderTimer = null; }
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
+            if (_interlayerRecoveryTimer != null) _interlayerRecoveryTimer.Stop();
             if (_wallpaperDebounceTimer != null) _wallpaperDebounceTimer.Stop();
             if (_widgetTimer != null) _widgetTimer.Stop();
             StopDragInsertionPreview();
@@ -9781,6 +10117,7 @@ namespace DeskFences
             _burstWatchTimer.Dispose();
             _iconAnimTimer.Dispose();
             if (_displayChangeTimer != null) _displayChangeTimer.Dispose();
+            if (_interlayerRecoveryTimer != null) _interlayerRecoveryTimer.Dispose();
             if (_wallpaperDebounceTimer != null) _wallpaperDebounceTimer.Dispose();
             if (_widgetTimer != null) _widgetTimer.Dispose();
             _watchTimer.Dispose();

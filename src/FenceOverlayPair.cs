@@ -1697,14 +1697,15 @@ namespace DeskFences
                 var ensure = Handle;
             }
 
-            // Idempotent fast path: if already embedded in the exact same valid interlayer parent & anchor,
-            // NEVER reset _lastVisible / _lastAlpha / SetParent / SWP_FRAMECHANGED (prevents alpha/vanish flash!).
+            // Idempotent fast path: if already embedded in the exact same valid interlayer parent & anchor
+            // with intact WS_EX_LAYERED attributes, NEVER reset _lastVisible / _lastAlpha / SetParent / SWP_FRAMECHANGED!
             if (_isEmbeddedInInterlayer &&
                 parentHwnd != IntPtr.Zero &&
                 _interlayerParent == parentHwnd &&
                 _interlayerInsertAfter == insertAfterHwnd &&
                 NativeMethods.IsWindow(parentHwnd) &&
-                NativeMethods.GetParent(Handle) == parentHwnd)
+                NativeMethods.GetParent(Handle) == parentHwnd &&
+                IsLayeredStateHealthy())
             {
                 if (!IsOrderedInInterlayer())
                     SendToDesktopBottom();
@@ -1811,6 +1812,31 @@ namespace DeskFences
         internal Func<bool> IsWinDDiagActiveFunc;
         internal Action<string> WinDDiagSink;
         internal string DiagTitle;
+
+        /// <summary>
+        /// Verifies that the WS_EX_LAYERED bit and LWA_ALPHA|LWA_COLORKEY attributes on this
+        /// backdrop HWND are still intact (not stripped or zeroed by DWM/Explorer across standby/TDR).
+        /// </summary>
+        internal bool IsLayeredStateHealthy()
+        {
+            if (IsDisposed || !IsHandleCreated || !NativeMethods.IsWindow(Handle))
+                return false;
+            int exStyle = NativeMethods.GetWindowLong(Handle, NativeMethods.GWL_EXSTYLE);
+            if ((exStyle & NativeMethods.WS_EX_LAYERED) == 0)
+                return false;
+            uint crKey;
+            byte bAlpha;
+            uint lwaFlags;
+            if (!NativeMethods.GetLayeredWindowAttributes(Handle, out crKey, out bAlpha, out lwaFlags))
+                return false;
+            if ((lwaFlags & NativeMethods.LWA_ALPHA) == 0 || (lwaFlags & NativeMethods.LWA_COLORKEY) == 0)
+                return false;
+            if (crKey != 0)
+                return false;
+            if (_lastVisible && _lastAlpha > 0 && (bAlpha == 0 || bAlpha >= 255))
+                return false;
+            return true;
+        }
 
         internal bool IsOrderedInInterlayer()
         {
@@ -3520,6 +3546,52 @@ namespace DeskFences
             return _manager.GetOpticalWallpaperSurface(cardBounds);
         }
 
+        /// <summary>
+        /// Replaces this icon fence's interlayer backdrop with a fresh FenceBackdropForm HWND
+        /// embedded &amp; rendered BEFORE disposing the old HWND (zero blank flash).
+        /// Restores DWM child layered sprite bindings lost across Windows 11 Modern Standby,
+        /// lock-screen switches, display power cycles, or DWM/Explorer composition resets.
+        /// </summary>
+        internal bool RecreateBackdropForInterlayer()
+        {
+            if (IsDisposed || !IsHandleCreated || Config == null || Config.IsWidgetCard ||
+                IsInteracting || _oldSlotMaskActive || !_backdropCoreScreenRect.IsEmpty)
+            {
+                return false;
+            }
+
+            var oldBackdrop = Backdrop;
+            var fresh = new FenceBackdropForm();
+            fresh.DiagTitle = Config != null ? Config.Title : "?";
+            if (_manager != null)
+            {
+                fresh.IsWinDDiagActiveFunc = () => _manager.IsWinDDiagActive;
+                fresh.WinDDiagSink = _manager.RecordWinDDiag;
+            }
+            Backdrop = fresh;
+            try
+            {
+                IntPtr owner = _manager != null ? _manager.GetDesktopOwner() : IntPtr.Zero;
+                IntPtr interParent = IntPtr.Zero;
+                IntPtr interAfter = IntPtr.Zero;
+                if (_manager != null)
+                    _manager.GetInterlayerHost(out interParent, out interAfter);
+                fresh.AttachToInterlayer(interParent, interAfter, owner);
+                if (_desktopVisible && Config.EffectiveOpacityPercent > 0)
+                    SyncBackdrop(false);
+                else
+                    fresh.HideBackdrop();
+            }
+            finally
+            {
+                if (oldBackdrop != null && !oldBackdrop.IsDisposed)
+                {
+                    try { oldBackdrop.Dispose(); } catch { }
+                }
+            }
+            return true;
+        }
+
         internal bool EnsureBackdropVisibleAndOrdered()
         {
             if (IsDisposed || !IsHandleCreated || !_desktopVisible || Config == null || Config.IsWidgetCard ||
@@ -3528,14 +3600,22 @@ namespace DeskFences
             {
                 return false;
             }
+            if (!Backdrop.IsLayeredStateHealthy())
+            {
+                if (RecreateBackdropForInterlayer())
+                    return true;
+            }
             if (!Backdrop.IsEmbeddedInInterlayer && _manager != null)
             {
                 IntPtr interParent, interAfter;
                 _manager.GetInterlayerHost(out interParent, out interAfter);
                 if (interParent != IntPtr.Zero && NativeMethods.IsWindow(interParent))
                 {
-                    AttachToDesktopLayer();
-                    SyncBackdrop(false);
+                    if (!RecreateBackdropForInterlayer())
+                    {
+                        AttachToDesktopLayer();
+                        SyncBackdrop(false);
+                    }
                     return true;
                 }
             }

@@ -64,6 +64,14 @@ namespace DeskFences
 
         public const uint SMTO_NORMAL = 0x0000;
         public const int WM_SPAWN_WORKER = 0x052C;
+        public const int WM_POWERBROADCAST = 0x0218;
+        public const int WM_DWMCOMPOSITIONCHANGED = 0x031E;
+        public const int PBT_APMRESUMESUSPEND = 0x0007;
+        public const int PBT_APMRESUMEAUTOMATIC = 0x0012;
+        public const int PBT_POWERSETTINGCHANGE = 0x8013;
+        public const int DEVICE_NOTIFY_WINDOW_HANDLE = 0x00000000;
+        public static readonly Guid GUID_CONSOLE_DISPLAY_STATE = new Guid("6fe69556-704a-47a0-8f24-c28d936fda47");
+        public static readonly Guid GUID_SESSION_DISPLAY_STATUS = new Guid("2b84c20e-ad23-4ddf-93db-05ffbd7efca5");
 
         // ListView messages & styles
         public const int LVM_FIRST = 0x1000;
@@ -397,6 +405,24 @@ namespace DeskFences
         public const uint LWA_ALPHA = 0x00000002;
         public const int SW_HIDE = 0;
         public const uint PW_RENDERFULLCONTENT = 0x00000002;
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint pcrKey, out byte pbAlpha, out uint pdwFlags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        public static extern uint RegisterWindowMessage(string lpString);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr RegisterPowerSettingNotification(IntPtr hRecipient, ref Guid PowerSettingGuid, int Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterPowerSettingNotification(IntPtr Handle);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern IntPtr RegisterSuspendResumeNotification(IntPtr hRecipient, int Flags);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        public static extern bool UnregisterSuspendResumeNotification(IntPtr Handle);
 
         public const byte AC_SRC_OVER = 0x00;
         public const byte AC_SRC_ALPHA = 0x01;
@@ -1637,6 +1663,8 @@ namespace DeskFences
             return GetWindowDpiScale(IntPtr.Zero);
         }
 
+        private static readonly uint _currentProcessId = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+
         public static bool IsBackdropOrderedInInterlayer(IntPtr backdropHwnd, IntPtr parentHwnd, IntPtr insertAfterHwnd)
         {
             if (backdropHwnd == IntPtr.Zero || parentHwnd == IntPtr.Zero || !IsWindow(backdropHwnd)) return true;
@@ -1651,6 +1679,9 @@ namespace DeskFences
                 sb.Length = 0;
                 if (GetClassName(cur, sb, sb.Capacity) > 0 && sb.ToString() == "WorkerW")
                     return false; // Wallpaper Engine / WorkerW slipped in front of our backdrop!
+                uint curPid;
+                if (GetWindowThreadProcessId(cur, out curPid) != 0 && curPid != _currentProcessId && IsWindowVisible(cur))
+                    return false; // Foreign-process child (e.g. Win11 DComp wallpaper host) slipped in front of our backdrop!
                 cur = GetWindow(cur, GW_HWNDNEXT);
             }
             return false;
@@ -1877,7 +1908,7 @@ namespace DeskFences
         /// and returns the exact parent & Z-order anchor to place our folder backdrop strictly
         /// BETWEEN the desktop wallpaper and the native desktop icons (supports Win11 24H2/26300 & Win10/11 23H2).
         /// </summary>
-        public static bool FindDesktopInterlayerHost(out IntPtr parentHwnd, out IntPtr insertAfterHwnd, bool requestWorker = true)
+        public static bool FindDesktopInterlayerHost(out IntPtr parentHwnd, out IntPtr insertAfterHwnd, bool requestWorker = true, bool forceSpawnWorker = false)
         {
             parentHwnd = IntPtr.Zero;
             insertAfterHwnd = IntPtr.Zero;
@@ -1887,10 +1918,12 @@ namespace DeskFences
 
             // Probe existing interlayer FIRST without sending 0x052C: on Win11 24H2/26300 Raised Desktop,
             // redundant WM_SPAWN_WORKER messages cause Explorer to re-shuffle WorkerW in front of our backdrops!
-            if (TryFindExistingDesktopInterlayer(progman, out parentHwnd, out insertAfterHwnd))
+            // When forceSpawnWorker is true (only after Modern Standby / session unlock / DWM reset),
+            // send ONE 0x052C so Explorer guarantees Progman is back in Raised Desktop mode.
+            if (!forceSpawnWorker && TryFindExistingDesktopInterlayer(progman, out parentHwnd, out insertAfterHwnd))
                 return true;
 
-            if (!requestWorker)
+            if (!requestWorker && !forceSpawnWorker)
                 return false;
 
             IntPtr dummy;

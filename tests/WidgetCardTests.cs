@@ -3398,6 +3398,106 @@ namespace DeskFences
                     Check(!FenceManager.IsWindowMisplacedRelativeToDesktop(icoForm.Handle, mockDesktop.Handle, zMgr.IsOwnOverlayWindow) &&
                           !FenceManager.IsWindowMisplacedRelativeToDesktop(sysForm.Handle, mockDesktop.Handle, zMgr.IsOwnOverlayWindow),
                         "Single-pass EnsureChromeAboveDesktop must keep all cards strictly below open apps and above DesktopOwner.");
+
+                    // 4b. Modern Standby / Session Unlock Interlayer Recovery & Self-Healing (v1.28.4 regression)
+                    // Switch icon fence to 100% opaque Brutal Cream (the exact real-world failure config)
+                    fIcon.ThemeId = "brutal_cream";
+                    fIcon.GlassOpacityPercent = 100;
+                    icoForm.SyncBackdrop(false);
+                    Application.DoEvents();
+                    IntPtr origBdHwnd = icoForm.Backdrop.Handle;
+                    var origBdRef = icoForm.Backdrop;
+                    Check(icoForm.Backdrop.IsLayeredStateHealthy(),
+                        "Precondition: 100% opaque icon backdrop must start with healthy WS_EX_LAYERED + LWA_ALPHA<=254.");
+
+                    // Force recovery pass (simulating Modern Standby disp_wake / SessionUnlock):
+                    // must replace backdrop with a brand-new HWND embedded in mockDesktop behind mockDef,
+                    // dispose old HWND cleanly, keep bAlpha==254, and leave widget card backdrop hidden!
+                    int rebuilt1 = zMgr.ExecuteInterlayerRecovery("test_disp_wake", true);
+                    Application.DoEvents();
+                    Check(rebuilt1 == 1, "Force interlayer recovery must rebuild exactly the 1 active icon fence backdrop (not widget cards).");
+                    Check(origBdRef.IsDisposed, "Old pre-standby FenceBackdropForm must be disposed cleanly after replacement.");
+                    Check(icoForm.Backdrop.Handle != origBdHwnd && icoForm.Backdrop.IsEmbeddedInInterlayer &&
+                          NativeMethods.GetParent(icoForm.Backdrop.Handle) == mockDesktop.Handle &&
+                          NativeMethods.IsWindowVisible(icoForm.Backdrop.Handle) &&
+                          icoForm.Backdrop.IsLayeredStateHealthy(),
+                        "Recovered FenceBackdropForm must have a brand-new visible WS_CHILD|WS_EX_LAYERED HWND embedded in mockDesktop.");
+                    uint recCrKey, recLwaFlags;
+                    byte recLwaAlpha;
+                    Check(NativeMethods.GetLayeredWindowAttributes(icoForm.Backdrop.Handle, out recCrKey, out recLwaAlpha, out recLwaFlags) &&
+                          recCrKey == 0 && recLwaAlpha == 254 &&
+                          (recLwaFlags & (NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY)) == (NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY),
+                        "Recovered 100% opaque backdrop must retain LWA_ALPHA==254 + LWA_COLORKEY(0).");
+                    Check(!NativeMethods.IsWindowVisible(sysForm.Backdrop.Handle),
+                        "Interlayer recovery must never make a widget card backdrop visible.");
+
+                    // Verification pass (forceRecreate=false) when healthy MUST be a zero-churn no-op!
+                    IntPtr healthyHwnd = icoForm.Backdrop.Handle;
+                    int rebuiltVerifyOk = zMgr.ExecuteInterlayerRecovery("test_disp_wake_verify", false);
+                    Check(rebuiltVerifyOk == 0 && icoForm.Backdrop.Handle == healthyHwnd,
+                        "Verification pass must perform ZERO HWND recreation when all backdrops are healthy.");
+
+                    // Simulate DWM/Explorer stripping WS_EX_LAYERED across standby/GPU TDR:
+                    // IsLayeredStateHealthy must detect it immediately, and EnsureBackdropVisibleAndOrdered must self-heal!
+                    int strippedEx = NativeMethods.GetWindowLong(icoForm.Backdrop.Handle, NativeMethods.GWL_EXSTYLE) & ~NativeMethods.WS_EX_LAYERED;
+                    NativeMethods.SetWindowLongPtr(icoForm.Backdrop.Handle, NativeMethods.GWL_EXSTYLE, new IntPtr(strippedEx));
+                    Check(!icoForm.Backdrop.IsLayeredStateHealthy(),
+                        "IsLayeredStateHealthy must immediately detect externally stripped WS_EX_LAYERED.");
+                    Check(icoForm.EnsureBackdropVisibleAndOrdered(),
+                        "EnsureBackdropVisibleAndOrdered must report touch and self-heal when WS_EX_LAYERED is stripped.");
+                    Check(icoForm.Backdrop.Handle != healthyHwnd &&
+                          icoForm.Backdrop.IsLayeredStateHealthy() &&
+                          icoForm.Backdrop.IsEmbeddedInInterlayer &&
+                          NativeMethods.IsWindowVisible(icoForm.Backdrop.Handle),
+                        "Self-heal must restore a fresh healthy visible WS_EX_LAYERED backdrop inside mockDesktop.");
+
+                    // Verify DesktopPowerMessageControl Modern Standby display-state transition (0->1) & DWM reset messages
+                    Type pwrCtrlType = typeof(FenceManager).GetNestedType("DesktopPowerMessageControl", BindingFlags.NonPublic);
+                    Check(pwrCtrlType != null, "FenceManager must define DesktopPowerMessageControl for Modern Standby wake signals.");
+                    var wakeReasons = new List<string>();
+                    using (var pwrCtrl = (Control)Activator.CreateInstance(pwrCtrlType, new Action<string>(r => wakeReasons.Add(r))))
+                    {
+                        var hPwr = pwrCtrl.Handle;
+                        Check(hPwr != IntPtr.Zero && NativeMethods.IsWindow(hPwr), "DesktopPowerMessageControl must create a live top-level HWND.");
+                        var wndProcMethod = pwrCtrlType.GetMethod("WndProc", BindingFlags.NonPublic | BindingFlags.Instance);
+                        IntPtr buf = System.Runtime.InteropServices.Marshal.AllocHGlobal(24);
+                        try
+                        {
+                            byte[] gb = NativeMethods.GUID_SESSION_DISPLAY_STATUS.ToByteArray();
+                            System.Runtime.InteropServices.Marshal.Copy(gb, 0, buf, 16);
+                            System.Runtime.InteropServices.Marshal.WriteInt32(buf, 16, 4);
+
+                            // Initial registration broadcast (state=1 On) without prior Off must NOT trigger spurious wake!
+                            System.Runtime.InteropServices.Marshal.WriteInt32(buf, 20, 1);
+                            object[] args1 = new object[] { Message.Create(hPwr, NativeMethods.WM_POWERBROADCAST, new IntPtr(NativeMethods.PBT_POWERSETTINGCHANGE), buf) };
+                            wndProcMethod.Invoke(pwrCtrl, args1);
+                            Check(wakeReasons.Count == 0, "Initial display-On power broadcast on startup must NOT fire spurious wake recovery.");
+
+                            // Display turns OFF (state=0) -> then wakes ON (state=1) -> MUST fire disp_wake!
+                            System.Runtime.InteropServices.Marshal.WriteInt32(buf, 20, 0);
+                            object[] argsOff = new object[] { Message.Create(hPwr, NativeMethods.WM_POWERBROADCAST, new IntPtr(NativeMethods.PBT_POWERSETTINGCHANGE), buf) };
+                            wndProcMethod.Invoke(pwrCtrl, argsOff);
+                            Check(wakeReasons.Count == 0, "Display-Off state must arm wake latch without firing early recovery.");
+
+                            System.Runtime.InteropServices.Marshal.WriteInt32(buf, 20, 1);
+                            object[] argsOn = new object[] { Message.Create(hPwr, NativeMethods.WM_POWERBROADCAST, new IntPtr(NativeMethods.PBT_POWERSETTINGCHANGE), buf) };
+                            wndProcMethod.Invoke(pwrCtrl, argsOn);
+                            Check(wakeReasons.Count == 1 && wakeReasons[0] == "disp_wake",
+                                "Modern Standby display Off->On transition MUST trigger disp_wake interlayer recovery.");
+
+                            // Suspend-resume & DWM composition changed broadcasts must also trigger recovery
+                            object[] argsRes = new object[] { Message.Create(hPwr, NativeMethods.WM_POWERBROADCAST, new IntPtr(NativeMethods.PBT_APMRESUMESUSPEND), IntPtr.Zero) };
+                            wndProcMethod.Invoke(pwrCtrl, argsRes);
+                            object[] argsDwm = new object[] { Message.Create(hPwr, NativeMethods.WM_DWMCOMPOSITIONCHANGED, IntPtr.Zero, IntPtr.Zero) };
+                            wndProcMethod.Invoke(pwrCtrl, argsDwm);
+                            Check(wakeReasons.Count == 3 && wakeReasons[1] == "pwr_resume" && wakeReasons[2] == "dwm_comp",
+                                "PBT_APMRESUMESUSPEND and WM_DWMCOMPOSITIONCHANGED must trigger interlayer recovery.");
+                        }
+                        finally
+                        {
+                            System.Runtime.InteropServices.Marshal.FreeHGlobal(buf);
+                        }
+                    }
                 }
 
                 // 5. DesktopIconController.TryRefreshSelectionInPlace (O(selected) zero-FullScan refresh!)
