@@ -5,6 +5,7 @@ using System.Drawing.Imaging;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Windows.Forms;
 
@@ -13,6 +14,9 @@ namespace DeskFences
     internal static class WidgetCardTests
     {
         private const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Instance;
+
+        [DllImport("user32.dll")]
+        private static extern bool GetLayeredWindowAttributes(IntPtr hwnd, out uint crKey, out byte bAlpha, out uint dwFlags);
 
         private static void Check(bool ok, string message)
         {
@@ -3214,6 +3218,53 @@ namespace DeskFences
                     backdrop.HideBackdrop();
                     Check(!NativeMethods.IsWindowVisible(backdrop.Handle),
                         "Intentional HideBackdrop() must still hide FenceBackdropForm cleanly.");
+
+                    // Win11 24H2/26H2 (Build 26100+/26300) Progman Raised Desktop regression:
+                    // WS_CHILD | WS_EX_LAYERED inside Progman MUST NEVER pass bAlpha == 255 to SetLayeredWindowAttributes
+                    // (otherwise DWM optimizes away the translucent child sprite and the entire icon fence body vanishes!).
+                    Check(FenceBackdropForm.ClampInterlayerLayeredAlpha(255) == 254 &&
+                          FenceBackdropForm.ClampInterlayerLayeredAlpha(254) == 254 &&
+                          FenceBackdropForm.ClampInterlayerLayeredAlpha(128) == 128 &&
+                          FenceBackdropForm.ClampInterlayerLayeredAlpha(0) == 0,
+                        "ClampInterlayerLayeredAlpha must clamp 255 -> 254 while preserving 0..254.");
+
+                    var brutalCream = FenceTheme.Resolve("brutal_cream");
+                    var liquidClear = FenceTheme.Resolve("liquid_clear");
+                    var acrylicLight = FenceTheme.Resolve("acrylic_light");
+                    Rectangle cardR = new Rectangle(40, 40, 220, 180);
+                    Rectangle bodyR = new Rectangle(41, 80, 218, 139);
+
+                    // 1) brutal_cream at 0% transparency (opacityPercent == 100) WITH optical wallpaper -> solid cream pixels + LWA bAlpha == 254
+                    backdrop.SyncVisuals(cardR, bodyR, brutalCream, 100, 8, 1.0f, false, surf);
+                    uint crKey = 0, lwaFlags = 0;
+                    byte lwaAlpha = 0;
+                    Check(NativeMethods.IsWindowVisible(backdrop.Handle) &&
+                          GetLayeredWindowAttributes(backdrop.Handle, out crKey, out lwaAlpha, out lwaFlags) &&
+                          lwaAlpha == 254 && backdrop.LastLayeredAlpha == 254 && crKey == 0 &&
+                          (lwaFlags & (NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY)) == (NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY),
+                        string.Format("brutal_cream at 0% transparency must re-show with LWA bAlpha=254 (<255) & LWA_COLORKEY! alpha={0} cr=0x{1:X} flags=0x{2:X}",
+                            lwaAlpha, crKey, lwaFlags));
+                    Color creamCenter = backdrop.SamplePaintDibPixel(100, 60);
+                    Color creamCorner = backdrop.SamplePaintDibPixel(0, bodyR.Height - 1);
+                    Check(creamCenter.R >= 250 && creamCenter.G >= 246 && creamCenter.B >= 235 &&
+                          creamCorner.R == 0 && creamCorner.G == 0 && creamCorner.B == 0,
+                        string.Format("brutal_cream 0% transparency _paintDib must be solid cream interior + RGB(0,0,0) corner! center={0} corner={1}",
+                            creamCenter, creamCorner));
+
+                    // 2) brutal_cream at 0% transparency WITHOUT optical wallpaper (fallback gradient) -> also bAlpha == 254
+                    backdrop.SyncVisuals(cardR, bodyR, brutalCream, 100, 8, 1.0f, false, null);
+                    Check(GetLayeredWindowAttributes(backdrop.Handle, out crKey, out lwaAlpha, out lwaFlags) && lwaAlpha == 254,
+                        "brutal_cream fallback gradient at 0% transparency must also clamp LWA bAlpha to 254 (never 255).");
+
+                    // 3) liquid_clear at 35% transparency (opacityPercent == 65) -> optical alpha 255 must also clamp to 254
+                    backdrop.SyncVisuals(cardR, bodyR, liquidClear, 65, 16, 1.0f, false, surf);
+                    Check(GetLayeredWindowAttributes(backdrop.Handle, out crKey, out lwaAlpha, out lwaFlags) && lwaAlpha == 254,
+                        "liquid_clear optical backdrop must clamp LWA bAlpha to 254 so Win11 26300 Progman never drops the glass sprite.");
+
+                    // 4) acrylic_light at 0% transparency -> bAlpha == 254
+                    backdrop.SyncVisuals(cardR, bodyR, acrylicLight, 100, 12, 1.0f, false, surf);
+                    Check(GetLayeredWindowAttributes(backdrop.Handle, out crKey, out lwaAlpha, out lwaFlags) && lwaAlpha == 254,
+                        "acrylic_light at 0% transparency must clamp LWA bAlpha to 254 (never 255).");
                 }
             }
 

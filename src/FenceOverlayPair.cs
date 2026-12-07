@@ -1493,6 +1493,19 @@ namespace DeskFences
         internal bool HasPaintDib { get { return _paintDib != null && _paintDib.IsReady; } }
         internal int PaintDibWidth { get { return _paintSrcW; } }
         internal int PaintDibHeight { get { return _paintSrcH; } }
+        internal byte LastLayeredAlpha { get { return _lastAlpha; } }
+
+        /// <summary>
+        /// On Windows 11 24H2/26H2 (Build 26100+/26300) Raised Desktop Progman (WS_EX_NOREDIRECTIONBITMAP),
+        /// calling SetLayeredWindowAttributes(WS_CHILD, crKey=0, bAlpha=255, LWA_ALPHA|LWA_COLORKEY) causes
+        /// DWM to treat constant alpha 0xFF as an opaque GDI child and drop the translucent child sprite visual
+        /// behind WorkerW's DirectComposition wallpaper — making the entire icon fence body completely invisible!
+        /// Clamping bAlpha to 254 (99.61% opacity, visually identical to 255) keeps the DWM child sprite 100% visible.
+        /// </summary>
+        internal static byte ClampInterlayerLayeredAlpha(byte alpha)
+        {
+            return alpha >= 255 ? (byte)254 : alpha;
+        }
         internal Color SamplePaintDibPixel(int x, int y)
         {
             return _paintDib != null ? _paintDib.SamplePixel(x, y) : Color.Empty;
@@ -1705,7 +1718,7 @@ namespace DeskFences
             _visibleScreenBodyRect = Rectangle.Empty;
             _hasInPlaceCrop = false;
 
-            byte initAlpha = _lastAlpha > 0 ? _lastAlpha : (byte)52;
+            byte initAlpha = _lastAlpha > 0 ? ClampInterlayerLayeredAlpha(_lastAlpha) : (byte)52;
             if (NativeMethods.IsWindow(parentHwnd) &&
                 (insertAfterHwnd == NativeMethods.HWND_TOP || NativeMethods.GetParent(insertAfterHwnd) == parentHwnd))
             {
@@ -1850,11 +1863,13 @@ namespace DeskFences
             // Only Win11 Acrylic uses frosted noise micro-grain; Apple Liquid Glass is optically smooth molten crystal!
             _useGrain = theme.StyleKind == CardStyleKind.Win11Acrylic;
 
-            // Static optical Liquid Glass renders at 100% refracted alpha (255 for opacityPct>=12) to eliminate
-            // double-exposure ghosting; live video wallpapers & other styles use unified smooth alpha curves.
-            byte alphaByte = hasOptical
+            // Static optical Liquid Glass renders at full refracted alpha (capped at 254 for Progman WS_CHILD
+            // DWM sprite retention on Win11 24H2/26H2 Build 26100+/26300) to eliminate double-exposure ghosting
+            // and prevent bAlpha==255 from turning opaque icon fence bodies invisible behind WorkerW!
+            byte rawAlpha = hasOptical
                 ? LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPercent, false)
                 : LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(theme.StyleKind, opacityPercent, false);
+            byte alphaByte = ClampInterlayerLayeredAlpha(rawAlpha);
 
             Color newTop = Color.FromArgb(255, theme.TopCaustic.R, theme.TopCaustic.G, theme.TopCaustic.B);
             Color newMid = Color.FromArgb(255, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B);
@@ -1926,12 +1941,6 @@ namespace DeskFences
             }
             _hasInPlaceCrop = false;
 
-            if (alphaByte != _lastAlpha)
-            {
-                _lastAlpha = alphaByte;
-                NativeMethods.SetLayeredWindowAttributes(Handle, 0, alphaByte, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
-            }
-
             int dstX = bodyScreenRect.X;
             int dstY = bodyScreenRect.Y;
             if (_isEmbeddedInInterlayer && _interlayerParent != IntPtr.Zero)
@@ -1945,6 +1954,12 @@ namespace DeskFences
             bool needShow = !_lastVisible || !NativeMethods.IsWindowVisible(Handle);
             bool posChanged = dstX != _lastDstX || dstY != _lastDstY;
             bool sizeChanged = w != _lastW || h != _lastH;
+
+            if (alphaByte != _lastAlpha || needShow)
+            {
+                _lastAlpha = alphaByte;
+                NativeMethods.SetLayeredWindowAttributes(Handle, 0, alphaByte, NativeMethods.LWA_ALPHA | NativeMethods.LWA_COLORKEY);
+            }
 
             if (needShow || posChanged || sizeChanged)
             {
@@ -3512,6 +3527,17 @@ namespace DeskFences
                 Backdrop == null || Backdrop.IsDisposed || !Backdrop.IsHandleCreated)
             {
                 return false;
+            }
+            if (!Backdrop.IsEmbeddedInInterlayer && _manager != null)
+            {
+                IntPtr interParent, interAfter;
+                _manager.GetInterlayerHost(out interParent, out interAfter);
+                if (interParent != IntPtr.Zero && NativeMethods.IsWindow(interParent))
+                {
+                    AttachToDesktopLayer();
+                    SyncBackdrop(false);
+                    return true;
+                }
             }
             if (!NativeMethods.IsWindowVisible(Backdrop.Handle))
             {
