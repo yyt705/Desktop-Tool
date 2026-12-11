@@ -2975,7 +2975,7 @@ namespace DeskFences
                 foreach (var form in _forms.Values)
                 {
                     if (form != null && !form.IsDisposed && form.IsHandleCreated &&
-                        form.Handle != selfHwnd && form.HasActiveOldSlotMask && form.IsActivelyDragging)
+                        form.Handle != selfHwnd && form.IsActivelyDragging)
                     {
                         return form.Handle;
                     }
@@ -3022,17 +3022,16 @@ namespace DeskFences
                 chain[i].SetApplyingZOrderAnchor(true);
             try
             {
-                if (chain.Count == 1)
+                // Commit chain[0] (the actively dragged card) FIRST so its final top-of-overlay Z-order
+                // is already live in USER32 before ordering sibling chromes strictly beneath it!
+                NativeMethods.SetWindowPos(chain[0].Handle, after, 0, 0, 0, 0, swpFlags);
+                if (chain.Count > 1)
                 {
-                    NativeMethods.SetWindowPos(draggingForm.Handle, after, 0, 0, 0, 0, swpFlags);
-                }
-                else
-                {
-                    IntPtr hdwp = NativeMethods.BeginDeferWindowPos(chain.Count);
+                    IntPtr hdwp = NativeMethods.BeginDeferWindowPos(chain.Count - 1);
                     if (hdwp != IntPtr.Zero)
                     {
-                        IntPtr prevAnchor = after;
-                        for (int i = 0; i < chain.Count; i++)
+                        IntPtr prevAnchor = chain[0].Handle;
+                        for (int i = 1; i < chain.Count; i++)
                         {
                             hdwp = NativeMethods.DeferWindowPos(hdwp, chain[i].Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
                             if (hdwp == IntPtr.Zero) break;
@@ -3043,12 +3042,22 @@ namespace DeskFences
                     }
                     else
                     {
-                        IntPtr prevAnchor = after;
-                        for (int i = 0; i < chain.Count; i++)
+                        IntPtr prevAnchor = chain[0].Handle;
+                        for (int i = 1; i < chain.Count; i++)
                         {
                             NativeMethods.SetWindowPos(chain[i].Handle, prevAnchor, 0, 0, 0, 0, swpFlags);
                             prevAnchor = chain[i].Handle;
                         }
+                    }
+
+                    // Strict Win32 post-check: guarantee no sibling chrome remains above the dragged card
+                    // (even when the dragged card originally sat strictly beneath that sibling!).
+                    IntPtr dragHwnd = chain[0].Handle;
+                    for (int i = 1; i < chain.Count; i++)
+                    {
+                        IntPtr sibHwnd = chain[i].Handle;
+                        if (IsWindowAbove(sibHwnd, dragHwnd))
+                            NativeMethods.SetWindowPos(sibHwnd, dragHwnd, 0, 0, 0, 0, swpFlags);
                     }
                 }
 
@@ -3225,6 +3234,20 @@ namespace DeskFences
             // non-topmost band (strictly above raised desktop, strictly below topmost Taskbar/Start).
             // NOTE: HWND_NOTOPMOST is a Win32 no-op when the window is already non-topmost!
             return NativeMethods.HWND_TOP;
+        }
+
+        internal static bool IsWindowAbove(IntPtr candidateHwnd, IntPtr referenceHwnd)
+        {
+            if (candidateHwnd == IntPtr.Zero || referenceHwnd == IntPtr.Zero || candidateHwnd == referenceHwnd)
+                return false;
+            IntPtr down = NativeMethods.GetWindow(candidateHwnd, NativeMethods.GW_HWNDNEXT);
+            int steps = 0;
+            while (down != IntPtr.Zero && steps++ < 4096)
+            {
+                if (down == referenceHwnd) return true;
+                down = NativeMethods.GetWindow(down, NativeMethods.GW_HWNDNEXT);
+            }
+            return false;
         }
 
         internal static bool IsWindowBehindDesktop(IntPtr chromeHwnd, IntPtr desktopOwner)
@@ -3452,6 +3475,15 @@ namespace DeskFences
             // NEVER lift them back to HWND_TOP — anchor strictly below that app window!
             if (behindCnt == 0 && aboveAppCnt > 0 && after == NativeMethods.HWND_TOP && firstBlocker != IntPtr.Zero)
                 after = firstBlocker;
+            // Never raise repaired siblings above an actively dragged card (widget card OR icon fence)!
+            foreach (var f in _forms.Values)
+            {
+                if (f != null && !f.IsDisposed && f.IsHandleCreated && f.IsActivelyDragging && NativeMethods.IsWindowVisible(f.Handle))
+                {
+                    after = f.Handle;
+                    break;
+                }
+            }
 
             const uint swpFlags = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE |
                                   NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;

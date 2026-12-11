@@ -4862,6 +4862,120 @@ namespace DeskFences
                     "Active widget card resize (full responsive re-layout) must pace to ~60Hz (>=14ms).");
                 typeof(FenceChromeForm).GetField("_releasePending", Instance).SetValue(calChrome, false);
             }
+
+            // 5. Drag overlap Z-order & anti-bleed-through regression gate (v1.29.2):
+            //    Dragging a Widget Card (e.g. Calendar) or Empty Icon Fence that started BELOW a stationary
+            //    sibling Icon Fence MUST immediately lift the dragged card strictly ABOVE all sibling chromes
+            //    (and render empty icon fence body opaquely on Chrome) so sibling borders/headers NEVER slice through!
+            using (var mockOwner = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, StartPosition = FormStartPosition.Manual, Bounds = new Rectangle(40, 40, 600, 400) })
+            using (var mockDef = new Panel { Bounds = new Rectangle(0, 0, 600, 400) })
+            using (var mockLv = new ListView { Bounds = new Rectangle(0, 0, 600, 400), View = View.LargeIcon })
+            {
+                mockDef.Controls.Add(mockLv);
+                mockOwner.Controls.Add(mockDef);
+                mockOwner.Show();
+                Application.DoEvents();
+                var zMgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                var zAppCfg = new AppConfig();
+                typeof(FenceManager).GetProperty("Config").SetValue(zMgr, zAppCfg, null);
+                var zCtrl = new DesktopIconController();
+                zCtrl.BindHandles(mockOwner.Handle, mockDef.Handle, mockLv.Handle);
+                typeof(FenceManager).GetField("_controller", Instance).SetValue(zMgr, zCtrl);
+                typeof(FenceManager).GetField("_sessionClock", Instance).SetValue(zMgr, System.Diagnostics.Stopwatch.StartNew());
+                typeof(FenceManager).GetField("_winDDiagLines", Instance).SetValue(zMgr, new List<string>());
+                typeof(FenceManager).GetField("_winDDiagLock", Instance).SetValue(zMgr, new object());
+                typeof(FenceManager).GetField("_winDDiagUntilMs", Instance).SetValue(zMgr, -1.0);
+                typeof(FenceManager).GetField("_attachedGeneration", Instance).SetValue(zMgr, zCtrl.HostGeneration);
+                typeof(FenceManager).GetField("_lastDesktopVisible", Instance).SetValue(zMgr, true);
+                typeof(FenceManager).GetField("_interlayerParent", Instance).SetValue(zMgr, mockOwner.Handle);
+                typeof(FenceManager).GetField("_interlayerInsertAfter", Instance).SetValue(zMgr, mockDef.Handle);
+                typeof(FenceManager).GetField("_lastGridMetrics", Instance).SetValue(zMgr, new DesktopGridMetrics { OriginX = 40, OriginY = 40, CellWidth = 75, CellHeight = 98 });
+                var zForms = new Dictionary<string, FenceChromeForm>(StringComparer.Ordinal);
+                typeof(FenceManager).GetField("_forms", Instance).SetValue(zMgr, zForms);
+
+                var aiCfg = new FenceConfig { Id = "z_ai", Title = "AI开发项目", CardKind = CardKinds.Icons, OuterCol = 1, OuterRow = 1, OuterCols = 5, OuterRows = 4, ThemeId = "brutal_cream", GlassOpacityPercent = 100 };
+                var widCfg = new FenceConfig { Id = "z_cal", Title = "日历", CardKind = CardKinds.Calendar, OuterCol = 4, OuterRow = 1, OuterCols = 6, OuterRows = 4, ThemeId = "brutal_cream", GlassOpacityPercent = 100 };
+                var empCfg = new FenceConfig { Id = "z_emp", Title = "空分区", CardKind = CardKinds.Icons, OuterCol = 2, OuterRow = 2, OuterCols = 4, OuterRows = 3, ThemeId = "brutal_cream", GlassOpacityPercent = 100 };
+                zAppCfg.Fences.Add(aiCfg);
+                zAppCfg.Fences.Add(widCfg);
+                zAppCfg.Fences.Add(empCfg);
+
+                using (var aiForm = new FenceChromeForm(zMgr, aiCfg))
+                using (var calForm = new FenceChromeForm(zMgr, widCfg))
+                using (var empForm = new FenceChromeForm(zMgr, empCfg))
+                {
+                    zForms[aiCfg.Id] = aiForm;
+                    zForms[widCfg.Id] = calForm;
+                    zForms[empCfg.Id] = empForm;
+                    aiForm.Bounds = new Rectangle(60, 60, 260, 220);
+                    calForm.Bounds = new Rectangle(180, 60, 320, 220);
+                    empForm.Bounds = new Rectangle(120, 100, 220, 180);
+                    aiForm.Show();
+                    calForm.Show();
+                    empForm.Show();
+                    Application.DoEvents();
+
+                    // Force initial Z-order where stationary aiForm sits strictly ABOVE calForm and empForm
+                    aiForm.SetApplyingZOrderAnchor(true);
+                    calForm.SetApplyingZOrderAnchor(true);
+                    empForm.SetApplyingZOrderAnchor(true);
+                    try
+                    {
+                        const uint zSwp = NativeMethods.SWP_NOMOVE | NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
+                        NativeMethods.SetWindowPos(aiForm.Handle, NativeMethods.HWND_TOP, 0, 0, 0, 0, zSwp);
+                        NativeMethods.SetWindowPos(calForm.Handle, aiForm.Handle, 0, 0, 0, 0, zSwp);
+                        NativeMethods.SetWindowPos(empForm.Handle, calForm.Handle, 0, 0, 0, 0, zSwp);
+                    }
+                    finally
+                    {
+                        aiForm.SetApplyingZOrderAnchor(false);
+                        calForm.SetApplyingZOrderAnchor(false);
+                        empForm.SetApplyingZOrderAnchor(false);
+                    }
+                    Check(FenceManager.IsWindowAbove(aiForm.Handle, calForm.Handle),
+                        "Test precondition: stationary aiForm must start above calForm.");
+
+                    var mEnterDrag = typeof(FenceChromeForm).GetMethod("EnterRigidDragSurface", Instance);
+                    var mExitDrag = typeof(FenceChromeForm).GetMethod("ExitRigidDragSurface", Instance);
+                    var fIsDragging = typeof(FenceChromeForm).GetField("_isDragging", Instance);
+                    var fChromeDrawsBody = typeof(FenceChromeForm).GetField("_dragChromeDrawsBody", Instance);
+
+                    // 5a. Dragging Calendar widget card must immediately lift it strictly ABOVE aiForm and empForm!
+                    fIsDragging.SetValue(calForm, true);
+                    mEnterDrag.Invoke(calForm, null);
+                    Check(FenceManager.IsWindowAbove(calForm.Handle, aiForm.Handle) &&
+                          FenceManager.IsWindowAbove(calForm.Handle, empForm.Handle),
+                        "Dragged widget card (Calendar) MUST sit strictly ABOVE stationary sibling icon fences so borders never slice through!");
+                    Check(zMgr.GetDesktopChromeInsertAfter(aiForm.Handle) == calForm.Handle,
+                        "GetDesktopChromeInsertAfter must anchor siblings strictly below an actively dragged widget card.");
+                    aiForm.SendToDesktopBottom();
+                    Check(FenceManager.IsWindowAbove(calForm.Handle, aiForm.Handle),
+                        "Sibling re-anchoring during widget drag must NEVER lift sibling above dragged widget card.");
+                    fIsDragging.SetValue(calForm, false);
+                    mExitDrag.Invoke(calForm, null);
+
+                    // 5b. Dragging an empty icon fence must lift it ABOVE all siblings AND paint its solid body on Chrome!
+                    fIsDragging.SetValue(empForm, true);
+                    mEnterDrag.Invoke(empForm, null);
+                    Check(FenceManager.IsWindowAbove(empForm.Handle, aiForm.Handle) &&
+                          FenceManager.IsWindowAbove(empForm.Handle, calForm.Handle),
+                        "Dragged empty icon fence MUST sit strictly ABOVE all sibling cards.");
+                    Check((bool)fChromeDrawsBody.GetValue(empForm),
+                        "Dragged empty icon fence must enable _dragChromeDrawsBody so its solid/glass body covers overlapped cards cleanly.");
+                    using (var dragBmp = new Bitmap(220, 180, PixelFormat.Format32bppPArgb))
+                    using (var dg = Graphics.FromImage(dragBmp))
+                    {
+                        empForm.DrawLayeredSurface(dg, new Rectangle(120, 100, 220, 180), false);
+                        Color bodyPx = dragBmp.GetPixel(110, 110);
+                        Check(bodyPx.A == 255 && bodyPx.R >= 250 && bodyPx.G >= 246 && bodyPx.B >= 235,
+                            string.Format("Dragged empty brutal_cream@100% fence must render 100% opaque cream body on Chrome (got {0}).", bodyPx));
+                    }
+                    fIsDragging.SetValue(empForm, false);
+                    mExitDrag.Invoke(empForm, null);
+                    Check(!(bool)fChromeDrawsBody.GetValue(empForm),
+                        "ExitRigidDragSurface must clear _dragChromeDrawsBody cleanly.");
+                }
+            }
         }
 
         internal static void Run(string dir)

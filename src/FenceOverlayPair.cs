@@ -2335,6 +2335,7 @@ namespace DeskFences
         private bool _dragPending;
         private bool _isDragging;
         private bool _isDragSurfaceActive;
+        private bool _dragChromeDrawsBody;
         private bool _dragReleasePending;
         private bool _dragRelocated;
         private bool _isDragOverlapping;
@@ -3029,12 +3030,12 @@ namespace DeskFences
                     wp.flags |= NativeMethods.SWP_NOOWNERZORDER;
                     branch = "applying";
                 }
-                else if (_oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible)
+                else if (_isDragging || _dragReleasePending || (_oldSlotMaskActive && _oldSlotMask != null && _oldSlotMask.IsMaskVisible))
                 {
-                    // Preserve Z-order directly above OldSlotMaskForm during drag moves so the moving fence
-                    // never slips behind the stationary old-slot wallpaper mask and never moves DesktopOwner.
+                    // Preserve top-of-overlays Z-order during active drag (widget cards, empty fences, and icon fences)
+                    // so the dragged card NEVER slips behind a stationary sibling card's opaque header/border!
                     wp.flags |= NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOOWNERZORDER;
-                    branch = "mask";
+                    branch = "drag";
                 }
                 else if ((wp.flags & NativeMethods.SWP_NOZORDER) != 0)
                 {
@@ -3424,7 +3425,7 @@ namespace DeskFences
             // Icon-fence edge resizes move a WS_CHILD backdrop inside Progman and widget resizes
             // re-layout complex dashboards -> pace to crisp 60Hz (15.5ms, aligned with StepResizeIconSprings)
             // so Explorer's UI thread & DWM stay completely unsaturated with zero mouse/border lag!
-            bool movesProgmanBackdrop = !Config.IsWidgetCard && !_oldSlotMaskActive &&
+            bool movesProgmanBackdrop = !Config.IsWidgetCard && !_oldSlotMaskActive && !_dragChromeDrawsBody &&
                 _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0;
             bool resizesWidget = Config.IsWidgetCard && (_resizeEdge != ResizeEdge.None || _releasePending);
             return (movesProgmanBackdrop || resizesWidget) ? 15.5 : 6.0;
@@ -3506,7 +3507,7 @@ namespace DeskFences
                     !_isDragSurfaceActive ||
                     (Config.EffectiveOpacityPercent > 0 && GetOpticalSurface(nextBounds) != null));
                 bool willRedrawChrome = sizeChanged || iconOffsetChanged || needsOpticalMoveRedraw;
-                bool willSyncBackdrop = !_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty &&
+                bool willSyncBackdrop = !_oldSlotMaskActive && !_dragChromeDrawsBody && _backdropCoreScreenRect.IsEmpty &&
                     !Config.IsWidgetCard && Config.EffectiveOpacityPercent > 0 &&
                     _desktopVisible && Backdrop != null && !Backdrop.IsDisposed;
 
@@ -3537,7 +3538,7 @@ namespace DeskFences
 
                     // In Wing-on-Chrome mode, FenceBackdropForm stays untouched over the stationary core
                     // (ZERO SetWindowPos into Progman!) while FenceChromeForm draws the moving margin wing!
-                    if (!_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0)
+                    if (!_oldSlotMaskActive && !_dragChromeDrawsBody && _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0)
                         SyncBackdrop(fastAnim);
                 }
             }
@@ -4269,6 +4270,7 @@ namespace DeskFences
             bool hasMask = _dragOldSlotMaskLayer != null && !_dragStartBounds.IsEmpty;
             _isDragSurfaceActive = true;
             _oldSlotMaskActive = hasMask;
+            _dragChromeDrawsBody = hasMask;
             IntPtr maskInsertAfter = Handle;
 
             if (hasMask && IsHandleCreated)
@@ -4323,6 +4325,7 @@ namespace DeskFences
         {
             DisposeDragVisuals();
             _oldSlotMaskActive = false;
+            _dragChromeDrawsBody = false;
             _perfCaptureMs = 0;
             _perfAdoptedPreWarm = false;
             _perfUsedAsyncMidDragCap = false;
@@ -4336,11 +4339,33 @@ namespace DeskFences
             if (_hoverWarmTimer != null && _hoverWarmTimer.Enabled)
                 _hoverWarmTimer.Stop();
 
+            // Always raise the dragged card (widget card, empty icon fence, or populated icon fence)
+            // strictly ABOVE every sibling FenceChromeForm immediately on drag pickup so stationary
+            // sibling borders/headers NEVER slice through or bleed over the dragged card on overlap!
+            if (_manager != null && IsHandleCreated)
+            {
+                IntPtr dummyMaskAfter;
+                _manager.AnchorDragChromeAndSiblingsAboveMask(this, out dummyMaskAfter);
+            }
+
             bool hasMembers = _capturedMembers != null && _capturedMembers.Count > 0;
             if (!hasMembers)
             {
                 if (pre != null) pre.Dispose();
-                _isDragSurfaceActive = false;
+                if (!Config.IsWidgetCard)
+                {
+                    // Empty icon fence: render its solid/glass body directly on FenceChromeForm above all
+                    // desktop icons & sibling cards during drag (and hide Progman Backdrop until drop)!
+                    _isDragSurfaceActive = true;
+                    _dragChromeDrawsBody = true;
+                    if (Backdrop != null && !Backdrop.IsDisposed)
+                        Backdrop.HideBackdrop();
+                    RedrawLayeredSurface();
+                }
+                else
+                {
+                    _isDragSurfaceActive = false;
+                }
                 return;
             }
 
@@ -4451,6 +4476,7 @@ namespace DeskFences
         {
             _isDragSurfaceActive = false;
             _oldSlotMaskActive = false;
+            _dragChromeDrawsBody = false;
             DisposeDragVisuals();
             if (!Disposing && !IsDisposed)
             {
@@ -4958,14 +4984,24 @@ namespace DeskFences
                 // hides during drag and FenceChromeForm renders the EXACT same optical glass slice directly
                 // underneath the captured 32-bit ARGB icons (zero color jump on pickup, live refraction on drag,
                 // zero color jump on drop!).
-                if (_oldSlotMaskActive && opacityPct > 0)
+                if ((_oldSlotMaskActive || _dragChromeDrawsBody) && opacityPct > 0)
                 {
                     const int inset = 1;
                     Rectangle glassRect = new Rectangle(inset, hh, Math.Max(4, faceW - inset * 2), Math.Max(4, faceH - hh - inset));
                     Rectangle bodyBandRect = new Rectangle(0, hh, faceW, Math.Max(4, faceH - hh));
                     int bodyCr = Math.Max(1, cr - inset);
                     bool drewOpticalDragBody = false;
-                    if (opticalSurface != null)
+                    if (pureSolidPigment)
+                    {
+                        GraphicsState saved = g.Save();
+                        g.SetClip(fullSurfPath, CombineMode.Intersect);
+                        g.SetClip(bodyBandRect, CombineMode.Intersect);
+                        using (Brush sb = new SolidBrush(Color.FromArgb(255, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
+                            g.FillRectangle(sb, bodyBandRect);
+                        g.Restore(saved);
+                        drewOpticalDragBody = true;
+                    }
+                    else if (opticalSurface != null)
                     {
                         int dragDownscale = fastAnim ? 4 : ((glassRect.Width * glassRect.Height > 320000) ? 2 : 1);
                         using (Bitmap dragOptBmp = LiquidGlassOpticalEngine.RenderCardSlice(
