@@ -4572,59 +4572,140 @@ namespace DeskFences
 
         private static void CheckLargeScreenScalingAndDisplaySwitchPerf()
         {
-            // 1. Widget typography & UI scaling: compact/laptop cards remain 1.0x unchanged, while QHD large-screen cards scale cleanly!
+            // 1. Disciplined subtle desktop typography lift (NEVER bloated 1.5x browser zoom!) + responsive large-card layouts!
             float compactCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 260, 220), 1f, CardKinds.Calendar);
-            float laptopSplitCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 440, 240), 1f, CardKinds.Calendar);
+            float laptopSplitCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 460, 260), 1f, CardKinds.Calendar);
             float qhdCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 940, 510), 1f, CardKinds.Calendar);
             float qhdTodoScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 620, 420), 1f, CardKinds.Todo);
             Check(Math.Abs(compactCalScale - 1.0f) < 0.001f && Math.Abs(laptopSplitCalScale - 1.0f) < 0.001f,
                 string.Format("Compact/laptop widget cards must remain 1.0x unchanged (got {0:F2}, {1:F2}).", compactCalScale, laptopSplitCalScale));
-            Check(qhdCalScale >= 1.40f && qhdCalScale <= 1.60f,
-                string.Format("QHD 940x510 Calendar card at 100% DPI must scale smoothly to ~1.40-1.60x (got {0:F2}).", qhdCalScale));
-            Check(qhdTodoScale >= 1.30f && qhdTodoScale <= 1.60f,
-                string.Format("QHD 620x420 Todo card at 100% DPI must scale smoothly to ~1.30-1.60x (got {0:F2}).", qhdTodoScale));
+            Check(qhdCalScale >= 1.06f && qhdCalScale <= 1.15f,
+                string.Format("QHD 940x510 Calendar must apply only a disciplined subtle typography lift 1.06-1.15x (got {0:F2}).", qhdCalScale));
+            Check(qhdTodoScale >= 1.04f && qhdTodoScale <= 1.15f,
+                string.Format("QHD 620x420 Todo must apply only a disciplined subtle typography lift 1.04-1.15x (got {0:F2}).", qhdTodoScale));
 
-            // Render actual QHD 940x510 Calendar & 640x420 Note and confirm split layout, hit regions, and scaled NoteFontPx!
             var theme = FenceTheme.Resolve("acrylic_light");
+
+            // 1a. Calendar Month Planner layout on QHD 940x510 (inline event chips inside cells + 58/42 split!)
             var calCfg = new FenceConfig { Id = "qhd_cal", Title = "日历", CardKind = CardKinds.Calendar, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            string todayKey = DateTime.Today.ToString("yyyy-MM-dd");
+            calCfg.EnsureWidgetData().CalendarNotes[todayKey] = "大屏评审";
+            var store = new WidgetStoreData();
+            store.TodoItems.Add(new TodoItemData { Id = "t1", Text = "阿尔派QA", ScheduleKind = TodoItemData.ScheduleKindSingleDay, StartDate = todayKey, Priority = 1 });
+            store.TodoItems.Add(new TodoItemData { Id = "t2", Text = "发布v1.29", ScheduleKind = TodoItemData.ScheduleKindDeadline, DueDate = todayKey, Priority = 2 });
             var calSt = new WidgetRuntimeState();
-            Rectangle qhdCalBody = new Rectangle(0, 0, 940, 510);
             using (var bmp = new Bitmap(940, 510, PixelFormat.Format32bppPArgb))
             using (var g = Graphics.FromImage(bmp))
             {
-                DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, qhdCalBody, theme, 1f, calSt);
+                DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, new Rectangle(0, 0, 940, 510), theme, 1f, calSt, null, store);
             }
-            Check(calSt.LastUiScale >= 1.40f, "Rendered QHD Calendar must record scaled LastUiScale >= 1.40.");
-            Check(!calSt.CalendarAgendaRect.IsEmpty && calSt.CalendarAgendaRect.Left >= 400,
-                "QHD 940x510 Calendar must stay in wide split layout (agenda on right half) even with scaled typography.");
+            Check(calSt.LastLayoutMode == "cal_planner",
+                "QHD 940x510 Calendar must switch into full Month Planner mode ('cal_planner'), got: " + calSt.LastLayoutMode);
+            Check(calSt.LastUiScale >= 1.06f && calSt.LastUiScale <= 1.15f, "QHD Calendar must keep refined desktop font scale.");
+            Check(!calSt.CalendarAgendaRect.IsEmpty && calSt.CalendarAgendaRect.Left >= 500,
+                "QHD 940x510 Calendar must allocate ~58% width to the Month Planner Grid and ~42% to Agenda.");
             Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42,
                 "QHD Calendar must register all 42 day hit cells cleanly.");
 
-            var noteCfg = new FenceConfig { Id = "qhd_note", Title = "便签", CardKind = CardKinds.Note, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
-            noteCfg.EnsureWidgetData().NoteText = "大屏便签字体清晰度测试";
-            var noteSt = new WidgetRuntimeState();
-            using (var bmp = new Bitmap(640, 420, PixelFormat.Format32bppPArgb))
-            using (var g = Graphics.FromImage(bmp))
-            {
-                DesktopWidgetRenderer.DrawWidgetBody(g, noteCfg, new Rectangle(0, 0, 640, 420), theme, 1f, noteSt);
-            }
-            Check(noteSt.NoteFontPx >= 17.0f,
-                string.Format("QHD 640x420 Note card must scale NoteFontPx >= 17px for crisp readability (got {0:F1}px).", noteSt.NoteFontPx));
+            // 1b. Todo responsive 2-column & 3-column task card grid on wide screens (vs 1-column list on compact)
+            var todoCfg = new FenceConfig { Id = "qhd_todo", Title = "待办", CardKind = CardKinds.Todo, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            for (int ti = 1; ti <= 6; ti++)
+                todoCfg.EnsureWidgetData().TodoItems.Add(new TodoItemData { Id = "td" + ti, Text = "大屏任务 " + ti, Priority = ti % 3 });
+            var todoSt2 = new WidgetRuntimeState();
+            var todoSt3 = new WidgetRuntimeState();
+            var todoSt1 = new WidgetRuntimeState();
+            using (var b2 = new Bitmap(620, 420, PixelFormat.Format32bppPArgb))
+            using (var g2 = Graphics.FromImage(b2))
+                DesktopWidgetRenderer.DrawWidgetBody(g2, todoCfg, new Rectangle(0, 0, 620, 420), theme, 1f, todoSt2);
+            using (var b3 = new Bitmap(840, 420, PixelFormat.Format32bppPArgb))
+            using (var g3 = Graphics.FromImage(b3))
+                DesktopWidgetRenderer.DrawWidgetBody(g3, todoCfg, new Rectangle(0, 0, 840, 420), theme, 1f, todoSt3);
+            using (var b1 = new Bitmap(300, 320, PixelFormat.Format32bppPArgb))
+            using (var g1 = Graphics.FromImage(b1))
+                DesktopWidgetRenderer.DrawWidgetBody(g1, todoCfg, new Rectangle(0, 0, 300, 320), theme, 1f, todoSt1);
+            Check(todoSt2.LastLayoutMode == "todo_grid_2" && todoSt3.LastLayoutMode == "todo_grid_3" && todoSt1.LastLayoutMode == "todo_list",
+                string.Format("Todo must adapt 1->2->3 columns by card width (got {0}, {1}, {2}).", todoSt1.LastLayoutMode, todoSt2.LastLayoutMode, todoSt3.LastLayoutMode));
+            var editHits2 = todoSt2.HitRegions.Where(h => h.Action == "todo_edit").ToList();
+            Check(editHits2.Count == 6 && editHits2.Select(h => h.Bounds.X).Distinct().Count() == 2,
+                "2-column Todo grid must place tasks across 2 distinct horizontal columns with live hit regions.");
 
-            // 2. Header typography scaling: 1080p stays 1.0x, 2560x1440 @ 100% gets subtle boost, QHD widget gets harmonious header boost
+            // 1c. Note automatic 2-column magazine flow when long text overflows on wide card (1-col when short)
+            var noteCfg = new FenceConfig { Id = "qhd_note", Title = "便签", CardKind = CardKinds.Note, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            noteCfg.EnsureWidgetData().NoteText = string.Join("\n", Enumerable.Range(1, 24).Select(i => "第" + i + "条大屏多栏便签记录内容示例"));
+            var noteStLong = new WidgetRuntimeState();
+            using (var bmp = new Bitmap(640, 360, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+                DesktopWidgetRenderer.DrawWidgetBody(g, noteCfg, new Rectangle(0, 0, 640, 360), theme, 1f, noteStLong);
+            Check(noteStLong.LastLayoutMode == "note_2col", "Wide overflowing Note card must flow into 2 editorial columns ('note_2col').");
+            Check(noteStLong.NoteFontPx >= 13.0f && noteStLong.NoteFontPx <= 15.5f,
+                string.Format("QHD Note font must stay crisp desktop scale 13-15.5px (got {0:F1}px).", noteStLong.NoteFontPx));
+            noteCfg.WidgetData.NoteText = "简短便签";
+            var noteStShort = new WidgetRuntimeState();
+            using (var bmp = new Bitmap(640, 360, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+                DesktopWidgetRenderer.DrawWidgetBody(g, noteCfg, new Rectangle(0, 0, 640, 360), theme, 1f, noteStShort);
+            Check(noteStShort.LastLayoutMode == "note_1col", "Short Note must remain clean 1-column layout.");
+
+            // 1d. Clock Wide Dual-Pane Studio (Live Clock + Pomodoro side-by-side simultaneously!)
+            var clkCfg = new FenceConfig { Id = "qhd_clk", Title = "时钟", CardKind = CardKinds.Clock, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            var clkStWide = new WidgetRuntimeState();
+            var clkStCompact = new WidgetRuntimeState();
+            using (var bw = new Bitmap(600, 300, PixelFormat.Format32bppPArgb))
+            using (var gw = Graphics.FromImage(bw))
+                DesktopWidgetRenderer.DrawWidgetBody(gw, clkCfg, new Rectangle(0, 0, 600, 300), theme, 1f, clkStWide);
+            using (var bc = new Bitmap(300, 260, PixelFormat.Format32bppPArgb))
+            using (var gc = Graphics.FromImage(bc))
+                DesktopWidgetRenderer.DrawWidgetBody(gc, clkCfg, new Rectangle(0, 0, 300, 260), theme, 1f, clkStCompact);
+            Check(clkStWide.LastLayoutMode == "clock_dual" && clkStCompact.LastLayoutMode == "clock_tabbed",
+                string.Format("Clock must show dual Clock+Pomodoro studio on wide cards and tabbed switcher on compact (got {0}, {1}).", clkStWide.LastLayoutMode, clkStCompact.LastLayoutMode));
+            Check(clkStWide.HitRegions.Any(h => h.Action == "pomo_toggle") && clkStWide.HitRegions.Any(h => h.Action == "pomo_reset"),
+                "Dual-pane Clock studio must expose live Pomodoro controls simultaneously without tab switching.");
+
+            // 1e. Countdown Wide Master-Detail Split (Left Spotlight Hero + Right Upcoming Multi-Card Grid)
+            var cdCfg = new FenceConfig { Id = "qhd_cd", Title = "倒数日", CardKind = CardKinds.Countdown, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            cdCfg.EnsureWidgetData().CountdownItems.Add(new CountdownItemData { Id = "c1", Title = "产品发布", TargetDate = DateTime.Today.AddDays(12).ToString("yyyy-MM-dd") });
+            cdCfg.WidgetData.CountdownItems.Add(new CountdownItemData { Id = "c2", Title = "版本冻结", TargetDate = DateTime.Today.AddDays(5).ToString("yyyy-MM-dd") });
+            cdCfg.WidgetData.CountdownItems.Add(new CountdownItemData { Id = "c3", Title = "季度复盘", TargetDate = DateTime.Today.AddDays(30).ToString("yyyy-MM-dd") });
+            var cdStWide = new WidgetRuntimeState();
+            var cdStCompact = new WidgetRuntimeState();
+            using (var bw = new Bitmap(620, 340, PixelFormat.Format32bppPArgb))
+            using (var gw = Graphics.FromImage(bw))
+                DesktopWidgetRenderer.DrawWidgetBody(gw, cdCfg, new Rectangle(0, 0, 620, 340), theme, 1f, cdStWide);
+            using (var bc = new Bitmap(280, 260, PixelFormat.Format32bppPArgb))
+            using (var gc = Graphics.FromImage(bc))
+                DesktopWidgetRenderer.DrawWidgetBody(gc, cdCfg, new Rectangle(0, 0, 280, 260), theme, 1f, cdStCompact);
+            Check(cdStWide.LastLayoutMode == "cd_split" && cdStCompact.LastLayoutMode == "cd_stacked",
+                string.Format("Countdown must switch to split master-detail on wide cards (got {0}, {1}).", cdStWide.LastLayoutMode, cdStCompact.LastLayoutMode));
+            Check(cdStWide.HitRegions.Any(h => h.Action == "cd_edit") && cdStWide.HitRegions.Count(h => h.Action == "cd_promote") == 2,
+                "Wide Countdown split must register both Spotlight Hero edit and right-pane promote hits.");
+
+            // 1f. SysMon Wide 2-Column Asymmetric Bento with Radial Gauges
+            var sysCfg = new FenceConfig { Id = "qhd_sys", Title = "系统", CardKind = CardKinds.SysMon, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            var sysStWide = new WidgetRuntimeState();
+            var sysStCompact = new WidgetRuntimeState();
+            using (var bw = new Bitmap(620, 360, PixelFormat.Format32bppPArgb))
+            using (var gw = Graphics.FromImage(bw))
+                DesktopWidgetRenderer.DrawWidgetBody(gw, sysCfg, new Rectangle(0, 0, 620, 360), theme, 1f, sysStWide);
+            using (var bc = new Bitmap(300, 260, PixelFormat.Format32bppPArgb))
+            using (var gc = Graphics.FromImage(bc))
+                DesktopWidgetRenderer.DrawWidgetBody(gc, sysCfg, new Rectangle(0, 0, 300, 260), theme, 1f, sysStCompact);
+            Check(sysStWide.LastLayoutMode == "sysmon_wide_bento" && sysStCompact.LastLayoutMode == "sysmon_bento",
+                string.Format("SysMon must switch to 2-column radial Bento on wide cards (got {0}, {1}).", sysStWide.LastLayoutMode, sysStCompact.LastLayoutMode));
+
+            // 2. Header typography scaling: 1080p stays 1.0x, 2560x1440 @ 100% gets subtle disciplined lift (~1.08-1.13x)
             float fhdHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 1920, 1040), new Rectangle(0, 0, 420, 280), false);
             float qhdFenceHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 2560, 1392), new Rectangle(0, 0, 650, 480), false);
             float qhdWidgetHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 2560, 1392), new Rectangle(0, 0, 950, 560), true);
             Check(Math.Abs(fhdHdr - 1.0f) < 0.001f, "1920x1080 header typography scale must stay 1.0x.");
-            Check(qhdFenceHdr >= 1.10f && qhdFenceHdr <= 1.20f,
-                string.Format("2560x1440 @ 100% fence header must receive subtle 1.10-1.20x boost (got {0:F2}).", qhdFenceHdr));
-            Check(qhdWidgetHdr >= 1.20f && qhdWidgetHdr <= 1.32f,
-                string.Format("2560x1440 large 950x560 widget header must harmonize at 1.20-1.32x (got {0:F2}).", qhdWidgetHdr));
+            Check(qhdFenceHdr >= 1.06f && qhdFenceHdr <= 1.13f,
+                string.Format("2560x1440 @ 100% fence header must receive subtle 1.06-1.13x lift (got {0:F2}).", qhdFenceHdr));
+            Check(qhdWidgetHdr >= 1.08f && qhdWidgetHdr <= 1.14f,
+                string.Format("2560x1440 large 950x560 widget header must stay refined at 1.08-1.14x (got {0:F2}).", qhdWidgetHdr));
 
             int qhdHh;
             var qhdMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 2, OriginY = 2 };
             FenceChromeForm.ComputeGridBounds(19, 7, 14, 7, qhdMetrics, 1f, new Rectangle(0, 0, 2560, 1392), out qhdHh, false, false);
-            Check(qhdHh >= 38 && (13.5f * qhdWidgetHdr) <= qhdHh - 14f,
+            Check(qhdHh >= 38 && (13.5f * qhdWidgetHdr) <= qhdHh - 16f,
                 string.Format("2560x1440 scaled header title ({0:F1}px) must sit comfortably inside header bar ({1}px).", 13.5f * qhdWidgetHdr, qhdHh));
 
             // 3. Parallel hoisted RenderCardSlice fast-path on QHD 950x560 Win11Acrylic card (must be fast & pixel-valid!)

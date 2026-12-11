@@ -2687,9 +2687,9 @@ namespace DeskFences
         }
 
         /// <summary>
-        /// Computes harmonious header typography scale for high-resolution large monitors (e.g. 2560x1440 @ 100% DPI)
-        /// and spacious widget cards so titles &amp; header icons stay visually balanced with the enlarged canvas,
-        /// while remaining 100% identical to raw dpiScale on standard laptop / 1080p screens.
+        /// Computes a subtle, disciplined header typography lift for high-resolution 100%-DPI monitors
+        /// (e.g. 2560x1440 @ 100% DPI -> ~1.10x, ~14.8px title) so headers stay crisp and proportionate
+        /// without looking zoomed-in, while staying 1.0x on standard laptop / 1080p screens.
         /// </summary>
         internal static float ComputeHeaderTypographyScale(
             float dpiScale,
@@ -2705,7 +2705,7 @@ namespace DeskFences
                 float hDip = workAreaBounds.Value.Height / d;
                 if (wDip >= 2200f && hDip >= 1180f)
                 {
-                    screenBoost = Math.Min(0.18f, 0.06f + ((wDip - 2000f) / 1600f) * 0.22f);
+                    screenBoost = Math.Min(0.11f, 0.05f + ((wDip - 2000f) / 1800f) * 0.12f);
                 }
             }
             float cardBoost = 0f;
@@ -2713,10 +2713,10 @@ namespace DeskFences
             {
                 float cwDip = cardBounds.Width / d;
                 float chDip = cardBounds.Height / d;
-                if (cwDip >= 560f && chDip >= 340f)
+                if (cwDip >= 600f && chDip >= 360f)
                 {
-                    float r = Math.Min(cwDip / 560f, chDip / 340f);
-                    cardBoost = Math.Min(0.28f, 0.08f + (r - 1.0f) * 0.30f);
+                    float r = Math.Min(cwDip / 600f, chDip / 360f);
+                    cardBoost = Math.Min(0.12f, 0.05f + (r - 1.0f) * 0.10f);
                 }
             }
             return d * (1f + Math.Max(screenBoost, cardBoost));

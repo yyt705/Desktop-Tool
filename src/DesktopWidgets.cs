@@ -119,6 +119,7 @@ namespace DeskFences
         public Rectangle NoteTextRect;
         public float NoteFontPx = 12.8f;
         public float LastUiScale = 1f;
+        public string LastLayoutMode = "";
         public Color NoteEditBgColor = Color.White;
         public bool IsEditingNote;
         public int NoteEditClosedAtTick;
@@ -1252,10 +1253,8 @@ namespace DeskFences
         }
 
         /// <summary>
-        /// Computes a smooth, card-proportion-aware typography &amp; UI scale so widget cards on large
-        /// external monitors (e.g. 2560x1440 @ 100% DPI where a 14x7 Calendar card is ~940x510 px)
-        /// render crisp, well-proportioned fonts &amp; controls instead of tiny 10-12px laptop labels,
-        /// while staying 100% identical to raw dpiScale on normal/compact laptop cards.
+        /// Computes a subtle, disciplined desktop readability lift (capped strictly at 1.14x — NEVER zoomed-in giant text!)
+        /// for large external-monitor cards, investing the extra space into richer multi-column / planner layouts instead!
         /// </summary>
         internal static float ComputeWidgetUiScale(Rectangle bodyRect, float dpi, string cardKind)
         {
@@ -1279,14 +1278,15 @@ namespace DeskFences
             float rw = wDip / refW;
             float rh = hDip / refH;
             float minR = Math.Min(rw, rh);
-            if (minR <= 1.08f) return d;
+            if (minR <= 1.25f) return d;
             float geoR = (float)Math.Sqrt(rw * rh);
-            float ratio = Math.Min(minR * 1.15f, 0.70f * minR + 0.30f * geoR);
-            float boost = 1f + Math.Min(0.60f, (float)Math.Pow(ratio - 1.08f, 0.78) * 0.50f);
-            // Guarantee boosted scale NEVER causes layout breakpoints (splitLayout, compactW, heroWDip) to regress!
+            float ratio = Math.Min(minR * 1.12f, 0.70f * minR + 0.30f * geoR);
+            // Gentle desktop legibility lift (e.g. 100%-DPI 2560x1440 QHD -> ~1.09-1.12x, crisp ~14px text),
+            // leaving room for multi-column grids, inline calendar event chips, and dual-pane dashboards!
+            float boost = 1f + Math.Min(0.14f, (ratio - 1.25f) * 0.14f);
             float safeMaxBoost = Math.Max(1f, minR * 0.96f);
             boost = Math.Min(boost, safeMaxBoost);
-            return d * Math.Max(1f, Math.Min(1.60f, boost));
+            return d * Math.Max(1f, Math.Min(1.14f, boost));
         }
 
         public static void DrawWidgetBody(
@@ -1598,11 +1598,15 @@ namespace DeskFences
 
             int selEventCount = selTodos.Count + (selHasNote ? 1 : 0);
 
-            // Decide layout: Wide split (calendar left + agenda right) vs standard vertical stacked
+            // Decide layout: Wide split (calendar left + agenda right) vs standard vertical stacked.
+            // On large external-monitor cards (>= 620 DIP wide), give the Month Planner Grid 58% width
+            // so each day cell can display inline color-coded event chips while keeping the right agenda crisp & balanced!
             bool splitLayout = area.Width >= (int)Math.Round(385 * dpi) && area.Height >= (int)Math.Round(165 * dpi);
-            int splitGap = Math.Max(8, (int)Math.Round(10 * dpi));
+            bool spaciousPlannerSplit = splitLayout && area.Width >= (int)Math.Round(620 * dpi);
+            int splitGap = Math.Max(8, (int)Math.Round((spaciousPlannerSplit ? 12 : 10) * dpi));
+            float calFrac = spaciousPlannerSplit ? 0.585f : 0.515f;
             Rectangle calArea = splitLayout
-                ? new Rectangle(area.X, area.Y, (int)Math.Round(area.Width * 0.515), area.Height)
+                ? new Rectangle(area.X, area.Y, (int)Math.Round(area.Width * calFrac), area.Height)
                 : area;
 
             bool tightW = calArea.Width < (int)Math.Round(165 * dpi);
@@ -1963,7 +1967,14 @@ namespace DeskFences
                 }
             }
 
-            if (hasVisibleSel && !state.CalendarShowUndated &&
+            // True Desktop Month Planner Mode on spacious large-screen cards:
+            // When each cell has >= 54x48 DIP of room, turn empty day squares into crisp rounded planner tiles
+            // with top-left day badge, top-right holiday label, and 1-3 inline color-coded event title chips!
+            bool plannerCells = colW >= 54f * dpi && rowH >= 48f * dpi;
+            if (!isOutgoingPrev)
+                state.LastLayoutMode = plannerCells ? "cal_planner" : "cal_compact";
+
+            if (!plannerCells && hasVisibleSel && !state.CalendarShowUndated &&
                 (selRefDate != today || (!isOutgoingPrev && state.CalSelAnimating)))
             {
                 float drawSelCol = isOutgoingPrev ? (selOffsetDays % 7) : state.CalSelCurCol;
@@ -1994,6 +2005,180 @@ namespace DeskFences
             }
 
             DateTime cursor = gridStart;
+
+            if (plannerCells)
+            {
+                float pDayPx = Math.Max(11.2f, Math.Min(13.4f * dpi, rowH * 0.23f));
+                float pChipPx = Math.Max(9.3f, Math.Min(10.4f * dpi, rowH * 0.165f));
+                float pHolPx = Math.Max(8.6f, Math.Min(9.6f * dpi, rowH * 0.155f));
+                int hdrRowH = Math.Max(17, (int)Math.Round(Math.Max(pDayPx + 5f, 18.5f * dpi)));
+                int chipH = Math.Max(14, (int)Math.Round(pChipPx + 4.5f));
+                int chipGap = Math.Max(2, (int)Math.Round(2f * dpi));
+                int cellPadX = Math.Max(3, (int)Math.Round(3.5f * dpi));
+                int cellPadY = Math.Max(2, (int)Math.Round(3f * dpi));
+                int chipTopGap = Math.Max(1, (int)Math.Round(1.5f * dpi));
+                int chipAvailH = Math.Max(chipH, (int)Math.Floor(rowH - 4f) - cellPadY * 2 - hdrRowH - chipTopGap);
+                int maxChips = Math.Max(1, Math.Min(3, (chipAvailH + chipGap) / Math.Max(12, chipH + chipGap)));
+                Color cellBgNormal = IsLightBody(theme) ? Color.FromArgb(42, 255, 255, 255) : Color.FromArgb(22, 255, 255, 255);
+                Color cellBgWeekend = IsLightBody(theme) ? Color.FromArgb(26, theme.AccentColor) : Color.FromArgb(28, theme.AccentColor);
+                Color cellBgOutMonth = IsLightBody(theme) ? Color.FromArgb(18, 0, 0, 0) : Color.FromArgb(14, 0, 0, 0);
+                Color cellBorderCol = Color.FromArgb(IsLightBody(theme) ? 28 : 34, BodyInk(theme));
+
+                using (Font fDayReg = new Font("Segoe UI", pDayPx, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fDayBold = new Font("Segoe UI", pDayPx, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fChip = new Font("Microsoft YaHei UI", pChipPx, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fChipDone = new Font("Microsoft YaHei UI", pChipPx, FontStyle.Strikeout, GraphicsUnit.Pixel))
+                using (Font fHol = new Font("Microsoft YaHei UI", pHolPx, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+                using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Center, true))
+                using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+                {
+                    for (int row = 0; row < 6; row++)
+                    {
+                        for (int col = 0; col < 7; col++)
+                        {
+                            DateTime d = cursor;
+                            cursor = cursor.AddDays(1);
+                            string dateKey = d.ToString("yyyy-MM-dd");
+                            bool inMonth = d.Month == displayMonth && d.Year == displayYear;
+                            bool isToday = d == today;
+                            bool isSelected = !state.CalendarShowUndated && d == selRefDate;
+                            string cellNoteText;
+                            bool hasNote = data.CalendarNotes.TryGetValue(dateKey, out cellNoteText) && !string.IsNullOrWhiteSpace(cellNoteText);
+                            List<LinkedTodoRef> dayTodos;
+                            bool hasTodos = monthTodoMap.TryGetValue(dateKey, out dayTodos) && dayTodos.Count > 0;
+                            bool hov = !isOutgoingPrev && IsHovered(state, "cal_day", dateKey);
+
+                            Rectangle cellR = new Rectangle(
+                                gridRect.X + (int)Math.Floor(col * colW) + 2,
+                                gridRect.Y + (int)Math.Floor(row * rowH) + 2,
+                                Math.Max(12, (int)Math.Floor(colW) - 4),
+                                Math.Max(12, (int)Math.Floor(rowH) - 4));
+                            if (registerHits) AddHit(state, cellR, "cal_day", dateKey);
+
+                            int rad = Math.Max(5, (int)Math.Round(7f * dpi));
+                            Color fill = hov
+                                ? SoftPillFill(theme, true)
+                                : (isToday
+                                    ? AccentSoftTint(theme, 26, 46)
+                                    : (!inMonth ? cellBgOutMonth : ((col == 0 || col == 6) ? cellBgWeekend : cellBgNormal)));
+                            using (GraphicsPath cp = FenceChromeForm.CreateRoundRectPath(cellR, rad))
+                            using (Brush cb = new SolidBrush(fill))
+                            using (Pen cbd = new Pen(isToday ? Color.FromArgb(145, ReadableAccent(theme.AccentColor, theme)) : cellBorderCol, 1f))
+                            {
+                                g.FillPath(cb, cp);
+                                g.DrawPath(cbd, cp);
+                            }
+
+                            // Top row: Today accent pill or crisp top-left day number + top-right holiday / overflow badge
+                            Rectangle topRowR = new Rectangle(cellR.X + cellPadX, cellR.Y + cellPadY, Math.Max(10, cellR.Width - cellPadX * 2), hdrRowH);
+                            string dayStr = d.Day.ToString();
+                            if (isToday)
+                            {
+                                int pillSz = Math.Max(17, Math.Min(hdrRowH, (int)Math.Round(20f * dpi)));
+                                int pillW = d.Day >= 10 ? Math.Max(pillSz + 4, (int)Math.Round(23f * dpi)) : pillSz;
+                                Rectangle todayPill = new Rectangle(topRowR.X, topRowR.Y + (hdrRowH - pillSz) / 2, pillW, pillSz);
+                                using (GraphicsPath tp = FenceChromeForm.CreateRoundRectPath(todayPill, pillSz / 2))
+                                using (Brush tb = new SolidBrush(Color.FromArgb(238, theme.AccentColor)))
+                                    g.FillPath(tb, tp);
+                                using (Brush tf = new SolidBrush(AccentOnText(theme.AccentColor)))
+                                    g.DrawString(dayStr, fDayBold, tf, todayPill, sfC);
+                            }
+                            else
+                            {
+                                Color dayCol = !inMonth
+                                    ? MutedInk(theme, 118)
+                                    : (isSelected ? ReadableAccent(theme.AccentColor, theme) : BodyInk(theme));
+                                DrawGlassText(g, dayStr, isSelected ? fDayBold : fDayReg, dayCol, topRowR, sfL, theme, dpi, 0.85f);
+                            }
+
+                            // Collect prioritized inline chips (todos first, active before done, highest priority first, then day note)
+                            var chips = new List<Tuple<string, Color, bool>>(4);
+                            if (hasTodos)
+                            {
+                                foreach (var tr in dayTodos.OrderBy(x => x.Item.Done ? 1 : 0).ThenByDescending(x => x.Item.Priority))
+                                {
+                                    Color c;
+                                    if (tr.Item.Done) c = MutedInk(theme, 130);
+                                    else if (tr.Item.IsOverdue(DateTime.Now) || tr.Item.Priority == 2) c = UrgentCoral;
+                                    else if (tr.Item.Priority == 1 || tr.Item.IsDeadlineSchedule) c = HighAmber;
+                                    else c = theme.AccentColor;
+                                    chips.Add(Tuple.Create(tr.Item.Text ?? "", c, tr.Item.Done));
+                                }
+                            }
+                            if (hasNote)
+                                chips.Add(Tuple.Create(cellNoteText.Trim(), CalmEmerald, false));
+
+                            int overflow = chips.Count > maxChips ? (chips.Count - maxChips) : 0;
+                            string hol = inMonth ? GetSolarHoliday(d.Month, d.Day) : null;
+                            int rightAvailX = topRowR.X + Math.Max(22, (int)Math.Round(25f * dpi));
+                            if (topRowR.Right - rightAvailX >= 18)
+                            {
+                                Rectangle topRightR = new Rectangle(rightAvailX, topRowR.Y, topRowR.Right - rightAvailX, hdrRowH);
+                                if (overflow > 0)
+                                    DrawGlassText(g, "+" + overflow, fHol, ReadableAccent(theme.AccentColor, theme), topRightR, sfR, theme, dpi, 0.70f);
+                                else if (!string.IsNullOrEmpty(hol))
+                                    DrawGlassText(g, hol, fHol, ReadableAccent(theme.AccentColor, theme), topRightR, sfR, theme, dpi, 0.70f);
+                            }
+
+                            // Render inline color-coded event chips inside the calendar cell!
+                            int chipY = topRowR.Bottom + chipTopGap;
+                            int drawCnt = Math.Min(maxChips, chips.Count);
+                            for (int ci = 0; ci < drawCnt; ci++)
+                            {
+                                if (chipY + chipH > cellR.Bottom - cellPadY + 2) break;
+                                var ch = chips[ci];
+                                Rectangle chipR = new Rectangle(cellR.X + cellPadX, chipY, Math.Max(10, cellR.Width - cellPadX * 2), chipH);
+                                chipY += chipH + chipGap;
+
+                                Color barCol = ch.Item3 ? MutedInk(theme, 125) : ReadableAccent(ch.Item2, theme);
+                                Color chipFill = ch.Item3
+                                    ? Color.FromArgb(IsLightBody(theme) ? 20 : 28, BodyInk(theme))
+                                    : Color.FromArgb(IsLightBody(theme) ? 38 : 56, ch.Item2);
+                                using (GraphicsPath chp = FenceChromeForm.CreateRoundRectPath(chipR, Math.Max(3, (int)Math.Round(3.5f * dpi))))
+                                using (Brush cfb = new SolidBrush(chipFill))
+                                    g.FillPath(cfb, chp);
+
+                                int barW = Math.Max(2, (int)Math.Round(2.5f * dpi));
+                                Rectangle barR = new Rectangle(chipR.X + 1, chipR.Y + 2, barW, Math.Max(4, chipR.Height - 4));
+                                using (GraphicsPath brp = FenceChromeForm.CreateRoundRectPath(barR, Math.Max(1, barW / 2)))
+                                using (Brush brb = new SolidBrush(barCol))
+                                    g.FillPath(brb, brp);
+
+                                int txtPad = Math.Max(2, (int)Math.Round(2.5f * dpi));
+                                Rectangle chTxtR = new Rectangle(barR.Right + txtPad, chipR.Y,
+                                    Math.Max(8, chipR.Right - barR.Right - txtPad - 1), chipR.Height);
+                                Color txtCol = ch.Item3 ? MutedInk(theme, 132) : BodyInk(theme);
+                                DrawGlassText(g, ch.Item1, ch.Item3 ? fChipDone : fChip, txtCol, chTxtR, sfL, theme, dpi, 0.65f);
+                            }
+                        }
+                    }
+                }
+
+                // Draw gliding selection ring cleanly OVER planner cards so card fills never mute the active day border
+                if (hasVisibleSel && !state.CalendarShowUndated)
+                {
+                    float drawSelCol = isOutgoingPrev ? (selOffsetDays % 7) : state.CalSelCurCol;
+                    float drawSelRow = isOutgoingPrev ? (selOffsetDays / 7) : state.CalSelCurRow;
+                    Rectangle animSelR = new Rectangle(
+                        gridRect.X + (int)Math.Round(drawSelCol * colW) + 2,
+                        gridRect.Y + (int)Math.Round(drawSelRow * rowH) + 2,
+                        Math.Max(12, (int)Math.Floor(colW) - 4),
+                        Math.Max(12, (int)Math.Floor(rowH) - 4));
+                    int selRad = Math.Max(5, (int)Math.Round(7f * dpi));
+                    Color fillCol = AccentSoftTint(theme, 16, 26);
+                    Color borderCol = Color.FromArgb(230, ReadableAccent(theme.AccentColor, theme));
+                    using (GraphicsPath sp = FenceChromeForm.CreateRoundRectPath(animSelR, selRad))
+                    using (Brush hb = new SolidBrush(fillCol))
+                    using (Pen borderPen = new Pen(borderCol, Math.Max(1.6f, 1.8f * dpi)))
+                    {
+                        g.FillPath(hb, sp);
+                        g.DrawPath(borderPen, sp);
+                    }
+                }
+                return;
+            }
+
             bool showHoliday = rowH >= 32f * dpi && colW >= 32f * dpi;
             // Ensure day font leaves dedicated vertical headroom above the event-dot track even on compact 6-row grids!
             float dayFontPx = Math.Max(8.8f, Math.Min(12.8f * dpi, Math.Min(rowH * 0.45f, colW * 0.49f)));
@@ -2790,14 +2975,29 @@ namespace DeskFences
             int singleRowH = (compactH || compactW) ? Math.Max(25, (int)Math.Round(27 * dpi)) : Math.Max(30, (int)Math.Round(33 * dpi));
             int schedRowH = (compactH || compactW) ? Math.Max(36, (int)Math.Round(38 * dpi)) : Math.Max(42, (int)Math.Round(46 * dpi));
             int rowGap = (compactH || compactW) ? Math.Max(4, (int)Math.Round(4 * dpi)) : Math.Max(5, (int)Math.Round(6 * dpi));
+            int gridCols = listRect.Width >= (int)Math.Round(750 * dpi) ? 3
+                : (listRect.Width >= (int)Math.Round(440 * dpi) ? 2 : 1);
+            state.LastLayoutMode = gridCols > 1 ? ("todo_grid_" + gridCols) : "todo_list";
+            int colGap = gridCols > 1 ? Math.Max(7, (int)Math.Round(8 * dpi)) : 0;
 
             int[] heights = new int[ordered.Count];
+            int totalRows = (ordered.Count + gridCols - 1) / gridCols;
+            int[] visualRowHeights = new int[totalRows];
             int totalH = 0;
-            for (int i = 0; i < ordered.Count; i++)
+            for (int r = 0; r < totalRows; r++)
             {
-                bool showSub = ordered[i].HasAnySchedule && !compactH;
-                heights[i] = showSub ? schedRowH : singleRowH;
-                totalH += heights[i] + (i > 0 ? rowGap : 0);
+                int rowMaxH = singleRowH;
+                for (int c = 0; c < gridCols; c++)
+                {
+                    int idx = r * gridCols + c;
+                    if (idx >= ordered.Count) break;
+                    bool showSub = ordered[idx].HasAnySchedule && !compactH;
+                    int h = showSub ? schedRowH : singleRowH;
+                    heights[idx] = h;
+                    if (h > rowMaxH) rowMaxH = h;
+                }
+                visualRowHeights[r] = rowMaxH;
+                totalH += rowMaxH + (r > 0 ? rowGap : 0);
             }
             state.MaxScrollPx = Math.Max(0, totalH - listRect.Height);
             state.ScrollOffsetPx = Math.Max(0, Math.Min(state.MaxScrollPx, state.ScrollOffsetPx));
@@ -2806,9 +3006,9 @@ namespace DeskFences
             g.SetClip(listRect, CombineMode.Intersect);
             try
             {
-                int y = listRect.Y - state.ScrollOffsetPx;
                 int rightScrollPad = state.MaxScrollPx > 0 ? Math.Max(5, (int)Math.Round(6 * dpi)) : 0;
-                int rowW = Math.Max(20, listRect.Width - rightScrollPad);
+                int availW = Math.Max(20, listRect.Width - rightScrollPad);
+                int cardW = gridCols > 1 ? Math.Max(120, (availW - colGap * (gridCols - 1)) / gridCols) : availW;
                 int checkSz = (compactH || compactW) ? Math.Max(14, (int)Math.Round(15 * dpi)) : Math.Max(16, (int)Math.Round(17 * dpi));
                 int delSz = compactW ? Math.Max(16, (int)Math.Round(17 * dpi)) : Math.Max(18, (int)Math.Round(20 * dpi));
                 int prioSz = compactW ? Math.Max(7, (int)Math.Round(8 * dpi)) : Math.Max(8, (int)Math.Round(9 * dpi));
@@ -2821,135 +3021,143 @@ namespace DeskFences
                 using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
                 using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                 {
-                    for (int i = 0; i < ordered.Count; i++)
+                    int rowY = listRect.Y - state.ScrollOffsetPx;
+                    for (int vr = 0; vr < totalRows; vr++)
                     {
-                        var item = ordered[i];
-                        int rH = heights[i];
-                        Rectangle rowR = new Rectangle(listRect.X, y, rowW, rH);
-                        y += rH + rowGap;
-                        if (rowR.Bottom < listRect.Top || rowR.Top > listRect.Bottom) continue;
+                        int rH = visualRowHeights[vr];
+                        int curRowTop = rowY;
+                        rowY += rH + rowGap;
+                        if (curRowTop + rH < listRect.Top || curRowTop > listRect.Bottom) continue;
 
-                        bool rowHov = IsHovered(state, "todo_edit", item.Id) ||
-                                      IsHovered(state, "todo_toggle", item.Id) ||
-                                      IsHovered(state, "todo_prio", item.Id) ||
-                                      IsHovered(state, "todo_del", item.Id);
-
-                        DrawSurfaceTile(g, rowR, theme, dpi, rowHov, 7);
-
-                        // Subtle left vertical priority bar for High (amber) / Urgent (coral) active tasks
-                        if (!item.Done && item.Priority > 0)
+                        for (int c = 0; c < gridCols; c++)
                         {
-                            int barW = Math.Max(2, (int)Math.Round(3 * dpi));
-                            int barPad = Math.Max(5, (int)Math.Round(6 * dpi));
-                            Rectangle pBar = new Rectangle(rowR.X + 2, rowR.Y + barPad, barW, Math.Max(8, rH - barPad * 2));
-                            using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(pBar, Math.Max(1, barW / 2)))
-                            using (Brush pb = new SolidBrush(item.Priority == 2 ? UrgentCoral : HighAmber))
-                                g.FillPath(pb, bp);
-                        }
+                            int i = vr * gridCols + c;
+                            if (i >= ordered.Count) break;
+                            var item = ordered[i];
+                            int cx = listRect.X + c * (cardW + colGap);
+                            int cw = (c == gridCols - 1 && gridCols > 1) ? Math.Max(cardW, listRect.X + availW - cx) : cardW;
+                            Rectangle rowR = new Rectangle(cx, curRowTop, cw, rH);
 
-                        int edgePad = compactW ? Math.Max(6, (int)(7 * dpi)) : Math.Max(9, (int)(10 * dpi));
-                        Rectangle checkR = new Rectangle(rowR.X + edgePad, rowR.Y + (rH - checkSz) / 2, checkSz, checkSz);
-                        Rectangle checkHit = Rectangle.Inflate(checkR, 4, 4);
-                        Rectangle delR = new Rectangle(rowR.Right - delSz - Math.Max(4, (int)(5 * dpi)), rowR.Y + (rH - delSz) / 2, delSz, delSz);
-                        int prioGap = Math.Max(4, (int)(5 * dpi));
-                        Rectangle prioR = new Rectangle(delR.Left - prioGap - prioSz, rowR.Y + (rH - prioSz) / 2, prioSz, prioSz);
-                        Rectangle prioHit = new Rectangle(prioR.X - 4, prioR.Y - 5, prioR.Width + 8, prioR.Height + 10);
-                        // Clamp prioHit strictly to the left of delR so clicking priority never hits delete
-                        if (prioHit.Right > delR.Left - 1)
-                            prioHit.Width = Math.Max(6, delR.Left - 1 - prioHit.X);
+                            bool rowHov = IsHovered(state, "todo_edit", item.Id) ||
+                                          IsHovered(state, "todo_toggle", item.Id) ||
+                                          IsHovered(state, "todo_prio", item.Id) ||
+                                          IsHovered(state, "todo_del", item.Id);
 
-                        int rightLimit = prioHit.Left - Math.Max(4, (int)(5 * dpi));
-                        int textX = checkR.Right + edgePad;
-                        int textW = Math.Max(16, rightLimit - textX);
+                            DrawSurfaceTile(g, rowR, theme, dpi, rowHov, 7);
 
-                        Rectangle clipRow = Rectangle.Intersect(rowR, listRect);
-                        if (clipRow.Height > 4)
-                        {
-                            AddHit(state, Rectangle.Intersect(new Rectangle(textX, rowR.Y, textW, rH), listRect), "todo_edit", item.Id);
-                            AddHit(state, Rectangle.Intersect(checkHit, listRect), "todo_toggle", item.Id);
-                            AddHit(state, Rectangle.Intersect(prioHit, listRect), "todo_prio", item.Id);
-                            AddHit(state, Rectangle.Intersect(delR, listRect), "todo_del", item.Id);
-                        }
-
-                        // Circular checkbox
-                        if (item.Done)
-                        {
-                            using (Brush ab = new SolidBrush(theme.AccentColor))
-                                g.FillEllipse(ab, checkR);
-                            using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.5f, 1.7f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                            // Subtle left vertical priority bar for High (amber) / Urgent (coral) active tasks
+                            if (!item.Done && item.Priority > 0)
                             {
-                                g.DrawLines(cp, new[]
-                                {
-                                    new Point(checkR.X + (int)(checkR.Width * 0.25f), checkR.Y + (int)(checkR.Height * 0.52f)),
-                                    new Point(checkR.X + (int)(checkR.Width * 0.44f), checkR.Y + (int)(checkR.Height * 0.72f)),
-                                    new Point(checkR.X + (int)(checkR.Width * 0.76f), checkR.Y + (int)(checkR.Height * 0.30f))
-                                });
+                                int barW = Math.Max(2, (int)Math.Round(3 * dpi));
+                                int barPad = Math.Max(5, (int)Math.Round(6 * dpi));
+                                Rectangle pBar = new Rectangle(rowR.X + 2, rowR.Y + barPad, barW, Math.Max(8, rH - barPad * 2));
+                                using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(pBar, Math.Max(1, barW / 2)))
+                                using (Brush pb = new SolidBrush(item.Priority == 2 ? UrgentCoral : HighAmber))
+                                    g.FillPath(pb, bp);
                             }
-                        }
-                        else
-                        {
-                            Color ring = IsHovered(state, "todo_toggle", item.Id)
-                                ? theme.AccentColor
-                                : (item.IsOverdue(now) ? UrgentCoral : MutedInk(theme, 150));
-                            using (Pen rp = new Pen(ring, Math.Max(1.4f, 1.5f * dpi)))
-                                g.DrawEllipse(rp, checkR);
-                        }
 
-                        // Title + optional schedule chip on line 2
-                        bool hasTwoLine = rH > singleRowH + 2 && item.HasAnySchedule;
-                        if (hasTwoLine)
-                        {
-                            Rectangle titleR = new Rectangle(textX, rowR.Y + Math.Max(3, (int)(4 * dpi)), textW, Math.Max(16, (int)Math.Round(19 * dpi)));
-                            using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : BodyInk(theme)))
-                                g.DrawString(item.Text, item.Done ? fDone : fItem, tb, titleR, sfL);
+                            int edgePad = compactW ? Math.Max(6, (int)(7 * dpi)) : Math.Max(9, (int)(10 * dpi));
+                            Rectangle checkR = new Rectangle(rowR.X + edgePad, rowR.Y + (rH - checkSz) / 2, checkSz, checkSz);
+                            Rectangle checkHit = Rectangle.Inflate(checkR, 4, 4);
+                            Rectangle delR = new Rectangle(rowR.Right - delSz - Math.Max(4, (int)(5 * dpi)), rowR.Y + (rH - delSz) / 2, delSz, delSz);
+                            int prioGap = Math.Max(4, (int)(5 * dpi));
+                            Rectangle prioR = new Rectangle(delR.Left - prioGap - prioSz, rowR.Y + (rH - prioSz) / 2, prioSz, prioSz);
+                            Rectangle prioHit = new Rectangle(prioR.X - 4, prioR.Y - 5, prioR.Width + 8, prioR.Height + 10);
+                            if (prioHit.Right > delR.Left - 1)
+                                prioHit.Width = Math.Max(6, delR.Left - 1 - prioHit.X);
 
-                            string badge = item.FormatScheduleBadge(now, compactW);
-                            if (!string.IsNullOrEmpty(badge))
+                            int rightLimit = prioHit.Left - Math.Max(4, (int)(5 * dpi));
+                            int textX = checkR.Right + edgePad;
+                            int textW = Math.Max(16, rightLimit - textX);
+
+                            Rectangle clipRow = Rectangle.Intersect(rowR, listRect);
+                            if (clipRow.Height > 4)
                             {
-                                bool overdue = item.IsOverdue(now);
-                                Color rawCol = overdue ? UrgentCoral : (item.IsDeadlineSchedule ? HighAmber : theme.AccentColor);
-                                Color bFg = item.Done ? MutedInk(theme, 134) : ReadableAccent(rawCol, theme);
-                                Color bBg = item.Done
-                                    ? Color.FromArgb(IsLightBody(theme) ? 16 : 28, BodyInk(theme))
-                                    : FrostedTagFill(rawCol, theme);
-                                int bh = Math.Max(14, (int)Math.Round(16 * dpi));
-                                int bw = Math.Min(textW, (int)Math.Ceiling(g.MeasureString(badge, fBadge, PointF.Empty, sfM).Width) + Math.Max(10, (int)(12 * dpi)));
-                                Rectangle br = new Rectangle(textX, titleR.Bottom + Math.Max(1, (int)(2 * dpi)), bw, bh);
-                                using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(br, bh / 2))
-                                using (Brush bb = new SolidBrush(bBg))
+                                AddHit(state, Rectangle.Intersect(new Rectangle(textX, rowR.Y, textW, rH), listRect), "todo_edit", item.Id);
+                                AddHit(state, Rectangle.Intersect(checkHit, listRect), "todo_toggle", item.Id);
+                                AddHit(state, Rectangle.Intersect(prioHit, listRect), "todo_prio", item.Id);
+                                AddHit(state, Rectangle.Intersect(delR, listRect), "todo_del", item.Id);
+                            }
+
+                            // Circular checkbox
+                            if (item.Done)
+                            {
+                                using (Brush ab = new SolidBrush(theme.AccentColor))
+                                    g.FillEllipse(ab, checkR);
+                                using (Pen cp = new Pen(AccentOnText(theme.AccentColor), Math.Max(1.5f, 1.7f * dpi)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
                                 {
-                                    g.FillPath(bb, bp);
-                                    if (!item.Done)
+                                    g.DrawLines(cp, new[]
                                     {
-                                        using (Pen bbd = new Pen(Color.FromArgb(IsLightBody(theme) ? 66 : 80, bFg), 1f))
-                                            g.DrawPath(bbd, bp);
-                                    }
+                                        new Point(checkR.X + (int)(checkR.Width * 0.25f), checkR.Y + (int)(checkR.Height * 0.52f)),
+                                        new Point(checkR.X + (int)(checkR.Width * 0.44f), checkR.Y + (int)(checkR.Height * 0.72f)),
+                                        new Point(checkR.X + (int)(checkR.Width * 0.76f), checkR.Y + (int)(checkR.Height * 0.30f))
+                                    });
                                 }
-                                using (Brush bf = new SolidBrush(bFg))
-                                    g.DrawString(badge, fBadge, bf, br, sfC);
                             }
-                        }
-                        else
-                        {
-                            Rectangle titleR = new Rectangle(textX, rowR.Y, textW, rH);
-                            using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : BodyInk(theme)))
-                                g.DrawString(item.Text, item.Done ? fDone : fItem, tb, titleR, sfL);
-                        }
+                            else
+                            {
+                                Color ring = IsHovered(state, "todo_toggle", item.Id)
+                                    ? theme.AccentColor
+                                    : (item.IsOverdue(now) ? UrgentCoral : MutedInk(theme, 150));
+                                using (Pen rp = new Pen(ring, Math.Max(1.4f, 1.5f * dpi)))
+                                    g.DrawEllipse(rp, checkR);
+                            }
 
-                        // Priority indicator dot (always visible for high/urgent, subtle on hover for normal)
-                        if (item.Priority > 0 || rowHov)
-                        {
-                            Color prioColor = item.Priority == 2 ? UrgentCoral
-                                : (item.Priority == 1 ? HighAmber : MutedInk(theme, 95));
-                            using (Brush pb = new SolidBrush(prioColor))
-                                g.FillEllipse(pb, prioR);
-                        }
+                            // Title + optional schedule chip on line 2
+                            bool hasTwoLine = rH > singleRowH + 2 && item.HasAnySchedule;
+                            if (hasTwoLine)
+                            {
+                                Rectangle titleR = new Rectangle(textX, rowR.Y + Math.Max(3, (int)(4 * dpi)), textW, Math.Max(16, (int)Math.Round(19 * dpi)));
+                                using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : BodyInk(theme)))
+                                    g.DrawString(item.Text, item.Done ? fDone : fItem, tb, titleR, sfL);
 
-                        if (rowHov)
-                        {
-                            Color delFg = IsHovered(state, "todo_del", item.Id) ? UrgentCoral : MutedInk(theme, 165);
-                            using (Brush db = new SolidBrush(delFg))
-                                g.DrawString("×", fDel, db, delR, sfC);
+                                string badge = item.FormatScheduleBadge(now, compactW);
+                                if (!string.IsNullOrEmpty(badge))
+                                {
+                                    bool overdue = item.IsOverdue(now);
+                                    Color rawCol = overdue ? UrgentCoral : (item.IsDeadlineSchedule ? HighAmber : theme.AccentColor);
+                                    Color bFg = item.Done ? MutedInk(theme, 134) : ReadableAccent(rawCol, theme);
+                                    Color bBg = item.Done
+                                        ? Color.FromArgb(IsLightBody(theme) ? 16 : 28, BodyInk(theme))
+                                        : FrostedTagFill(rawCol, theme);
+                                    int bh = Math.Max(14, (int)Math.Round(16 * dpi));
+                                    int bw = Math.Min(textW, (int)Math.Ceiling(g.MeasureString(badge, fBadge, PointF.Empty, sfM).Width) + Math.Max(10, (int)(12 * dpi)));
+                                    Rectangle br = new Rectangle(textX, titleR.Bottom + Math.Max(1, (int)(2 * dpi)), bw, bh);
+                                    using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(br, bh / 2))
+                                    using (Brush bb = new SolidBrush(bBg))
+                                    {
+                                        g.FillPath(bb, bp);
+                                        if (!item.Done)
+                                        {
+                                            using (Pen bbd = new Pen(Color.FromArgb(IsLightBody(theme) ? 66 : 80, bFg), 1f))
+                                                g.DrawPath(bbd, bp);
+                                        }
+                                    }
+                                    using (Brush bf = new SolidBrush(bFg))
+                                        g.DrawString(badge, fBadge, bf, br, sfC);
+                                }
+                            }
+                            else
+                            {
+                                Rectangle titleR = new Rectangle(textX, rowR.Y, textW, rH);
+                                using (Brush tb = new SolidBrush(item.Done ? MutedInk(theme, 120) : BodyInk(theme)))
+                                    g.DrawString(item.Text, item.Done ? fDone : fItem, tb, titleR, sfL);
+                            }
+
+                            if (item.Priority > 0 || rowHov)
+                            {
+                                Color prioColor = item.Priority == 2 ? UrgentCoral
+                                    : (item.Priority == 1 ? HighAmber : MutedInk(theme, 95));
+                                using (Brush pb = new SolidBrush(prioColor))
+                                    g.FillEllipse(pb, prioR);
+                            }
+
+                            if (rowHov)
+                            {
+                                Color delFg = IsHovered(state, "todo_del", item.Id) ? UrgentCoral : MutedInk(theme, 165);
+                                using (Brush db = new SolidBrush(delFg))
+                                    g.DrawString("×", fDel, db, delR, sfC);
+                            }
                         }
                     }
                 }
@@ -3058,28 +3266,75 @@ namespace DeskFences
                 {
                     // Exact native Win32 font cell height so static reading & in-place TextBox editing have IDENTICAL line spacing (0px jump)!
                     int lineH = Math.Max(14, (int)Math.Ceiling(fNote.GetHeight(g)));
-                    List<string> wrapped = WrapTextLines(g, display, fNote, Math.Max(16, viewR.Width - (int)(4 * dpi)));
-                    int contentH = Math.Max(lineH, wrapped.Count * lineH + 4);
-                    state.MaxScrollPx = Math.Max(0, contentH - viewR.Height);
-                    state.ScrollOffsetPx = Math.Max(0, Math.Min(state.MaxScrollPx, state.ScrollOffsetPx));
+                    int linesPerCol = Math.Max(1, viewR.Height / lineH);
+                    int colGap = Math.Max(18, (int)Math.Round(22 * dpi));
+                    bool allowTwoCol = !empty && !ultraCompact && viewR.Width >= (int)Math.Round(440 * dpi) && linesPerCol >= 4;
+                    List<string> wrapped2Col = allowTwoCol
+                        ? WrapTextLines(g, display, fNote, Math.Max(60, (viewR.Width - colGap) / 2 - (int)(4 * dpi)))
+                        : null;
+                    bool useTwoCol = allowTwoCol && wrapped2Col != null && wrapped2Col.Count > linesPerCol;
+                    state.LastLayoutMode = useTwoCol ? "note_2col" : "note_1col";
 
-                    GraphicsState saved = g.Save();
-                    g.SetClip(viewR, CombineMode.Intersect);
-                    try
+                    if (useTwoCol)
                     {
-                        using (Brush tb = new SolidBrush(empty ? MutedInk(theme, 130) : BodyInk(theme)))
-                        using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+                        // Responsive 2-column magazine/editorial reading flow on wide desktop cards:
+                        // ideal ~240-300px reading measure, 2x more content visible without scrolling!
+                        int colW = Math.Max(60, (viewR.Width - colGap) / 2);
+                        int extraLines = Math.Max(0, wrapped2Col.Count - linesPerCol * 2);
+                        state.MaxScrollPx = extraLines * lineH;
+                        state.ScrollOffsetPx = Math.Max(0, Math.Min(state.MaxScrollPx, state.ScrollOffsetPx));
+                        int startLine = lineH > 0 ? (state.ScrollOffsetPx / lineH) : 0;
+
+                        GraphicsState saved = g.Save();
+                        g.SetClip(viewR, CombineMode.Intersect);
+                        try
                         {
-                            for (int i = 0; i < wrapped.Count; i++)
+                            int divX = viewR.X + colW + colGap / 2;
+                            using (Pen divP = new Pen(SubtleHairline(theme), 1f))
+                                g.DrawLine(divP, divX, viewR.Y + 2, divX, viewR.Bottom - 2);
+
+                            using (Brush tb = new SolidBrush(BodyInk(theme)))
+                            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
                             {
-                                int ly = viewR.Y + i * lineH - state.ScrollOffsetPx;
-                                if (ly + lineH < viewR.Top || ly > viewR.Bottom) continue;
-                                g.DrawString(wrapped[i], fNote, tb, new RectangleF(viewR.X, ly, viewR.Width - 4, lineH + 2), sfL);
+                                for (int r = 0; r < linesPerCol; r++)
+                                {
+                                    int idxL = startLine + r;
+                                    if (idxL < wrapped2Col.Count)
+                                        g.DrawString(wrapped2Col[idxL], fNote, tb, new RectangleF(viewR.X, viewR.Y + r * lineH, colW - 2, lineH + 2), sfL);
+                                    int idxR = startLine + linesPerCol + r;
+                                    if (idxR < wrapped2Col.Count)
+                                        g.DrawString(wrapped2Col[idxR], fNote, tb, new RectangleF(viewR.X + colW + colGap, viewR.Y + r * lineH, colW - 4, lineH + 2), sfL);
+                                }
                             }
+                            DrawThinScrollbar(g, viewR, state.ScrollOffsetPx, state.MaxScrollPx, theme, dpi);
                         }
-                        DrawThinScrollbar(g, viewR, state.ScrollOffsetPx, state.MaxScrollPx, theme, dpi);
+                        finally { g.Restore(saved); }
                     }
-                    finally { g.Restore(saved); }
+                    else
+                    {
+                        List<string> wrapped = WrapTextLines(g, display, fNote, Math.Max(16, viewR.Width - (int)(4 * dpi)));
+                        int contentH = Math.Max(lineH, wrapped.Count * lineH + 4);
+                        state.MaxScrollPx = Math.Max(0, contentH - viewR.Height);
+                        state.ScrollOffsetPx = Math.Max(0, Math.Min(state.MaxScrollPx, state.ScrollOffsetPx));
+
+                        GraphicsState saved = g.Save();
+                        g.SetClip(viewR, CombineMode.Intersect);
+                        try
+                        {
+                            using (Brush tb = new SolidBrush(empty ? MutedInk(theme, 130) : BodyInk(theme)))
+                            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+                            {
+                                for (int i = 0; i < wrapped.Count; i++)
+                                {
+                                    int ly = viewR.Y + i * lineH - state.ScrollOffsetPx;
+                                    if (ly + lineH < viewR.Top || ly > viewR.Bottom) continue;
+                                    g.DrawString(wrapped[i], fNote, tb, new RectangleF(viewR.X, ly, viewR.Width - 4, lineH + 2), sfL);
+                                }
+                            }
+                            DrawThinScrollbar(g, viewR, state.ScrollOffsetPx, state.MaxScrollPx, theme, dpi);
+                        }
+                        finally { g.Restore(saved); }
+                    }
                 }
             }
 
@@ -3165,6 +3420,32 @@ namespace DeskFences
         private static void DrawClock(Graphics g, WidgetCardData data, Rectangle area, FenceTheme theme, float dpi, WidgetRuntimeState state)
         {
             state.EnsurePomodoroInitialized(data);
+            DateTime now = DateTime.Now;
+            state.LastObservedDate = now.Date;
+
+            // Wide Dual-Pane Studio Dashboard on large screens (>= 430x180 DIP):
+            // Live Digital Clock + Day Progress on the left, Live Interactive Pomodoro Focus Ring on the right —
+            // both visible & interactive simultaneously with zero tab switching!
+            if (area.Width >= (int)Math.Round(430 * dpi) && area.Height >= (int)Math.Round(180 * dpi))
+            {
+                state.LastLayoutMode = "clock_dual";
+                int splitGap = Math.Max(10, (int)Math.Round(12 * dpi));
+                int leftW = (int)Math.Round((area.Width - splitGap) * 0.52f);
+                Rectangle leftPane = new Rectangle(area.X, area.Y, leftW, area.Height);
+                Rectangle rightPane = new Rectangle(leftPane.Right + splitGap, area.Y, Math.Max(140, area.Right - (leftPane.Right + splitGap)), area.Height);
+
+                DrawWideClockStudioPane(g, leftPane, theme, dpi, now);
+
+                DrawSurfaceTile(g, rightPane, theme, dpi, false, 9);
+                int rpPadX = Math.Max(10, (int)Math.Round(12 * dpi));
+                int rpPadY = Math.Max(8, (int)Math.Round(10 * dpi));
+                Rectangle pomoInner = new Rectangle(rightPane.X + rpPadX, rightPane.Y + rpPadY,
+                    Math.Max(60, rightPane.Width - rpPadX * 2), Math.Max(60, rightPane.Height - rpPadY * 2));
+                DrawPomodoroPanel(g, data, pomoInner, theme, dpi, state, now, true);
+                return;
+            }
+
+            state.LastLayoutMode = "clock_tabbed";
             bool isPomo = string.Equals(data.ClockMode, "pomodoro", StringComparison.OrdinalIgnoreCase);
             float targetPos = isPomo ? 1f : 0f;
             if (!state.ClockTabAnimInitialized)
@@ -3243,8 +3524,6 @@ namespace DeskFences
 
             int bodyGap = shortH ? Math.Max(4, (int)(5 * dpi)) : Math.Max(7, (int)(9 * dpi));
             Rectangle body = new Rectangle(area.X, tabBar.Bottom + bodyGap, area.Width, Math.Max(20, area.Bottom - tabBar.Bottom - bodyGap));
-            DateTime now = DateTime.Now;
-            state.LastObservedDate = now.Date;
 
             // Synchronized horizontal sliding content viewport (pad clip vertically by 2px so bottom rounded buttons never shave flat!)
             float slideSpan = body.Width + Math.Max(10, (int)Math.Round(14 * dpi));
@@ -3271,6 +3550,104 @@ namespace DeskFences
             {
                 g.Restore(bodyClip);
             }
+        }
+
+        private static void DrawWideClockStudioPane(Graphics g, Rectangle pane, FenceTheme theme, float dpi, DateTime now)
+        {
+            int dayCardH = Math.Max(42, (int)Math.Round(46 * dpi));
+            int gap = Math.Max(8, (int)Math.Round(10 * dpi));
+            Rectangle clockZone = new Rectangle(pane.X, pane.Y, pane.Width, Math.Max(40, pane.Height - dayCardH - gap));
+
+            string hm = now.ToString("HH:mm");
+            string secStr = ":" + now.ToString("ss");
+            int weekOfYear = System.Globalization.CultureInfo.CurrentCulture.Calendar.GetWeekOfYear(
+                now, System.Globalization.CalendarWeekRule.FirstDay, DayOfWeek.Monday);
+            string periodPill = string.Format("{0} · 第{1}周 · 第{2}天", GetPeriodGreeting(now.Hour), weekOfYear, now.DayOfYear);
+            string dateStr = string.Format("{0}年{1}月{2}日 · {3}", now.Year, now.Month, now.Day, WeekFullNames[(int)now.DayOfWeek]);
+
+            float timeFontPx = Math.Max(26f, Math.Min(60f * dpi, Math.Min(clockZone.Width * 0.245f, clockZone.Height * 0.44f)));
+            float secFontPx = Math.Max(14f, timeFontPx * 0.36f);
+            float secGap = Math.Max(2.5f, 3f * dpi);
+
+            using (StringFormat sfMeasure = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+            using (Font probeTime = new Font("Segoe UI", timeFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font probeSec = new Font("Segoe UI", secFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                float wProbe = g.MeasureString(hm, probeTime, PointF.Empty, sfMeasure).Width + secGap + g.MeasureString(":88", probeSec, PointF.Empty, sfMeasure).Width;
+                if (wProbe > clockZone.Width - 8 && wProbe > 1f)
+                {
+                    float s = (clockZone.Width - 8) / wProbe;
+                    timeFontPx = Math.Max(18f, timeFontPx * s);
+                    secFontPx = Math.Max(11f, timeFontPx * 0.36f);
+                }
+            }
+
+            using (Font fTime = new Font("Segoe UI", timeFontPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fSec = new Font("Segoe UI", secFontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fDate = new Font("Microsoft YaHei UI", Math.Max(11.5f, 13f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fPill = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfTypo = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center, true))
+            {
+                SizeF szHm = g.MeasureString(hm, fTime, PointF.Empty, sfTypo);
+                SizeF szSec = g.MeasureString(":88", fSec, PointF.Empty, sfTypo);
+                float totalW = szHm.Width + secGap + szSec.Width;
+                float startX = clockZone.X + (clockZone.Width - totalW) / 2f;
+
+                int pillH = Math.Max(19, (int)Math.Round(21 * dpi));
+                int dateH = Math.Max(19, (int)Math.Round(21 * dpi));
+                float blockH = pillH + 6f + szHm.Height + 6f + dateH;
+                float curY = clockZone.Y + Math.Max(2f, (clockZone.Height - blockH) / 2f);
+
+                int pw = Math.Min(clockZone.Width - 8, (int)Math.Ceiling(g.MeasureString(periodPill, fPill, PointF.Empty, sfTypo).Width) + Math.Max(16, (int)(18 * dpi)));
+                Rectangle pr = new Rectangle(clockZone.X + (clockZone.Width - pw) / 2, (int)curY, pw, pillH);
+                using (GraphicsPath pp = FenceChromeForm.CreateRoundRectPath(pr, pillH / 2))
+                using (Brush pb = new SolidBrush(AccentSoftTint(theme, 24, 42)))
+                    g.FillPath(pb, pp);
+                using (Brush pf = new SolidBrush(ReadableAccent(theme.AccentColor, theme)))
+                    g.DrawString(periodPill, fPill, pf, pr, sfC);
+                curY += pillH + 6f;
+
+                DrawGlassTextAt(g, hm, fTime, BodyInk(theme), startX, curY, sfTypo, theme, dpi, 1.0f);
+                float hmAscent = fTime.Size * fTime.FontFamily.GetCellAscent(fTime.Style) / Math.Max(1f, fTime.FontFamily.GetEmHeight(fTime.Style));
+                float secAscent = fSec.Size * fSec.FontFamily.GetCellAscent(fSec.Style) / Math.Max(1f, fSec.FontFamily.GetEmHeight(fSec.Style));
+                DrawGlassTextAt(g, secStr, fSec, MutedInk(theme, 165), startX + szHm.Width + secGap, curY + (hmAscent - secAscent), sfTypo, theme, dpi, 0.9f);
+
+                RectangleF dateRect = new RectangleF(clockZone.X, curY + szHm.Height + 6f, clockZone.Width, dateH);
+                DrawGlassText(g, dateStr, fDate, MutedInk(theme, 215), dateRect, sfC, theme, dpi, 0.95f);
+            }
+
+            // Bottom "今日进度" studio telemetry strip with remaining hours today
+            int elapsedSec = now.Hour * 3600 + now.Minute * 60 + now.Second;
+            double dayFrac = elapsedSec / 86400.0;
+            int remSec = Math.Max(0, 86400 - elapsedSec);
+            int remH = remSec / 3600;
+            int remM = (remSec % 3600) / 60;
+            Rectangle cardR = new Rectangle(pane.X, pane.Bottom - dayCardH, pane.Width, dayCardH);
+            DrawSurfaceTile(g, cardR, theme, dpi, false, 8);
+            int cPad = Math.Max(10, (int)Math.Round(12 * dpi));
+            int barH = Math.Max(5, (int)Math.Round(5.5f * dpi));
+            using (Font fLbl = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fPct = new Font("Segoe UI", Math.Max(10f, 11f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+            using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Center))
+            {
+                int rowH = Math.Max(16, (int)Math.Round(18 * dpi));
+                Rectangle hdrR = new Rectangle(cardR.X + cPad, cardR.Y + Math.Max(6, (int)(7 * dpi)), cardR.Width - cPad * 2, rowH);
+                string leftText = string.Format("今日进度 · 距明日还有 {0}小时{1}分", remH, remM);
+                using (Brush lb = new SolidBrush(MutedInk(theme, 180)))
+                    g.DrawString(leftText, fLbl, lb, new Rectangle(hdrR.X, hdrR.Y, Math.Max(40, hdrR.Width - (int)(44 * dpi)), rowH), sfL);
+                using (Brush pb = new SolidBrush(ReadableAccent(theme.AccentColor, theme)))
+                    g.DrawString(string.Format("{0}%", (int)Math.Round(dayFrac * 100)), fPct, pb, hdrR, sfR);
+            }
+            Rectangle bgBar = new Rectangle(cardR.X + cPad, cardR.Bottom - barH - Math.Max(8, (int)(9 * dpi)), Math.Max(20, cardR.Width - cPad * 2), barH);
+            using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(bgBar, barH / 2))
+            using (Brush bb = new SolidBrush(SubtleHairline(theme)))
+                g.FillPath(bb, bp);
+            int fillW = Math.Max(barH, (int)Math.Round(bgBar.Width * dayFrac));
+            using (GraphicsPath fp = FenceChromeForm.CreateRoundRectPath(new Rectangle(bgBar.X, bgBar.Y, Math.Min(bgBar.Width, fillW), barH), barH / 2))
+            using (Brush fb = new SolidBrush(theme.AccentColor))
+                g.FillPath(fb, fp);
         }
 
         private static void DrawClockFacePanel(Graphics g, Rectangle body, FenceTheme theme, float dpi, DateTime now, bool ultraNarrow, bool narrow)
@@ -3803,6 +4180,16 @@ namespace DeskFences
                 return;
             }
 
+            // Wide Master-Detail Split Layout on large external monitors (>= 430x150 DIP):
+            // Left Spotlight Hero (~44% width, full height) + Right Multi-Card Upcoming Grid (~56% width)!
+            if (body.Width >= (int)Math.Round(430 * dpi) && body.Height >= (int)Math.Round(150 * dpi))
+            {
+                state.LastLayoutMode = "cd_split";
+                DrawCountdownWideSplit(g, data, body, theme, dpi, state, today);
+                return;
+            }
+            state.LastLayoutMode = "cd_stacked";
+
             // Responsive Hero Primary Countdown Card (adapts cleanly across narrow, medium, and wide windows!)
             var hero = data.CountdownItems[0];
             int heroDays = ComputeCountdownDays(hero.TargetDate, today);
@@ -4085,6 +4472,234 @@ namespace DeskFences
             finally { g.Restore(saved); }
         }
 
+        private static string FormatCountdownTimeframeHint(int days)
+        {
+            if (days == 0) return "就在今天";
+            int abs = Math.Abs(days);
+            if (abs == 1) return days > 0 ? "明天" : "昨天";
+            if (abs < 7) return days > 0 ? "本周临近" : "几天前";
+            int weeks = (int)Math.Round(abs / 7.0);
+            if (abs < 60) return string.Format("约 {0} 周{1}", Math.Max(1, weeks), days > 0 ? "后" : "前");
+            double months = abs / 30.4;
+            if (abs < 365) return string.Format("约 {0:F1} 个月{1}", months, days > 0 ? "后" : "前");
+            return string.Format("约 {0:F1} 年{1}", abs / 365.0, days > 0 ? "后" : "前");
+        }
+
+        private static void DrawCountdownWideSplit(Graphics g, WidgetCardData data, Rectangle body, FenceTheme theme, float dpi, WidgetRuntimeState state, DateTime today)
+        {
+            int splitGap = Math.Max(10, (int)Math.Round(12 * dpi));
+            int heroW = (int)Math.Round((body.Width - splitGap) * 0.43f);
+            Rectangle heroR = new Rectangle(body.X, body.Y, heroW, body.Height);
+            Rectangle rightR = new Rectangle(heroR.Right + splitGap, body.Y, Math.Max(120, body.Right - (heroR.Right + splitGap)), body.Height);
+
+            var hero = data.CountdownItems[0];
+            int heroDays = ComputeCountdownDays(hero.TargetDate, today);
+            AddHit(state, heroR, "cd_edit", hero.Id);
+            bool heroHov = IsHovered(state, "cd_edit", hero.Id) || IsHovered(state, "cd_del", hero.Id);
+            DrawSurfaceTile(g, heroR, theme, dpi, heroHov, 9);
+
+            Color badgeRaw = heroDays == 0 ? CalmEmerald : (heroDays > 0 ? theme.AccentColor : MutedInk(theme, 155));
+            Color badgeColor = heroDays >= 0 ? ReadableAccent(badgeRaw, theme) : MutedInk(theme, 165);
+
+            // Sleek top accent bar along spotlight hero card
+            int barH = Math.Max(3, (int)Math.Round(3.5f * dpi));
+            Rectangle topBar = new Rectangle(heroR.X + Math.Max(10, (int)(12 * dpi)), heroR.Y + 2, Math.Max(20, heroR.Width - Math.Max(20, (int)(24 * dpi))), barH);
+            using (GraphicsPath ap = FenceChromeForm.CreateRoundRectPath(topBar, barH / 2))
+            using (Brush ab = new SolidBrush(badgeColor))
+                g.FillPath(ab, ap);
+
+            int delSz = Math.Max(18, (int)(20 * dpi));
+            Rectangle heroDel = new Rectangle(heroR.Right - delSz - 6, heroR.Y + 6, delSz, delSz);
+            AddHit(state, heroDel, "cd_del", hero.Id);
+
+            int pad = Math.Max(14, (int)Math.Round(16 * dpi));
+            int innerW = Math.Max(60, heroR.Width - pad * 2);
+            DateTime heroParsed;
+            bool heroDateOk = DateTime.TryParse(hero.TargetDate, out heroParsed);
+            string badgeTxt = heroDays == 0 ? "就是今天" : (heroDays > 0 ? "距离还有" : "已经过去");
+            string numTxt = heroDays == 0 ? "今" : Math.Abs(heroDays).ToString();
+            string unitTxt = "天";
+            string hintTxt = FormatCountdownTimeframeHint(heroDays);
+            float heroNumPx = Math.Max(28f, Math.Min(48f * dpi, Math.Min(heroR.Height * 0.28f, innerW * 0.34f)));
+
+            using (Font fTag = new Font("Microsoft YaHei UI", Math.Max(9.5f, 10.4f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fTitle = new Font("Microsoft YaHei UI", Math.Max(13f, 15f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fNum = new Font("Segoe UI", heroNumPx, FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fUnit = new Font("Microsoft YaHei UI", Math.Max(11.5f, 13f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fDate = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11.6f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+            using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+            {
+                SizeF numSz = g.MeasureString(numTxt, fNum, PointF.Empty, sfM);
+                SizeF unitSz = g.MeasureString(unitTxt, fUnit, PointF.Empty, sfM);
+                int tagH = Math.Max(19, (int)Math.Round(21 * dpi));
+                int titleH = Math.Max(22, (int)Math.Round(25 * dpi));
+                int numRowH = Math.Max(32, (int)Math.Ceiling(numSz.Height));
+                int dateH = Math.Max(18, (int)Math.Round(20 * dpi));
+                int stackH = tagH + 8 + titleH + 8 + numRowH + 8 + dateH;
+                int sy = heroR.Y + Math.Max(12, (heroR.Height - stackH) / 2);
+
+                int tagW = Math.Min(innerW, (int)Math.Ceiling(g.MeasureString(badgeTxt, fTag, PointF.Empty, sfM).Width) + Math.Max(14, (int)(16 * dpi)));
+                Rectangle tagR = new Rectangle(heroR.X + pad, sy, tagW, tagH);
+                using (GraphicsPath bp = FenceChromeForm.CreateRoundRectPath(tagR, tagH / 2))
+                using (Brush bb = new SolidBrush(Color.FromArgb(IsLightBody(theme) ? 26 : 48, badgeRaw)))
+                    g.FillPath(bb, bp);
+                using (Brush bf = new SolidBrush(badgeColor))
+                    g.DrawString(badgeTxt, fTag, bf, tagR, sfC);
+
+                // Subtle timeframe hint pill next to status pill
+                int hintW = (int)Math.Ceiling(g.MeasureString(hintTxt, fTag, PointF.Empty, sfM).Width) + Math.Max(12, (int)(14 * dpi));
+                if (tagR.Right + 6 + hintW <= heroR.Right - pad)
+                {
+                    Rectangle hR = new Rectangle(tagR.Right + 6, sy, hintW, tagH);
+                    using (GraphicsPath hp = FenceChromeForm.CreateRoundRectPath(hR, tagH / 2))
+                    using (Brush hb = new SolidBrush(SoftPillFill(theme, false)))
+                        g.FillPath(hb, hp);
+                    using (Brush hf = new SolidBrush(MutedInk(theme, 185)))
+                        g.DrawString(hintTxt, fTag, hf, hR, sfC);
+                }
+
+                Rectangle titleR = new Rectangle(heroR.X + pad, tagR.Bottom + 8, innerW, titleH);
+                using (Brush tb = new SolidBrush(BodyInk(theme)))
+                    g.DrawString(hero.Title, fTitle, tb, titleR, sfL);
+
+                int numY = titleR.Bottom + 8;
+                using (Brush nb = new SolidBrush(badgeColor))
+                    g.DrawString(numTxt, fNum, nb, heroR.X + pad, numY, sfM);
+                using (Brush ub = new SolidBrush(MutedInk(theme, 180)))
+                    g.DrawString(unitTxt, fUnit, ub, heroR.X + pad + numSz.Width + Math.Max(4f, 5f * dpi), numY + numSz.Height - unitSz.Height - Math.Max(4f, 5f * dpi), sfM);
+
+                string dateLabel = PickFittingDateLabel(g, heroParsed, heroDateOk, hero.TargetDate, fDate, innerW, sfM);
+                Rectangle dateR = new Rectangle(heroR.X + pad, numY + numRowH + 8, innerW, dateH);
+                using (Brush db = new SolidBrush(MutedInk(theme, 168)))
+                    g.DrawString(dateLabel, fDate, db, dateR, sfL);
+
+                if (heroHov)
+                {
+                    using (Brush xb = new SolidBrush(IsHovered(state, "cd_del", hero.Id) ? UrgentCoral : MutedInk(theme, 160)))
+                        g.DrawString("×", fTitle, xb, heroDel, sfC);
+                }
+            }
+
+            // Right Panel: Multi-card grid for remaining countdowns, or clean invite card when only 1 item exists
+            if (data.CountdownItems.Count <= 1)
+            {
+                state.MaxScrollPx = 0;
+                DrawSurfaceTile(g, rightR, theme, dpi, IsHovered(state, "cd_add"), 9);
+                AddHit(state, rightR, "cd_add");
+                using (Font fInv = new Font("Microsoft YaHei UI", Math.Max(11f, 12.2f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Brush ib = new SolidBrush(MutedInk(theme, 150)))
+                using (StringFormat sfC = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
+                    g.DrawString("+ 记录更多重要日期\r\n点击任意项可置顶为主倒数日", fInv, ib, rightR, sfC);
+                return;
+            }
+
+            int secCount = data.CountdownItems.Count - 1;
+            int cols = rightR.Width >= (int)Math.Round(290 * dpi) ? 2 : 1;
+            int colGap = cols > 1 ? Math.Max(7, (int)Math.Round(8 * dpi)) : 0;
+            int rowGap = Math.Max(6, (int)Math.Round(7 * dpi));
+            int tileH = cols > 1 ? Math.Max(54, (int)Math.Round(60 * dpi)) : Math.Max(42, (int)Math.Round(46 * dpi));
+            int totalRows = (secCount + cols - 1) / cols;
+            int totalH = totalRows * tileH + Math.Max(0, totalRows - 1) * rowGap;
+            state.MaxScrollPx = Math.Max(0, totalH - rightR.Height);
+            state.ScrollOffsetPx = Math.Max(0, Math.Min(state.MaxScrollPx, state.ScrollOffsetPx));
+
+            GraphicsState saved = g.Save();
+            g.SetClip(rightR, CombineMode.Intersect);
+            try
+            {
+                int scrollPad = state.MaxScrollPx > 0 ? Math.Max(6, (int)(7 * dpi)) : 0;
+                int availW = Math.Max(40, rightR.Width - scrollPad);
+                int tileW = cols > 1 ? Math.Max(90, (availW - colGap * (cols - 1)) / cols) : availW;
+                using (Font fRow = new Font("Microsoft YaHei UI", Math.Max(11f, 12.2f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Font fSub = new Font("Microsoft YaHei UI", Math.Max(9.4f, 10.2f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+                using (Font fDays = new Font("Microsoft YaHei UI", Math.Max(9.6f, 10.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+                using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+                using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+                using (StringFormat sfM = CreateTypoFormat(StringAlignment.Near, StringAlignment.Near))
+                {
+                    for (int idx = 0; idx < secCount; idx++)
+                    {
+                        var it = data.CountdownItems[idx + 1];
+                        int vr = idx / cols;
+                        int vc = idx % cols;
+                        int tx = rightR.X + vc * (tileW + colGap);
+                        int ty = rightR.Y + vr * (tileH + rowGap) - state.ScrollOffsetPx;
+                        int tw = (vc == cols - 1 && cols > 1) ? Math.Max(tileW, rightR.X + availW - tx) : tileW;
+                        Rectangle r = new Rectangle(tx, ty, tw, tileH);
+                        if (r.Bottom < rightR.Top || r.Top > rightR.Bottom) continue;
+
+                        bool hov = IsHovered(state, "cd_promote", it.Id) || IsHovered(state, "cd_del", it.Id);
+                        DrawSurfaceTile(g, r, theme, dpi, hov, 8);
+
+                        Rectangle dBtn = new Rectangle(r.Right - delSz - 4, r.Y + 4, delSz, delSz);
+                        AddHit(state, Rectangle.Intersect(r, rightR), "cd_promote", it.Id);
+                        AddHit(state, Rectangle.Intersect(dBtn, rightR), "cd_del", it.Id);
+
+                        int days = ComputeCountdownDays(it.TargetDate, today);
+                        Color pillRaw = days == 0 ? CalmEmerald : (days > 0 ? theme.AccentColor : MutedInk(theme, 155));
+                        Color pillFg = days >= 0 ? ReadableAccent(pillRaw, theme) : MutedInk(theme, 170);
+                        string dText = days == 0 ? "今天" : (days > 0 ? ("剩 " + days + " 天") : ("过 " + (-days) + " 天"));
+
+                        int pPad = Math.Max(8, (int)Math.Round(10 * dpi));
+                        int pillW = Math.Min(r.Width / 2, (int)Math.Ceiling(g.MeasureString(dText, fDays, PointF.Empty, sfM).Width) + Math.Max(12, (int)(14 * dpi)));
+                        int pillH = Math.Max(18, (int)Math.Round(20 * dpi));
+
+                        if (cols > 1)
+                        {
+                            // 2-column compact bento tile: title on top, date left + days badge right on bottom
+                            Rectangle titleRect = new Rectangle(r.X + pPad, r.Y + Math.Max(7, (int)(8 * dpi)), Math.Max(20, r.Width - pPad * 2 - (hov ? delSz : 0)), Math.Max(18, (int)(20 * dpi)));
+                            using (Brush tb = new SolidBrush(BodyInk(theme)))
+                                g.DrawString(it.Title, fRow, tb, titleRect, sfL);
+
+                            int botY = r.Bottom - pillH - Math.Max(7, (int)(8 * dpi));
+                            Rectangle pillR = new Rectangle(r.Right - pPad - pillW, botY, pillW, pillH);
+                            using (GraphicsPath pp = FenceChromeForm.CreateRoundRectPath(pillR, pillH / 2))
+                            using (Brush pb = new SolidBrush(Color.FromArgb(IsLightBody(theme) ? 24 : 52, pillRaw)))
+                                g.FillPath(pb, pp);
+                            using (Brush db = new SolidBrush(pillFg))
+                                g.DrawString(dText, fDays, db, pillR, sfC);
+
+                            DateTime parsedIt;
+                            bool okIt = DateTime.TryParse(it.TargetDate, out parsedIt);
+                            string dtStr = okIt ? parsedIt.ToString("MM/dd") : (it.TargetDate ?? "");
+                            Rectangle dtR = new Rectangle(r.X + pPad, botY, Math.Max(20, pillR.Left - (r.X + pPad) - 4), pillH);
+                            using (Brush sb = new SolidBrush(MutedInk(theme, 158)))
+                                g.DrawString(dtStr, fSub, sb, dtR, sfL);
+                        }
+                        else
+                        {
+                            int pillRight = hov ? (dBtn.Left - 4) : (r.Right - pPad);
+                            Rectangle pillR = new Rectangle(pillRight - pillW, r.Y + (tileH - pillH) / 2, pillW, pillH);
+                            using (GraphicsPath pp = FenceChromeForm.CreateRoundRectPath(pillR, pillH / 2))
+                            using (Brush pb = new SolidBrush(Color.FromArgb(IsLightBody(theme) ? 24 : 52, pillRaw)))
+                                g.FillPath(pb, pp);
+                            using (Brush db = new SolidBrush(pillFg))
+                                g.DrawString(dText, fDays, db, pillR, sfC);
+
+                            int leftW = Math.Max(30, pillR.Left - (r.X + pPad) - 8);
+                            int tH = Math.Max(17, (int)(19 * dpi));
+                            int sH = Math.Max(14, (int)(15 * dpi));
+                            int sy0 = r.Y + Math.Max(4, (tileH - (tH + sH + 2)) / 2);
+                            using (Brush tb = new SolidBrush(BodyInk(theme)))
+                                g.DrawString(it.Title, fRow, tb, new Rectangle(r.X + pPad, sy0, leftW, tH), sfL);
+                            using (Brush sb = new SolidBrush(MutedInk(theme, 158)))
+                                g.DrawString(it.TargetDate ?? "", fSub, sb, new Rectangle(r.X + pPad, sy0 + tH + 2, leftW, sH), sfL);
+                        }
+
+                        if (hov)
+                        {
+                            using (Brush xb = new SolidBrush(IsHovered(state, "cd_del", it.Id) ? UrgentCoral : MutedInk(theme, 160)))
+                                g.DrawString("×", fDays, xb, dBtn, sfC);
+                        }
+                    }
+                }
+                DrawThinScrollbar(g, rightR, state.ScrollOffsetPx, state.MaxScrollPx, theme, dpi);
+            }
+            finally { g.Restore(saved); }
+        }
+
         // ==================== 6. SYSTEM MONITOR WIDGET (BENTO TELEMETRY) ====================
         private static Color MetricColor(float pct, FenceTheme theme)
         {
@@ -4102,6 +4717,7 @@ namespace DeskFences
             // Layout A: Wide-short 2x2 Bento Grid
             if (grid2x2)
             {
+                state.LastLayoutMode = "sysmon_2x2";
                 DrawSysMonGrid2x2(g, area, snap, theme, dpi);
                 return;
             }
@@ -4109,10 +4725,22 @@ namespace DeskFences
             // Layout B: Ultra-narrow vertical compact stack
             if (ultraNarrow || area.Height < (int)Math.Round(142 * dpi))
             {
+                state.LastLayoutMode = "sysmon_compact";
                 DrawSysMonCompactStack(g, area, snap, theme, dpi);
                 return;
             }
 
+            // Layout D: Wide 2-Column Asymmetric Bento Telemetry Dashboard on large external screens (>= 440x175 DIP)
+            // Left: Tall CPU Sparkline Hero (with 25/50/75% guides + live Avg/Peak) + System Status Strip
+            // Right: Stacked Radial-Ring Gauge Cards for Physical Memory & System Disk!
+            if (area.Width >= (int)Math.Round(440 * dpi) && area.Height >= (int)Math.Round(175 * dpi))
+            {
+                state.LastLayoutMode = "sysmon_wide_bento";
+                DrawSysMonWideBento(g, area, snap, theme, dpi);
+                return;
+            }
+
+            state.LastLayoutMode = "sysmon_bento";
             // Layout C: Modern Bento Telemetry Dashboard (CPU Hero + Sparkline | Dual RAM & Disk Cards | Clean Status Footer)
             int gap = Math.Max(6, (int)Math.Round(7 * dpi));
             int footerH = Math.Max(30, (int)Math.Round(34 * dpi));
@@ -4219,6 +4847,210 @@ namespace DeskFences
                         g.DrawString("系统已运行", fLbl, lb, new Rectangle(footR.X + pad + dotD + 7, footR.Y, Math.Max(30, footR.Width - pad * 2 - dotD - valW - 10), footerH), sfL);
                     using (Brush vb = new SolidBrush(BodyInk(theme)))
                         g.DrawString(snap.UptimeText, fVal, vb, new Rectangle(footR.Right - pad - valW, footR.Y, valW, footerH), sfR);
+                }
+            }
+        }
+
+        private static void DrawSysMonWideBento(Graphics g, Rectangle area, SystemTelemetrySnapshot snap, FenceTheme theme, float dpi)
+        {
+            int gap = Math.Max(8, (int)Math.Round(10 * dpi));
+            int leftW = (int)Math.Round((area.Width - gap) * 0.55f);
+            int rightW = Math.Max(140, area.Width - gap - leftW);
+            int rightX = area.X + leftW + gap;
+
+            int footerH = Math.Max(34, (int)Math.Round(38 * dpi));
+            int cpuH = Math.Max(90, area.Height - footerH - gap);
+            Rectangle cpuR = new Rectangle(area.X, area.Y, leftW, cpuH);
+            Rectangle footR = new Rectangle(area.X, cpuR.Bottom + gap, leftW, Math.Max(30, area.Bottom - (cpuR.Bottom + gap)));
+
+            // 1. Left Top: Tall CPU Sparkline Hero with 25%/50%/75% guides & live Avg/Peak stats
+            DrawSurfaceTile(g, cpuR, theme, dpi, false, 9);
+            int pad = Math.Max(10, (int)Math.Round(12 * dpi));
+            Color cpuCol = MetricColor(snap.CpuPercent, theme);
+            float avgCpu = snap.CpuPercent, peakCpu = snap.CpuPercent;
+            if (snap.CpuHistory != null && snap.CpuHistory.Length > 0)
+            {
+                float sum = 0f;
+                peakCpu = 0f;
+                for (int i = 0; i < snap.CpuHistory.Length; i++)
+                {
+                    float v = snap.CpuHistory[i];
+                    sum += v;
+                    if (v > peakCpu) peakCpu = v;
+                }
+                avgCpu = sum / snap.CpuHistory.Length;
+            }
+
+            using (Font fLbl = new Font("Microsoft YaHei UI", Math.Max(10.5f, 11.6f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fMeta = new Font("Microsoft YaHei UI", Math.Max(9.2f, 10.2f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fBig = new Font("Segoe UI", Math.Max(18f, 22f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+            using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Center))
+            {
+                int topRowH = Math.Max(22, (int)Math.Round(26 * dpi));
+                Rectangle topRow = new Rectangle(cpuR.X + pad, cpuR.Y + Math.Max(8, (int)(9 * dpi)), cpuR.Width - pad * 2, topRowH);
+                using (Brush lb = new SolidBrush(BodyInk(theme)))
+                    g.DrawString("CPU 负载", fLbl, lb, new Rectangle(topRow.X, topRow.Y, Math.Max(60, topRow.Width / 2), topRowH), sfL);
+                using (Brush vb = new SolidBrush(cpuCol))
+                    g.DrawString(string.Format("{0:F0}%", snap.CpuPercent), fBig, vb, topRow, sfR);
+
+                int subRowH = Math.Max(14, (int)Math.Round(16 * dpi));
+                Rectangle subRow = new Rectangle(cpuR.X + pad, topRow.Bottom + 1, cpuR.Width - pad * 2, subRowH);
+                using (Brush mb = new SolidBrush(MutedInk(theme, 165)))
+                    g.DrawString(string.Format("均值 {0:F0}%  ·  峰值 {1:F0}%", avgCpu, peakCpu), fMeta, mb, subRow, sfL);
+
+                Rectangle plot = new Rectangle(cpuR.X + pad, subRow.Bottom + Math.Max(6, (int)(8 * dpi)),
+                    Math.Max(24, cpuR.Width - pad * 2), Math.Max(24, cpuR.Bottom - subRow.Bottom - pad - Math.Max(6, (int)(8 * dpi))));
+
+                // Horizontal 25% / 50% / 75% reference guide lines
+                using (Pen guidePen = new Pen(Color.FromArgb(IsLightBody(theme) ? 26 : 32, BodyInk(theme)), 1f))
+                {
+                    guidePen.DashStyle = DashStyle.Dot;
+                    for (int gi = 1; gi <= 3; gi++)
+                    {
+                        float gy = plot.Bottom - plot.Height * (gi * 0.25f);
+                        g.DrawLine(guidePen, plot.Left, gy, plot.Right, gy);
+                    }
+                }
+                using (Pen baseP = new Pen(SubtleHairline(theme), 1f))
+                    g.DrawLine(baseP, plot.Left, plot.Bottom, plot.Right, plot.Bottom);
+
+                if (snap.CpuHistory != null && snap.CpuHistory.Length >= 2 && plot.Height >= 18)
+                {
+                    var hist = snap.CpuHistory;
+                    var pts = new PointF[hist.Length];
+                    for (int i = 0; i < hist.Length; i++)
+                    {
+                        float tx = (float)i / (hist.Length - 1);
+                        float ty = Math.Max(0.03f, Math.Min(1f, hist[i] / 100f));
+                        pts[i] = new PointF(plot.X + tx * plot.Width, plot.Bottom - ty * plot.Height);
+                    }
+                    using (GraphicsPath fillPath = new GraphicsPath())
+                    {
+                        fillPath.AddLines(pts);
+                        fillPath.AddLine(pts[pts.Length - 1], new PointF(plot.Right, plot.Bottom));
+                        fillPath.AddLine(new PointF(plot.Right, plot.Bottom), new PointF(plot.Left, plot.Bottom));
+                        fillPath.CloseFigure();
+                        using (LinearGradientBrush lgb = new LinearGradientBrush(plot,
+                            Color.FromArgb(90, cpuCol), Color.FromArgb(8, cpuCol), 90f))
+                            g.FillPath(lgb, fillPath);
+                    }
+                    using (Pen linePen = new Pen(Color.FromArgb(235, cpuCol), Math.Max(1.8f, 2.0f * dpi)) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        g.DrawLines(linePen, pts);
+                    PointF head = pts[pts.Length - 1];
+                    float dotR = Math.Max(2.5f, 3.0f * dpi);
+                    using (Brush hb = new SolidBrush(cpuCol))
+                        g.FillEllipse(hb, head.X - dotR, head.Y - dotR, dotR * 2, dotR * 2);
+                }
+                else
+                {
+                    int barH = Math.Max(5, (int)Math.Round(6 * dpi));
+                    DrawMetricBar(g, new Rectangle(plot.X, plot.Bottom - barH, plot.Width, barH), snap.CpuPercent, cpuCol, theme);
+                }
+            }
+
+            // 2. Left Bottom: Clean System Status Strip (Battery or Uptime)
+            DrawSurfaceTile(g, footR, theme, dpi, false, 8);
+            using (Font fLbl = new Font("Microsoft YaHei UI", Math.Max(9.8f, 10.8f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (Font fVal = new Font("Microsoft YaHei UI", Math.Max(10f, 11.2f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+            using (StringFormat sfR = CreateTypoFormat(StringAlignment.Far, StringAlignment.Center))
+            {
+                int dotD = Math.Max(6, (int)(7 * dpi));
+                if (snap.HasBattery)
+                {
+                    Color batCol = snap.BatteryPercent <= 20 ? UrgentCoral : CalmEmerald;
+                    using (Brush db = new SolidBrush(batCol))
+                        g.FillEllipse(db, footR.X + pad, footR.Y + (footR.Height - dotD) / 2, dotD, dotD);
+                    string batLbl = snap.BatteryCharging ? "电池电量 · 充电中" : "电池电量";
+                    using (Brush lb = new SolidBrush(MutedInk(theme, 180)))
+                        g.DrawString(batLbl, fLbl, lb, new Rectangle(footR.X + pad + dotD + 7, footR.Y, Math.Max(40, footR.Width - pad * 2 - 64), footR.Height), sfL);
+                    using (Brush vb = new SolidBrush(batCol))
+                        g.DrawString(snap.BatteryPercent + "%", fVal, vb, new Rectangle(footR.Right - pad - 56, footR.Y, 56, footR.Height), sfR);
+                }
+                else
+                {
+                    using (Brush db = new SolidBrush(CalmEmerald))
+                        g.FillEllipse(db, footR.X + pad, footR.Y + (footR.Height - dotD) / 2, dotD, dotD);
+                    int valW = Math.Max(74, (int)Math.Round(96 * dpi));
+                    using (Brush lb = new SolidBrush(MutedInk(theme, 180)))
+                        g.DrawString("系统已运行", fLbl, lb, new Rectangle(footR.X + pad + dotD + 7, footR.Y, Math.Max(30, footR.Width - pad * 2 - dotD - valW - 10), footR.Height), sfL);
+                    using (Brush vb = new SolidBrush(BodyInk(theme)))
+                        g.DrawString(snap.UptimeText, fVal, vb, new Rectangle(footR.Right - pad - valW, footR.Y, valW, footR.Height), sfR);
+                }
+            }
+
+            // 3. Right Column: Dual Stacked Radial-Ring Bento Cards (Memory + System Disk)
+            int rightTileH = Math.Max(68, (area.Height - gap) / 2);
+            Rectangle ramR = new Rectangle(rightX, area.Y, rightW, rightTileH);
+            Rectangle diskR = new Rectangle(rightX, ramR.Bottom + gap, rightW, Math.Max(60, area.Bottom - (ramR.Bottom + gap)));
+
+            string ramLine1 = snap.RamTotalGb > 0 ? string.Format("已用 {0:F1} GB / {1:F0} GB", snap.RamUsedGb, snap.RamTotalGb) : "物理内存";
+            double ramFreeGb = Math.Max(0.0, snap.RamTotalGb - snap.RamUsedGb);
+            string ramLine2 = snap.RamTotalGb > 0 ? string.Format("可用 {0:F1} GB", ramFreeGb) : "";
+            DrawRadialMetricBentoTile(g, ramR, "物理内存", snap.RamPercent, ramLine1, ramLine2, MetricColor(snap.RamPercent, theme), theme, dpi);
+
+            double diskUsedGb = Math.Max(0.0, snap.DiskTotalGb - snap.DiskFreeGb);
+            string diskLine1 = snap.DiskTotalGb > 0 ? string.Format("可用 {0:F0} GB / {1:F0} GB", snap.DiskFreeGb, snap.DiskTotalGb) : "系统分区";
+            string diskLine2 = snap.DiskTotalGb > 0 ? string.Format("已用 {0:F0} GB", diskUsedGb) : "";
+            DrawRadialMetricBentoTile(g, diskR, "磁盘 " + snap.DiskDrive, snap.DiskPercent, diskLine1, diskLine2, MetricColor(snap.DiskPercent, theme), theme, dpi);
+        }
+
+        private static void DrawRadialMetricBentoTile(
+            Graphics g,
+            Rectangle r,
+            string title,
+            float pct,
+            string detail1,
+            string detail2,
+            Color col,
+            FenceTheme theme,
+            float dpi)
+        {
+            DrawSurfaceTile(g, r, theme, dpi, false, 9);
+            int pad = Math.Max(10, (int)Math.Round(12 * dpi));
+            int ringSz = Math.Max(42, Math.Min(r.Height - pad * 2, Math.Min((int)Math.Round(66 * dpi), (int)Math.Round(r.Width * 0.34f))));
+            Rectangle ringR = new Rectangle(r.X + pad, r.Y + (r.Height - ringSz) / 2, ringSz, ringSz);
+
+            float stroke = Math.Max(4.2f, Math.Min(6.0f * dpi, ringSz * 0.11f));
+            Rectangle arcR = Rectangle.Inflate(ringR, -(int)Math.Ceiling(stroke * 0.6f), -(int)Math.Ceiling(stroke * 0.6f));
+            if (arcR.Width > 8 && arcR.Height > 8)
+            {
+                using (Pen trackP = new Pen(SubtleHairline(theme), stroke))
+                    g.DrawEllipse(trackP, arcR);
+                float sweep = Math.Max(0f, Math.Min(100f, pct)) * 3.6f;
+                if (sweep > 1f)
+                {
+                    using (Pen valP = new Pen(col, stroke) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                        g.DrawArc(valP, arcR, -90f, sweep);
+                }
+            }
+
+            using (Font fPct = new Font("Segoe UI", Math.Max(11f, Math.Min(15f * dpi, ringSz * 0.25f)), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fTitle = new Font("Microsoft YaHei UI", Math.Max(11f, 12.2f * dpi), FontStyle.Bold, GraphicsUnit.Pixel))
+            using (Font fSub = new Font("Microsoft YaHei UI", Math.Max(9.4f, 10.4f * dpi), FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat sfC = CreateTypoFormat(StringAlignment.Center, StringAlignment.Center))
+            using (StringFormat sfL = CreateTypoFormat(StringAlignment.Near, StringAlignment.Center, true))
+            {
+                using (Brush pb = new SolidBrush(col))
+                    g.DrawString(string.Format("{0:F0}%", pct), fPct, pb, ringR, sfC);
+
+                int txtX = ringR.Right + Math.Max(10, (int)Math.Round(12 * dpi));
+                int txtW = Math.Max(28, r.Right - pad - txtX);
+                int tH = Math.Max(18, (int)Math.Round(20 * dpi));
+                int sH = Math.Max(15, (int)Math.Round(16 * dpi));
+                bool showLine2 = !string.IsNullOrEmpty(detail2) && r.Height >= (int)Math.Round(76 * dpi);
+                int stackH = tH + 3 + sH + (showLine2 ? (2 + sH) : 0);
+                int sy = r.Y + Math.Max(pad / 2, (r.Height - stackH) / 2);
+
+                using (Brush tb = new SolidBrush(BodyInk(theme)))
+                    g.DrawString(title, fTitle, tb, new Rectangle(txtX, sy, txtW, tH), sfL);
+                using (Brush sb = new SolidBrush(MutedInk(theme, 180)))
+                    g.DrawString(detail1, fSub, sb, new Rectangle(txtX, sy + tH + 3, txtW, sH), sfL);
+                if (showLine2)
+                {
+                    using (Brush sb2 = new SolidBrush(MutedInk(theme, 145)))
+                        g.DrawString(detail2, fSub, sb2, new Rectangle(txtX, sy + tH + 3 + sH + 2, txtW, sH), sfL);
                 }
             }
         }
