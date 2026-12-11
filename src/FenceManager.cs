@@ -531,6 +531,8 @@ namespace DeskFences
         private bool _rebindingDesktop;
         private bool _deferredDisplayChange;
         private bool _displaySwitchPending;
+        private long _displaySwitchFirstQueuedMs = -1;
+        internal bool IsDisplaySwitchPending { get { return _displaySwitchPending || _rebindingDesktop; } }
         private string _lastAppliedProfileKey;
         private long _postSwitchGuardUntilMs = -1;
         private Dictionary<string, Point> _expectedSwitchCells;
@@ -800,7 +802,7 @@ namespace DeskFences
             _burstWatchTimer = new Timer { Interval = 8 };
             _burstWatchTimer.Tick += OnBurstWatchTimerTick;
 
-            _displayChangeTimer = new Timer { Interval = 700 };
+            _displayChangeTimer = new Timer { Interval = 350 };
             _displayChangeTimer.Tick += OnDisplayChangeTimerTick;
 
             _interlayerRecoveryTimer = new Timer { Interval = 450 };
@@ -3960,6 +3962,7 @@ namespace DeskFences
                     CloseFenceForms();
                     return;
                 }
+                long swStartMs = displayChanged ? _sessionClock.ElapsedMilliseconds : 0;
                 var icons = _controller.GetAllIcons();
                 if (!_controller.SnapshotComplete)
                 {
@@ -3970,6 +3973,9 @@ namespace DeskFences
                 bool rebuild = hostChanged || missingWindow || _layoutPending;
                 _layoutPending = false;
                 var metrics = _controller.GetGridMetrics(icons);
+                _lastGridMetrics = metrics;
+                _inputSnapshot = icons;
+                _lastItemCount = icons.Count;
                 bool restoredByProfile = false;
                 if (_needsInitialFence)
                 {
@@ -3983,6 +3989,13 @@ namespace DeskFences
                 else
                 {
                     restoredByProfile = ApplyDisplayProfileOnHostRefresh(icons, metrics, displayChanged, rebuild, recreateBackdrops);
+                }
+                if (displayChanged)
+                {
+                    long swDur = _sessionClock.ElapsedMilliseconds - swStartMs;
+                    OpenWinDDiagWindow("DISPLAY_SWITCH", true);
+                    RecordWinDDiag(string.Format("DISPLAY_SWITCH dur={0}ms icons={1} cell={2}x{3} prof={4}",
+                        swDur, icons.Count, metrics.CellWidth, metrics.CellHeight, _lastAppliedProfileKey ?? "?"));
                 }
                 if (_winEventHook == IntPtr.Zero) InstallDesktopWinEventHook();
                 if (restoredByProfile) return;
@@ -4078,12 +4091,18 @@ namespace DeskFences
 
             if (moves.Count > 0 && CanCommitToCurrentDesktop())
             {
+                var knownLivePositions = new Dictionary<string, Point>(icons.Count, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < icons.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(icons[i].Identity))
+                        knownLivePositions[icons[i].Identity] = icons[i].ClientPosition;
+                }
                 _controller.SetListViewRedraw(false);
                 try
                 {
                     if (metrics.SnapToGridEnabled)
                         _controller.SuspendSnapToGrid();
-                    _controller.MoveIconsBatch(moves);
+                    _controller.MoveIconsBatch(moves, metrics, null, knownLivePositions, true);
                     _controller.RestoreSnapToGrid();
                 }
                 finally
@@ -4098,17 +4117,26 @@ namespace DeskFences
                 _knownIconCells[kv.Key] = kv.Value;
             SyncAllFenceAdaptiveBounds(metrics, false);
 
-            // Refresh snapshot after atomic batch move so immediate drags see updated coordinates
-            var postIcons = _controller.GetAllIcons(false);
-            if (_controller.SnapshotComplete)
-            {
-                _inputSnapshot = postIcons;
-                _lastItemCount = postIcons.Count;
-            }
-            else
+            // Fast O(N) position-only snapshot update (~2-3ms, zero COM / zero CreateFile);
+            // falls back to full GetAllIcons only if the desktop item count changed mid-switch.
+            if (moves.Count == 0 || _controller.RefreshSnapshotPositionsInPlace(icons))
             {
                 _inputSnapshot = icons;
                 _lastItemCount = icons.Count;
+            }
+            else
+            {
+                var postIcons = _controller.GetAllIcons(false);
+                if (_controller.SnapshotComplete)
+                {
+                    _inputSnapshot = postIcons;
+                    _lastItemCount = postIcons.Count;
+                }
+                else
+                {
+                    _inputSnapshot = icons;
+                    _lastItemCount = icons.Count;
+                }
             }
             _lastGridMetrics = metrics;
             _lastRawItemSpacing = _controller.GetRawItemSpacing();
@@ -4129,8 +4157,16 @@ namespace DeskFences
         private void ScheduleDebouncedDisplaySwitch()
         {
             if (_exiting || _displayChangeTimer == null) return;
+            long nowMs = _sessionClock != null ? _sessionClock.ElapsedMilliseconds : 0;
+            if (!_displaySwitchPending || _displaySwitchFirstQueuedMs < 0)
+                _displaySwitchFirstQueuedMs = nowMs;
             _displaySwitchPending = true;
+            // Responsive 350ms settle debounce with a 900ms max-wait ceiling so bursty multi-monitor
+            // connect broadcasts never starve desktop re-layout for several seconds!
+            long elapsed = nowMs - _displaySwitchFirstQueuedMs;
+            int nextDelay = elapsed >= 900 ? 60 : Math.Max(120, Math.Min(350, (int)(900 - elapsed)));
             _displayChangeTimer.Stop();
+            _displayChangeTimer.Interval = nextDelay;
             _displayChangeTimer.Start();
         }
 
@@ -4138,6 +4174,7 @@ namespace DeskFences
         {
             if (_displayChangeTimer != null) _displayChangeTimer.Stop();
             _displaySwitchPending = false;
+            _displaySwitchFirstQueuedMs = -1;
             if (_exiting) return;
             RefreshDesktopHostHandles(true);
         }
@@ -4452,8 +4489,9 @@ namespace DeskFences
                 {
                     ScheduleWallpaperCheck(true, 260);
                     // Windows 11 Wallpaper Slideshow fires UserPreferenceCategory.Desktop on EVERY rotation:
-                    // only trigger a display-profile rebind if monitor/work-area topology actually changed!
-                    if (HasDisplayTopologyChanged())
+                    // only trigger a display-profile rebind if monitor/work-area topology actually changed
+                    // and no display switch is already pending!
+                    if (!_displaySwitchPending && HasDisplayTopologyChanged())
                         ScheduleDebouncedDisplaySwitch();
                 });
             }
@@ -4837,6 +4875,19 @@ namespace DeskFences
 
         public DesktopGridMetrics GetGridMetrics()
         {
+            return _controller.GetGridMetrics();
+        }
+
+        /// <summary>
+        /// Zero-full-scan grid metrics accessor for WM_DPICHANGED / OnHandleCreated / layout sync:
+        /// returns cached _lastGridMetrics when valid, avoiding 9x redundant GetAllIcons() storms!
+        /// </summary>
+        internal DesktopGridMetrics GetCachedOrCurrentGridMetrics()
+        {
+            if (_lastGridMetrics.CellWidth > 0 && _lastGridMetrics.CellHeight > 0)
+                return _lastGridMetrics;
+            if (_inputSnapshot != null && _inputSnapshot.Count > 0)
+                return _controller.GetGridMetrics(_inputSnapshot);
             return _controller.GetGridMetrics();
         }
 
@@ -5371,19 +5422,17 @@ namespace DeskFences
                 FenceChromeForm form;
                 if (_forms.TryGetValue(fc.Id, out form) && form != null && !form.IsDisposed)
                 {
-                    form.UpdateDpiScale();
-                    if (recreateBackdrops && !fc.IsWidgetCard)
-                    {
+                    bool needRecreateBd = recreateBackdrops && !fc.IsWidgetCard;
+                    if (needRecreateBd)
                         form.EnsureDesktopOwnership();
-                        form.RecreateBackdropForInterlayer();
-                        form.SendToDesktopBottom();
-                    }
                     else
-                    {
                         form.AttachToDesktopLayer();
-                    }
-                    form.SyncBoundsFromGrid(m);
+                    // Compute target monitor DPI + final bounds FIRST, then recreate backdrop & redraw ONCE
+                    // (eliminates 3x redundant full-resolution QHD/4K optical redraws per card on display switch!).
+                    form.SyncBoundsFromGrid(m, needRecreateBd);
                     form.SetDesktopVisibility(visible);
+                    if (needRecreateBd)
+                        form.SendToDesktopBottom();
                 }
                 else
                 {
@@ -7341,11 +7390,11 @@ namespace DeskFences
             }
 
             bool guardActive = _expectedSwitchCells != null && nowMs <= _postSwitchGuardUntilMs;
-            bool activeTracking = guardActive
-                || _desktopMenu.FenceId != null
+            bool otherActiveTracking = _desktopMenu.FenceId != null
                 || _recentContextPlacements.Count > 0
                 || (!string.IsNullOrEmpty(_externalDropFenceId) && _externalDropMs >= 0 && (nowMs - _externalDropMs) <= 2000)
                 || (!string.IsNullOrEmpty(_recentRightClickFenceId) && _recentRightClickMs >= 0 && (nowMs - _recentRightClickMs) <= 12000);
+            bool activeTracking = guardActive || otherActiveTracking;
             bool needBurstHook = _desktopMenu.FenceId != null
                 || _recentContextPlacements.Count > 0
                 || (!string.IsNullOrEmpty(_externalDropFenceId) && _externalDropMs >= 0 && (nowMs - _externalDropMs) <= 2000)
@@ -7358,14 +7407,16 @@ namespace DeskFences
 
             long driftIntervalMs = desktopFg ? 10000 : 30000;
             bool periodicCheck = (nowMs - _lastFullScanMs) >= driftIntervalMs;
-            if (!_desktopDirty && !activeTracking)
+            if (!_desktopDirty && !otherActiveTracking)
             {
-                if (!periodicCheck) return;
-                // Cheap O(N) position-only probe (~2-4ms, zero COM / zero CreateFile): only run a full
-                // GetAllIcons()+EnforceAllRules scan if spacing changed or at least one icon actually moved!
+                if (!guardActive && !periodicCheck) return;
+                // Cheap O(N) position-only probe (~2ms, zero COM / zero CreateFile): during both steady state
+                // AND the 2.5s post-display-switch guard, ONLY run a full GetAllIcons()+EnforceAllRules scan
+                // if spacing changed or at least one icon actually moved/rebounded!
                 if (!HasPeriodicDesktopDrift())
                 {
-                    _lastFullScanMs = nowMs;
+                    if (!guardActive)
+                        _lastFullScanMs = nowMs;
                     return;
                 }
             }

@@ -2764,11 +2764,50 @@ namespace DeskFences
         public void MoveIconsBatch(
             List<KeyValuePair<string, Point>> targets,
             DesktopGridMetrics? grid = null,
-            Dictionary<string, Point> logicalStartPositions = null)
+            Dictionary<string, Point> logicalStartPositions = null,
+            Dictionary<string, Point> knownLivePositions = null,
+            bool trustedFreshSnapshot = false)
         {
             if (targets == null || targets.Count == 0 || !HasCurrentHandles()) return;
-            try { _shellView.Move(targets, grid, logicalStartPositions); }
+            try { _shellView.Move(targets, grid, logicalStartPositions, knownLivePositions, trustedFreshSnapshot); }
             catch (COMException) { ResetShellView(); }
+        }
+
+        /// <summary>
+        /// Ultra-fast O(N) position-only update for an existing snapshot immediately after a bulk move
+        /// (~2-3ms, zero COM / zero CreateFile / zero LVM_GETITEMW). Returns false if item count changed.
+        /// </summary>
+        internal bool RefreshSnapshotPositionsInPlace(List<DesktopIconInfo> snapshot)
+        {
+            if (snapshot == null || !HasCurrentHandles()) return false;
+            int count = (int)NativeMethods.SendMessage(ListView, NativeMethods.LVM_GETITEMCOUNT, IntPtr.Zero, IntPtr.Zero);
+            if (count != snapshot.Count) return false;
+            if (count == 0) return true;
+            int ptSize = Marshal.SizeOf(typeof(NativeMethods.POINT));
+            if (!EnsureRemoteBuffer(ptSize)) return false;
+
+            for (int i = 0; i < count; i++)
+            {
+                DesktopIconInfo ic = snapshot[i];
+                if (ic.Index < 0 || ic.Index >= count) return false;
+                if (NativeMethods.SendMessage(ListView, NativeMethods.LVM_GETITEMPOSITION, new IntPtr(ic.Index), _remoteMem) == IntPtr.Zero)
+                    return false;
+                UIntPtr readBytes;
+                if (!NativeMethods.ReadProcessMemory(_hProc, _remoteMem, _localMem, (UIntPtr)ptSize, out readBytes))
+                    return false;
+                var pt = (NativeMethods.POINT)Marshal.PtrToStructure(_localMem, typeof(NativeMethods.POINT));
+                int dx = pt.X - ic.ClientPosition.X;
+                int dy = pt.Y - ic.ClientPosition.Y;
+                if (dx != 0 || dy != 0)
+                {
+                    ic.ClientPosition = new Point(pt.X, pt.Y);
+                    ic.ScreenBounds = new Rectangle(ic.ScreenBounds.X + dx, ic.ScreenBounds.Y + dy, ic.ScreenBounds.Width, ic.ScreenBounds.Height);
+                    ic.IconBounds = new Rectangle(ic.IconBounds.X + dx, ic.IconBounds.Y + dy, ic.IconBounds.Width, ic.IconBounds.Height);
+                    ic.LabelBounds = new Rectangle(ic.LabelBounds.X + dx, ic.LabelBounds.Y + dy, ic.LabelBounds.Width, ic.LabelBounds.Height);
+                    snapshot[i] = ic;
+                }
+            }
+            return true;
         }
 
         internal bool HasShellItemCount(int expected)

@@ -4570,6 +4570,128 @@ namespace DeskFences
             }
         }
 
+        private static void CheckLargeScreenScalingAndDisplaySwitchPerf()
+        {
+            // 1. Widget typography & UI scaling: compact/laptop cards remain 1.0x unchanged, while QHD large-screen cards scale cleanly!
+            float compactCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 260, 220), 1f, CardKinds.Calendar);
+            float laptopSplitCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 440, 240), 1f, CardKinds.Calendar);
+            float qhdCalScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 940, 510), 1f, CardKinds.Calendar);
+            float qhdTodoScale = DesktopWidgetRenderer.ComputeWidgetUiScale(new Rectangle(0, 0, 620, 420), 1f, CardKinds.Todo);
+            Check(Math.Abs(compactCalScale - 1.0f) < 0.001f && Math.Abs(laptopSplitCalScale - 1.0f) < 0.001f,
+                string.Format("Compact/laptop widget cards must remain 1.0x unchanged (got {0:F2}, {1:F2}).", compactCalScale, laptopSplitCalScale));
+            Check(qhdCalScale >= 1.40f && qhdCalScale <= 1.60f,
+                string.Format("QHD 940x510 Calendar card at 100% DPI must scale smoothly to ~1.40-1.60x (got {0:F2}).", qhdCalScale));
+            Check(qhdTodoScale >= 1.30f && qhdTodoScale <= 1.60f,
+                string.Format("QHD 620x420 Todo card at 100% DPI must scale smoothly to ~1.30-1.60x (got {0:F2}).", qhdTodoScale));
+
+            // Render actual QHD 940x510 Calendar & 640x420 Note and confirm split layout, hit regions, and scaled NoteFontPx!
+            var theme = FenceTheme.Resolve("acrylic_light");
+            var calCfg = new FenceConfig { Id = "qhd_cal", Title = "日历", CardKind = CardKinds.Calendar, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            var calSt = new WidgetRuntimeState();
+            Rectangle qhdCalBody = new Rectangle(0, 0, 940, 510);
+            using (var bmp = new Bitmap(940, 510, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                DesktopWidgetRenderer.DrawWidgetBody(g, calCfg, qhdCalBody, theme, 1f, calSt);
+            }
+            Check(calSt.LastUiScale >= 1.40f, "Rendered QHD Calendar must record scaled LastUiScale >= 1.40.");
+            Check(!calSt.CalendarAgendaRect.IsEmpty && calSt.CalendarAgendaRect.Left >= 400,
+                "QHD 940x510 Calendar must stay in wide split layout (agenda on right half) even with scaled typography.");
+            Check(calSt.HitRegions.Count(h => h.Action == "cal_day") == 42,
+                "QHD Calendar must register all 42 day hit cells cleanly.");
+
+            var noteCfg = new FenceConfig { Id = "qhd_note", Title = "便签", CardKind = CardKinds.Note, ThemeId = "acrylic_light", GlassOpacityPercent = 55 };
+            noteCfg.EnsureWidgetData().NoteText = "大屏便签字体清晰度测试";
+            var noteSt = new WidgetRuntimeState();
+            using (var bmp = new Bitmap(640, 420, PixelFormat.Format32bppPArgb))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                DesktopWidgetRenderer.DrawWidgetBody(g, noteCfg, new Rectangle(0, 0, 640, 420), theme, 1f, noteSt);
+            }
+            Check(noteSt.NoteFontPx >= 17.0f,
+                string.Format("QHD 640x420 Note card must scale NoteFontPx >= 17px for crisp readability (got {0:F1}px).", noteSt.NoteFontPx));
+
+            // 2. Header typography scaling: 1080p stays 1.0x, 2560x1440 @ 100% gets subtle boost, QHD widget gets harmonious header boost
+            float fhdHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 1920, 1040), new Rectangle(0, 0, 420, 280), false);
+            float qhdFenceHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 2560, 1392), new Rectangle(0, 0, 650, 480), false);
+            float qhdWidgetHdr = FenceChromeForm.ComputeHeaderTypographyScale(1f, new Rectangle(0, 0, 2560, 1392), new Rectangle(0, 0, 950, 560), true);
+            Check(Math.Abs(fhdHdr - 1.0f) < 0.001f, "1920x1080 header typography scale must stay 1.0x.");
+            Check(qhdFenceHdr >= 1.10f && qhdFenceHdr <= 1.20f,
+                string.Format("2560x1440 @ 100% fence header must receive subtle 1.10-1.20x boost (got {0:F2}).", qhdFenceHdr));
+            Check(qhdWidgetHdr >= 1.20f && qhdWidgetHdr <= 1.32f,
+                string.Format("2560x1440 large 950x560 widget header must harmonize at 1.20-1.32x (got {0:F2}).", qhdWidgetHdr));
+
+            int qhdHh;
+            var qhdMetrics = new DesktopGridMetrics { CellWidth = 75, CellHeight = 98, OriginX = 2, OriginY = 2 };
+            FenceChromeForm.ComputeGridBounds(19, 7, 14, 7, qhdMetrics, 1f, new Rectangle(0, 0, 2560, 1392), out qhdHh, false, false);
+            Check(qhdHh >= 38 && (13.5f * qhdWidgetHdr) <= qhdHh - 14f,
+                string.Format("2560x1440 scaled header title ({0:F1}px) must sit comfortably inside header bar ({1}px).", 13.5f * qhdWidgetHdr, qhdHh));
+
+            // 3. Parallel hoisted RenderCardSlice fast-path on QHD 950x560 Win11Acrylic card (must be fast & pixel-valid!)
+            using (var wp = new Bitmap(1280, 720, PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(wp))
+                using (var br = new System.Drawing.Drawing2D.LinearGradientBrush(new Rectangle(0, 0, 1280, 720), Color.FromArgb(255, 42, 118, 178), Color.FromArgb(255, 224, 172, 120), 35f))
+                    g.FillRectangle(br, 0, 0, 1280, 720);
+                var surf = LiquidGlassOpticalEngine.BuildSurfaceFromBitmap(wp, new Rectangle(0, 0, 2560, 1440));
+                Check(surf != null, "QHD optical surface must build cleanly.");
+                // Warm JIT once, then measure 1:1 950x560 Win11Acrylic render
+                using (var warm = LiquidGlassOpticalEngine.RenderCardSlice(surf, new Rectangle(1500, 720, 950, 560), new Rectangle(0, 48, 950, 512), 14, theme, 55, 1f, false, false, 1, false))
+                {
+                    Check(warm != null && warm.Width == 950 && warm.Height == 512, "Fast-path RenderCardSlice must produce exact 1:1 dimensions.");
+                }
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                using (var slice = LiquidGlassOpticalEngine.RenderCardSlice(surf, new Rectangle(1500, 720, 950, 560), new Rectangle(0, 48, 950, 512), 14, theme, 55, 1f, false, false, 1, false))
+                {
+                    sw.Stop();
+                    Check(slice != null, "Measured fast-path slice must succeed.");
+                    Color midPx = slice.GetPixel(475, 256);
+                    Check(midPx.A > 100 && (midPx.R + midPx.G + midPx.B) > 60,
+                        string.Format("Fast-path Win11Acrylic slice must produce valid luminous premultiplied pixels (got ARGB={0},{1},{2},{3}).", midPx.A, midPx.R, midPx.G, midPx.B));
+                    Check(sw.ElapsedMilliseconds < 120,
+                        string.Format("Parallel hoisted 950x560 Win11Acrylic 1:1 render must complete rapidly (<120ms, got {0}ms).", sw.ElapsedMilliseconds));
+                }
+            }
+
+            // 4. Zero-FullScan GetCachedOrCurrentGridMetrics & RefreshSnapshotPositionsInPlace
+            using (var host = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, Bounds = new Rectangle(0, 0, 400, 300) })
+            using (var dv = new Panel { Bounds = new Rectangle(0, 0, 400, 300) })
+            using (var lv = new ListView { Bounds = new Rectangle(0, 0, 400, 300), View = View.LargeIcon })
+            {
+                dv.Controls.Add(lv);
+                host.Controls.Add(dv);
+                lv.Items.Add(new ListViewItem("A") { Position = new Point(10, 10) });
+                lv.Items.Add(new ListViewItem("B") { Position = new Point(90, 10) });
+                host.Show();
+                Application.DoEvents();
+
+                var ctrl = new DesktopIconController();
+                Check(ctrl.BindHandles(host.Handle, dv.Handle, lv.Handle), "Mock desktop hierarchy must bind cleanly.");
+                Point initPos0 = lv.Items[0].Position;
+                Point initPos1 = lv.Items[1].Position;
+                var snap = new List<DesktopIconInfo>
+                {
+                    new DesktopIconInfo { Index = 0, Identity = "idA", ClientPosition = initPos0, ScreenBounds = new Rectangle(initPos0.X, initPos0.Y, 70, 90) },
+                    new DesktopIconInfo { Index = 1, Identity = "idB", ClientPosition = initPos1, ScreenBounds = new Rectangle(initPos1.X, initPos1.Y, 70, 90) }
+                };
+                lv.Items[0].Position = new Point(170, 110);
+                Application.DoEvents();
+                Point movedPos0 = lv.Items[0].Position;
+                int scansBefore = ctrl.FullScanCount;
+                Check(ctrl.RefreshSnapshotPositionsInPlace(snap), "RefreshSnapshotPositionsInPlace must succeed when item count matches.");
+                Check(ctrl.FullScanCount == scansBefore, "RefreshSnapshotPositionsInPlace must perform ZERO full GetAllIcons scans.");
+                Check(snap[0].ClientPosition == movedPos0 && snap[0].ScreenBounds.X == movedPos0.X && snap[0].ScreenBounds.Y == movedPos0.Y,
+                    "RefreshSnapshotPositionsInPlace must update both ClientPosition and ScreenBounds in-place.");
+
+                var mgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+                typeof(FenceManager).GetField("_controller", Instance).SetValue(mgr, ctrl);
+                typeof(FenceManager).GetField("_lastGridMetrics", Instance).SetValue(mgr, qhdMetrics);
+                var cached = mgr.GetCachedOrCurrentGridMetrics();
+                Check(cached.CellWidth == 75 && cached.CellHeight == 98 && ctrl.FullScanCount == scansBefore,
+                    "GetCachedOrCurrentGridMetrics must return cached metrics with ZERO GetAllIcons() scans.");
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -4587,6 +4709,7 @@ namespace DeskFences
             CheckNativeDesktopIsolationAndDisplayProfile(dir);
             CheckWallpaperAutoSyncAndAtomicRefresh(dir);
             CheckSettingsWindowAndStreamlinedTray(dir);
+            CheckLargeScreenScalingAndDisplaySwitchPerf();
         }
     }
 }

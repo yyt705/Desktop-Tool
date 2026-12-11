@@ -118,6 +118,7 @@ namespace DeskFences
         public Rectangle NoteBoxRect;
         public Rectangle NoteTextRect;
         public float NoteFontPx = 12.8f;
+        public float LastUiScale = 1f;
         public Color NoteEditBgColor = Color.White;
         public bool IsEditingNote;
         public int NoteEditClosedAtTick;
@@ -1250,6 +1251,44 @@ namespace DeskFences
             }
         }
 
+        /// <summary>
+        /// Computes a smooth, card-proportion-aware typography &amp; UI scale so widget cards on large
+        /// external monitors (e.g. 2560x1440 @ 100% DPI where a 14x7 Calendar card is ~940x510 px)
+        /// render crisp, well-proportioned fonts &amp; controls instead of tiny 10-12px laptop labels,
+        /// while staying 100% identical to raw dpiScale on normal/compact laptop cards.
+        /// </summary>
+        internal static float ComputeWidgetUiScale(Rectangle bodyRect, float dpi, string cardKind)
+        {
+            float d = Math.Max(1f, dpi);
+            if (bodyRect.Width <= 0 || bodyRect.Height <= 0) return d;
+            float wDip = bodyRect.Width / d;
+            float hDip = bodyRect.Height / d;
+            string normKind = CardKinds.Normalize(cardKind);
+            float refW, refH;
+            if (normKind == CardKinds.Calendar)
+            {
+                bool isSplit = wDip >= 385f && hDip >= 165f;
+                refW = isSplit ? 460f : 340f;
+                refH = isSplit ? 260f : 300f;
+            }
+            else
+            {
+                refW = 340f;
+                refH = 250f;
+            }
+            float rw = wDip / refW;
+            float rh = hDip / refH;
+            float minR = Math.Min(rw, rh);
+            if (minR <= 1.08f) return d;
+            float geoR = (float)Math.Sqrt(rw * rh);
+            float ratio = Math.Min(minR * 1.15f, 0.70f * minR + 0.30f * geoR);
+            float boost = 1f + Math.Min(0.60f, (float)Math.Pow(ratio - 1.08f, 0.78) * 0.50f);
+            // Guarantee boosted scale NEVER causes layout breakpoints (splitLayout, compactW, heroWDip) to regress!
+            float safeMaxBoost = Math.Max(1f, minR * 0.96f);
+            boost = Math.Min(boost, safeMaxBoost);
+            return d * Math.Max(1f, Math.Min(1.60f, boost));
+        }
+
         public static void DrawWidgetBody(
             Graphics g,
             FenceConfig cfg,
@@ -1266,16 +1305,19 @@ namespace DeskFences
             state.CalendarAgendaRect = Rectangle.Empty;
             if (bodyRect.Width < 36 || bodyRect.Height < 36) return;
 
+            float uiScale = ComputeWidgetUiScale(bodyRect, dpi, cfg.CardKind);
+            state.LastUiScale = uiScale;
+
             var data = cfg.EnsureWidgetData();
-            bool ultraCompactW = bodyRect.Width < (int)Math.Round(110 * dpi);
-            bool compactW = !ultraCompactW && bodyRect.Width < (int)Math.Round(165 * dpi);
-            bool compactH = bodyRect.Height < (int)Math.Round(140 * dpi);
+            bool ultraCompactW = bodyRect.Width < (int)Math.Round(110 * uiScale);
+            bool compactW = !ultraCompactW && bodyRect.Width < (int)Math.Round(165 * uiScale);
+            bool compactH = bodyRect.Height < (int)Math.Round(140 * uiScale);
             int padX = ultraCompactW
-                ? Math.Max(4, (int)Math.Round(4 * dpi))
-                : (compactW ? Math.Max(6, (int)Math.Round(7 * dpi)) : Math.Max(10, (int)Math.Round(12 * dpi)));
-            int padTop = compactH ? Math.Max(5, (int)Math.Round(6 * dpi)) : Math.Max(7, (int)Math.Round(9 * dpi));
-            int brutalExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(2, (int)Math.Round(2.5f * dpi)) : 0;
-            int padBottom = (compactH ? Math.Max(7, (int)Math.Round(8 * dpi)) : Math.Max(10, (int)Math.Round(12 * dpi))) + brutalExtra;
+                ? Math.Max(4, (int)Math.Round(4 * uiScale))
+                : (compactW ? Math.Max(6, (int)Math.Round(7 * uiScale)) : Math.Max(10, (int)Math.Round(12 * uiScale)));
+            int padTop = compactH ? Math.Max(5, (int)Math.Round(6 * uiScale)) : Math.Max(7, (int)Math.Round(9 * uiScale));
+            int brutalExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(2, (int)Math.Round(2.5f * uiScale)) : 0;
+            int padBottom = (compactH ? Math.Max(7, (int)Math.Round(8 * uiScale)) : Math.Max(10, (int)Math.Round(12 * uiScale))) + brutalExtra;
             Rectangle content = new Rectangle(
                 bodyRect.X + padX,
                 bodyRect.Y + padTop,
@@ -1289,22 +1331,22 @@ namespace DeskFences
                 switch (CardKinds.Normalize(cfg.CardKind))
                 {
                     case CardKinds.Calendar:
-                        DrawCalendar(g, data, content, theme, dpi, state, allFences, widgetStore);
+                        DrawCalendar(g, data, content, theme, uiScale, state, allFences, widgetStore);
                         break;
                     case CardKinds.Todo:
-                        DrawTodo(g, data, content, theme, dpi, state);
+                        DrawTodo(g, data, content, theme, uiScale, state);
                         break;
                     case CardKinds.Note:
-                        DrawNote(g, data, content, theme, dpi, state);
+                        DrawNote(g, data, content, theme, uiScale, state);
                         break;
                     case CardKinds.Clock:
-                        DrawClock(g, data, content, theme, dpi, state);
+                        DrawClock(g, data, content, theme, uiScale, state);
                         break;
                     case CardKinds.Countdown:
-                        DrawCountdown(g, data, content, theme, dpi, state);
+                        DrawCountdown(g, data, content, theme, uiScale, state);
                         break;
                     case CardKinds.SysMon:
-                        DrawSysMon(g, content, theme, dpi, state);
+                        DrawSysMon(g, content, theme, uiScale, state);
                         break;
                 }
             }

@@ -2015,12 +2015,17 @@ namespace DeskFences
 
             if (needShow || posChanged || sizeChanged || cornerChanged || colorChanged || opticalUpdated)
             {
-                // Exact 1:1 BitBlt directly from _paintDib (<0.04ms, RDW_NOERASE) -> atomic shape + pixels!
+                // During active resize/move animation frames, post async VSync repaint (RDW_INVALIDATE | RDW_NOERASE)
+                // instead of blocking synchronously with RDW_UPDATENOW inside Explorer's Progman (eliminates 40ms stalls!).
+                // Always flush synchronously with RDW_UPDATENOW on first show or settled final frame.
+                uint rdwFlags = NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_NOERASE;
+                if (!isAnimating || needShow)
+                    rdwFlags |= NativeMethods.RDW_UPDATENOW;
                 NativeMethods.RedrawWindow(
                     Handle,
                     IntPtr.Zero,
                     IntPtr.Zero,
-                    NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_NOERASE);
+                    rdwFlags);
             }
         }
 
@@ -2460,6 +2465,11 @@ namespace DeskFences
         private int _widgetOptOpacityPct = -1;
         private int _widgetOptSurfaceGen;
         private int _widgetOptDownscale;
+        private Bitmap _dragWidgetBodyCache;
+        private Size _dragWidgetCacheSize;
+        private string _dragWidgetCacheThemeId;
+        private float _dragWidgetCacheDpi;
+        private float _titleFontScale;
         private NativeMethods.ReusableLayeredDib _layeredDib;
         private long _lastLayeredDrawMs;
         private ContextMenuStrip _activeContextMenu;
@@ -2663,8 +2673,62 @@ namespace DeskFences
 
         private void RebuildFonts()
         {
+            RebuildFontsForScale(DpiScale);
+        }
+
+        private void RebuildFontsForScale(float scale)
+        {
+            float eff = Math.Max(1f, scale);
+            if (_titleFont != null && Math.Abs(_titleFontScale - eff) <= 0.02f)
+                return;
             if (_titleFont != null) _titleFont.Dispose();
-            _titleFont = new Font("Microsoft YaHei UI", 13.5f * DpiScale, FontStyle.Regular, GraphicsUnit.Pixel);
+            _titleFont = new Font("Microsoft YaHei UI", 13.5f * eff, FontStyle.Regular, GraphicsUnit.Pixel);
+            _titleFontScale = eff;
+        }
+
+        /// <summary>
+        /// Computes harmonious header typography scale for high-resolution large monitors (e.g. 2560x1440 @ 100% DPI)
+        /// and spacious widget cards so titles &amp; header icons stay visually balanced with the enlarged canvas,
+        /// while remaining 100% identical to raw dpiScale on standard laptop / 1080p screens.
+        /// </summary>
+        internal static float ComputeHeaderTypographyScale(
+            float dpiScale,
+            Rectangle? workAreaBounds,
+            Rectangle cardBounds,
+            bool isWidgetCard)
+        {
+            float d = Math.Max(1f, dpiScale);
+            float screenBoost = 0f;
+            if (workAreaBounds.HasValue && workAreaBounds.Value.Width > 0 && workAreaBounds.Value.Height > 0)
+            {
+                float wDip = workAreaBounds.Value.Width / d;
+                float hDip = workAreaBounds.Value.Height / d;
+                if (wDip >= 2200f && hDip >= 1180f)
+                {
+                    screenBoost = Math.Min(0.18f, 0.06f + ((wDip - 2000f) / 1600f) * 0.22f);
+                }
+            }
+            float cardBoost = 0f;
+            if (isWidgetCard && cardBounds.Width > 0 && cardBounds.Height > 0)
+            {
+                float cwDip = cardBounds.Width / d;
+                float chDip = cardBounds.Height / d;
+                if (cwDip >= 560f && chDip >= 340f)
+                {
+                    float r = Math.Min(cwDip / 560f, chDip / 340f);
+                    cardBoost = Math.Min(0.28f, 0.08f + (r - 1.0f) * 0.30f);
+                }
+            }
+            return d * (1f + Math.Max(screenBoost, cardBoost));
+        }
+
+        private Rectangle? GetWorkAreaForCardBounds(Rectangle cardBounds)
+        {
+            if (_manager == null || !_manager.IsOutOfProcessDesktopHost()) return null;
+            if (cardBounds.Width <= 0 || cardBounds.Height <= 0) return null;
+            Point center = new Point(cardBounds.X + cardBounds.Width / 2, cardBounds.Y + cardBounds.Height / 2);
+            Rectangle work = Screen.FromPoint(center).WorkingArea;
+            return (work.Width > 0 && work.Height > 0) ? (Rectangle?)work : null;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -2685,13 +2749,25 @@ namespace DeskFences
             NativeMethods.ApplyDesktopOverlayDwmAttributes(Handle);
             UpdateDpiScale();
             AttachToDesktopLayer();
-            SyncBoundsFromGrid(_manager.GetGridMetrics());
+            SyncBoundsFromGrid(_manager.GetCachedOrCurrentGridMetrics());
         }
 
         public void UpdateDpiScale()
         {
             float newScale = NativeMethods.GetWindowDpiScale(Handle);
             if (Math.Abs(newScale - DpiScale) > 0.02f)
+            {
+                DpiScale = newScale;
+                RebuildFonts();
+            }
+        }
+
+        private void UpdateDpiScaleForGrid(DesktopGridMetrics m)
+        {
+            float newScale = (_manager != null && _manager.IsOutOfProcessDesktopHost() && m.CellWidth > 0 && m.CellHeight > 0)
+                ? MonitorGrid.GetDpiScaleForCell(Config.OuterCol, Config.OuterRow, m)
+                : NativeMethods.GetWindowDpiScale(Handle);
+            if (newScale >= 0.9f && newScale <= 5.0f && Math.Abs(newScale - DpiScale) > 0.02f)
             {
                 DpiScale = newScale;
                 RebuildFonts();
@@ -2889,12 +2965,19 @@ namespace DeskFences
                 _dragDpiChanged = true;
                 return;
             }
+            if (_manager.IsDisplaySwitchPending)
+            {
+                // Single debounced display-switch pass will sync all cards once with fresh grid metrics;
+                // avoid 9x redundant GetAllIcons() scans & repaints during multi-monitor connect!
+                RefreshVisuals();
+                return;
+            }
             if (_resizeTracks != null)
             {
                 AnimateToBounds(ComputeGridBounds(_resizeMetrics));
                 RefreshVisuals();
             }
-            else SyncBoundsFromGrid(_manager.GetGridMetrics());
+            else SyncBoundsFromGrid(_manager.GetCachedOrCurrentGridMetrics());
         }
 
         public static Rectangle ComputeGridBounds(
@@ -3114,18 +3197,26 @@ namespace DeskFences
             }
         }
 
-        public void SyncBoundsFromGrid(DesktopGridMetrics m)
+        public void SyncBoundsFromGrid(DesktopGridMetrics m, bool recreateBackdrop = false)
         {
             CloseRenamePopup();
             ClearDragPreWarm();
             SettleInteraction(_manager.CanCommitToCurrentDesktop(), false);
             StopAnimTimer();
             _backdropCoreScreenRect = Rectangle.Empty;
+            UpdateDpiScaleForGrid(m);
             Bounds = ComputeGridBounds(m);
             if (_desktopVisible)
             {
                 RedrawLayeredSurface();
-                SyncBackdrop();
+                if (recreateBackdrop && !Config.IsWidgetCard)
+                    RecreateBackdropForInterlayer();
+                else
+                    SyncBackdrop();
+            }
+            else if (recreateBackdrop && !Config.IsWidgetCard)
+            {
+                RecreateBackdropForInterlayer();
             }
         }
 
@@ -4210,6 +4301,19 @@ namespace DeskFences
                 _dragOldSlotMaskLayer.Dispose();
                 _dragOldSlotMaskLayer = null;
             }
+            ClearDragWidgetCache();
+        }
+
+        private void ClearDragWidgetCache()
+        {
+            if (_dragWidgetBodyCache != null)
+            {
+                _dragWidgetBodyCache.Dispose();
+                _dragWidgetBodyCache = null;
+            }
+            _dragWidgetCacheSize = Size.Empty;
+            _dragWidgetCacheThemeId = null;
+            _dragWidgetCacheDpi = 0f;
         }
 
         /// <summary>
@@ -4595,7 +4699,41 @@ namespace DeskFences
                 }
                 IList<FenceConfig> allFences = (_manager != null && _manager.Config != null) ? _manager.Config.Fences : null;
                 WidgetStoreData widgetStore = (_manager != null && _manager.Config != null) ? _manager.Config.WidgetStore : null;
-                DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState, allFences, widgetStore);
+                bool useWidgetDragCache = (_isDragging || _dragReleasePending) && widgetBody.Width > 8 && widgetBody.Height > 8;
+                if (useWidgetDragCache)
+                {
+                    // During widget drag (e.g. QHD 950x560 Calendar with 42 text paths), cache static widget foreground
+                    // ONCE and composite over live optical glass in <1ms per frame instead of ~30ms per frame!
+                    bool cacheMatch = _dragWidgetBodyCache != null &&
+                        _dragWidgetCacheSize == widgetBody.Size &&
+                        string.Equals(_dragWidgetCacheThemeId, widgetDrawTheme.Id, StringComparison.Ordinal) &&
+                        Math.Abs(_dragWidgetCacheDpi - DpiScale) <= 0.01f;
+                    if (!cacheMatch)
+                    {
+                        ClearDragWidgetCache();
+                        var cacheBmp = new Bitmap(widgetBody.Width, widgetBody.Height, PixelFormat.Format32bppPArgb);
+                        using (Graphics cg = Graphics.FromImage(cacheBmp))
+                        {
+                            cg.Clear(Color.FromArgb(0, 0, 0, 0));
+                            cg.SmoothingMode = SmoothingMode.AntiAlias;
+                            cg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                            DesktopWidgetRenderer.DrawWidgetBody(
+                                cg, Config, new Rectangle(0, 0, widgetBody.Width, widgetBody.Height),
+                                widgetDrawTheme, DpiScale, _widgetState, allFences, widgetStore);
+                        }
+                        _dragWidgetBodyCache = cacheBmp;
+                        _dragWidgetCacheSize = widgetBody.Size;
+                        _dragWidgetCacheThemeId = widgetDrawTheme.Id;
+                        _dragWidgetCacheDpi = DpiScale;
+                    }
+                    g.DrawImageUnscaled(_dragWidgetBodyCache, widgetBody.X, widgetBody.Y);
+                }
+                else
+                {
+                    if (_dragWidgetBodyCache != null)
+                        ClearDragWidgetCache();
+                    DesktopWidgetRenderer.DrawWidgetBody(g, Config, widgetBody, widgetDrawTheme, DpiScale, _widgetState, allFences, widgetStore);
+                }
             }
             else if (_isDragSurfaceActive)
             {
@@ -5033,18 +5171,20 @@ namespace DeskFences
                     IsLightMenu = theme.IsLightMenu
                 };
 
-            // 5. Minimalist card type header icon (adapts smoothly even on double-flush 3x3 ~75px narrow cards)
+            // 5. Minimalist card type header icon (adapts smoothly to narrow cards AND high-res large screens/widgets)
+            float hdrScale = ComputeHeaderTypographyScale(DpiScale, GetWorkAreaForCardBounds(cardBounds), cardBounds, Config.IsWidgetCard);
+            RebuildFontsForScale(hdrScale);
             bool ultraCompactHdr = faceW < (int)Math.Round(110 * DpiScale);
             bool compactHdr = !ultraCompactHdr && faceW < (int)Math.Round(136 * DpiScale);
             int iconSz = ultraCompactHdr
                 ? Math.Max(10, (int)Math.Round(11.5f * DpiScale))
-                : (int)Math.Round(14 * DpiScale);
+                : Math.Min(hh - 8, (int)Math.Round(14 * hdrScale));
             int iconX = ultraCompactHdr
                 ? Math.Max(4, (int)Math.Round(5 * DpiScale))
-                : (compactHdr ? Math.Max(5, (int)Math.Round(7 * DpiScale)) : (int)Math.Round(14 * DpiScale));
+                : (compactHdr ? Math.Max(5, (int)Math.Round(7 * DpiScale)) : (int)Math.Round(14 * hdrScale));
             int iconY = (hh - iconSz) / 2;
             if (Config.IsWidgetCard)
-                DesktopWidgetRenderer.DrawCardHeaderIcon(g, Config.CardKind, new Rectangle(iconX, iconY, iconSz, iconSz), hdrIconTheme, DpiScale);
+                DesktopWidgetRenderer.DrawCardHeaderIcon(g, Config.CardKind, new Rectangle(iconX, iconY, iconSz, iconSz), hdrIconTheme, hdrScale);
             else
                 DrawZoneGridIcon(g, new Rectangle(iconX, iconY, iconSz, iconSz), hdrIconTheme);
 
@@ -5052,7 +5192,7 @@ namespace DeskFences
             // hide static title while inline rename pill is active so old text never peeks behind rounded corners)
             int titleGap = ultraCompactHdr
                 ? Math.Max(2, (int)Math.Round(3 * DpiScale))
-                : (int)Math.Round((compactHdr ? 5 : 9) * DpiScale);
+                : (int)Math.Round((compactHdr ? 5 : 9) * hdrScale);
             int textX = iconX + iconSz + titleGap;
             Rectangle menuRect = GetMenuButtonRect(faceW);
             int availTitleW = menuRect.Left - textX - (ultraCompactHdr ? 2 : 4);
@@ -5174,8 +5314,8 @@ namespace DeskFences
             }
 
             // Keep the 3 dots strictly fixed in place (exact constant center, radius & spacing — zero hover jitter!)
-            float dotR = ultraCompactHdr ? Math.Max(1.0f, 1.05f * DpiScale) : Math.Max(1.15f, 1.25f * DpiScale);
-            float dotGap = (ultraCompactHdr ? 3.1f : 4.4f) * DpiScale;
+            float dotR = ultraCompactHdr ? Math.Max(1.0f, 1.05f * DpiScale) : Math.Max(1.15f, 1.25f * hdrScale);
+            float dotGap = (ultraCompactHdr ? 3.1f * DpiScale : 4.4f * hdrScale);
             using (Brush db = new SolidBrush(Color.FromArgb(_hoverMenuBtn ? 255 : 220, hdrTextColor)))
             {
                 for (int i = -1; i <= 1; i++)

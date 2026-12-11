@@ -422,23 +422,33 @@ namespace DeskFences
         internal void Move(
             List<KeyValuePair<string, Point>> moves,
             DesktopGridMetrics? grid = null,
-            Dictionary<string, Point> logicalStartPositions = null)
+            Dictionary<string, Point> logicalStartPositions = null,
+            Dictionary<string, Point> knownLivePositions = null,
+            bool trustedFreshSnapshot = false)
         {
             if (moves == null || moves.Count == 0 || _view == null) return;
             var toSend = moves;
             if (moves.Count > 1)
             {
-                var live = new Dictionary<string, Point>(moves.Count, StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < moves.Count; i++)
+                Dictionary<string, Point> live;
+                if (knownLivePositions != null && knownLivePositions.Count > 0)
                 {
-                    Point p;
-                    if (ReadPosition(moves[i].Key, out p, false))
-                        live[moves[i].Key] = p;
+                    live = knownLivePositions;
+                }
+                else
+                {
+                    live = new Dictionary<string, Point>(moves.Count, StringComparer.OrdinalIgnoreCase);
+                    for (int i = 0; i < moves.Count; i++)
+                    {
+                        Point p;
+                        if (ReadPosition(moves[i].Key, out p, false))
+                            live[moves[i].Key] = p;
+                    }
                 }
                 toSend = OrderMovesCollisionFree(moves, live, grid, logicalStartPositions);
             }
             bool dispatched;
-            PositionItems(toSend, null, false, out dispatched);
+            PositionItems(toSend, null, false, out dispatched, trustedFreshSnapshot);
 
             // Self-healing verification for multi-icon moves (handles rare cyclic swaps or transient CDefView bounces):
             // now that every vacated slot is free, re-dispatching only mismatched items lands 100% accurately.
@@ -466,12 +476,17 @@ namespace DeskFences
                     if (repair == null || repair.Count == 0) break;
                     var orderedRepair = OrderMovesCollisionFree(repair, repairLive, g);
                     bool sent;
-                    PositionItems(orderedRepair, null, false, out sent);
+                    PositionItems(orderedRepair, null, false, out sent, trustedFreshSnapshot);
                 }
             }
         }
 
-        private bool PositionItems(List<KeyValuePair<string, Point>> moves, Func<bool> current, bool requireAll, out bool dispatched)
+        private bool PositionItems(
+            List<KeyValuePair<string, Point>> moves,
+            Func<bool> current,
+            bool requireAll,
+            out bool dispatched,
+            bool skipDiskIdentityCheck = false)
         {
             dispatched = false;
             if (_view == null || moves.Count == 0) return false;
@@ -485,7 +500,9 @@ namespace DeskFences
                     Entry entry;
                     // A path-backed child PIDL can resolve to a replacement file
                     // before the next desktop notification or animation frame.
-                    if (!_items.TryGetValue(move.Key, out entry) || !SameItem(move.Key, entry))
+                    // When called immediately after a fresh same-turn GetAllIcons() snapshot (display switch restore),
+                    // skip redundant synchronous CreateFile() disk checks across 100+ files to avoid AV minifilter stalls.
+                    if (!_items.TryGetValue(move.Key, out entry) || (!skipDiskIdentityCheck && !SameItem(move.Key, entry)))
                     {
                         if (requireAll) return false;
                         continue;
