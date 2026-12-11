@@ -712,10 +712,12 @@ namespace DeskFences
             private IntPtr _bits;
             private int _capW;
             private int _capH;
+            private int _reallocCount;
             private bool _disposed;
 
             public int CapacityWidth { get { return _capW; } }
             public int CapacityHeight { get { return _capH; } }
+            public int ReallocCount { get { return _reallocCount; } }
             public IntPtr MemDc { get { return _memDc; } }
             public IntPtr Bits { get { return _bits; } }
             public bool IsReady { get { return !_disposed && _memDc != IntPtr.Zero && _hBitmap != IntPtr.Zero && _bits != IntPtr.Zero; } }
@@ -764,6 +766,7 @@ namespace DeskFences
                     }
                     _capW = nextW;
                     _capH = nextH;
+                    _reallocCount++;
                     return true;
                 }
                 finally
@@ -794,10 +797,9 @@ namespace DeskFences
                 return Color.FromArgb(a, r, g, b);
             }
 
-            public bool DrawAndPresent(IntPtr hwnd, int x, int y, int width, int height, Action<Graphics> drawAction)
+            public bool Present(IntPtr hwnd, int x, int y, int width, int height)
             {
-                if (hwnd == IntPtr.Zero || width <= 0 || height <= 0) return false;
-                if (!Draw(width, height, drawAction)) return false;
+                if (hwnd == IntPtr.Zero || width <= 0 || height <= 0 || !IsReady) return false;
 
                 IntPtr screenDc = GetDC(IntPtr.Zero);
                 try
@@ -818,6 +820,13 @@ namespace DeskFences
                 {
                     if (screenDc != IntPtr.Zero) ReleaseDC(IntPtr.Zero, screenDc);
                 }
+            }
+
+            public bool DrawAndPresent(IntPtr hwnd, int x, int y, int width, int height, Action<Graphics> drawAction)
+            {
+                if (hwnd == IntPtr.Zero || width <= 0 || height <= 0) return false;
+                if (!Draw(width, height, drawAction)) return false;
+                return Present(hwnd, x, y, width, height);
             }
 
             /// <summary>

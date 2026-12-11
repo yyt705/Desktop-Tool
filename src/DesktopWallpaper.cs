@@ -2593,6 +2593,17 @@ namespace DeskFences
         }
 
         /// <summary>
+        /// True when a theme at the given opacity renders as a mathematically exact uniform opaque pigment
+        /// (invTint == 0, alpha == 255, zero refraction/grain/weave/blueprint pattern), allowing direct
+        /// flat fills without allocating transient optical Bitmaps or sampling wallpaper BlurBgr during resize.
+        /// </summary>
+        internal static bool IsPureSolidOpaquePigment(FenceTheme theme, int opacityPct)
+        {
+            return theme != null && opacityPct >= 100 &&
+                (theme.StyleKind == CardStyleKind.NeoBrutalism || theme.StyleKind == CardStyleKind.WarmPaper);
+        }
+
+        /// <summary>
         /// Renders an optical glass / acrylic / matte slice of a card into a 32-bit premultiplied ARGB bitmap.
         /// Card-level rounded-rect SDF ensures seamless refraction continuity between header and body slices.
         /// </summary>

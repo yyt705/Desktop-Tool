@@ -1189,6 +1189,14 @@ namespace DeskFences
                 return;
             }
 
+            if (LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(theme, pct))
+            {
+                using (GraphicsPath solidPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))
+                using (Brush solidBrush = new SolidBrush(Color.FromArgb(255, theme.BodyGlaze.R, theme.BodyGlaze.G, theme.BodyGlaze.B)))
+                    g.FillPath(solidBrush, solidPath);
+                return;
+            }
+
             if (pct > 0 && cachedOpticalSlice != null)
             {
                 using (GraphicsPath glassPath = FenceChromeForm.CreateBottomRoundedPath(bodyRect, Math.Max(1, cornerRadius)))

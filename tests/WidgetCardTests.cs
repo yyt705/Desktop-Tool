@@ -4773,6 +4773,97 @@ namespace DeskFences
             }
         }
 
+        private static void CheckResizeSyncAndSmoothness()
+        {
+            // Regression gate for v1.29.1:
+            // 1. FenceBackdropForm MUST ALWAYS flush RDW_UPDATENOW even during active resize animation
+            //    (omitting RDW_UPDATENOW starves WM_PAINT behind WM_MOUSEMOVE/WM_TIMER and visibly desyncs border & background!).
+            // 2. Growing FenceBackdropForm across 12 consecutive animated resize frames must reuse pooled DIB capacity
+            //    (exactSize: !isAnimating -> <= 3 reallocs instead of 12!).
+            // 3. Pure solid opaque pigment fast-path (brutal_cream @ 100%) must match exact cream pixels, RGB(0,0,0) corners,
+            //    and LWA bAlpha==254 with zero optical Bitmap churn.
+            // 4. Two-phase PrepareVisuals + CommitVisuals and 60Hz Progman/widget resize frame pacing must hold.
+            var brutalCream = FenceTheme.Resolve("brutal_cream");
+            var paperCream = FenceTheme.Resolve("paper_warm");
+            var liquidClear = FenceTheme.Resolve("liquid_clear");
+            var acrylicLight = FenceTheme.Resolve("acrylic_light");
+            Check(LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(brutalCream, 100) &&
+                  LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(paperCream, 100) &&
+                  !LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(brutalCream, 80) &&
+                  !LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(liquidClear, 100) &&
+                  !LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(acrylicLight, 100),
+                "IsPureSolidOpaquePigment must match ONLY NeoBrutalism/WarmPaper at 100% opacity.");
+
+            using (var mockParent = new Form { FormBorderStyle = FormBorderStyle.None, ShowInTaskbar = false, Bounds = new Rectangle(0, 0, 1000, 700) })
+            using (var mockDefView = new Panel { Bounds = new Rectangle(0, 0, 1000, 700) })
+            using (var bd = new FenceBackdropForm())
+            {
+                mockParent.Controls.Add(mockDefView);
+                mockParent.Show();
+                Application.DoEvents();
+                bd.AttachToInterlayer(mockParent.Handle, mockDefView.Handle, mockParent.Handle);
+
+                // Simulate 12 consecutive animated expand frames (width growing 500 -> 632px by +12px/frame)
+                int redrawBefore = bd.SyncRedrawCount;
+                for (int i = 0; i < 12; i++)
+                {
+                    int w = 500 + i * 12;
+                    Rectangle cardR = new Rectangle(40, 40, w, 420);
+                    Rectangle bodyR = new Rectangle(41, 78, w - 5, 378);
+                    bd.PrepareVisuals(cardR, bodyR, brutalCream, 100, 7, 1.0f, true, null);
+                    bd.CommitVisuals();
+                    Check((bd.LastRedrawFlags & NativeMethods.RDW_UPDATENOW) != 0,
+                        "Animated resize CommitVisuals MUST flush synchronously with RDW_UPDATENOW so inner background never lags behind border lines!");
+                    Check(bd.VisibleScreenBodyRect == bodyR,
+                        "Two-phase PrepareVisuals+CommitVisuals must match exact animated body rect.");
+                }
+                Check(bd.SyncRedrawCount - redrawBefore == 12,
+                    "Every animated resize frame must synchronously flush backdrop pixels.");
+                Check(bd.PaintDibReallocCount <= 3,
+                    string.Format("Growing backdrop across 12 animated frames must reuse pooled DIB capacity (<=3 reallocs, got {0}).", bd.PaintDibReallocCount));
+                Check(bd.LastLayeredAlpha == 254,
+                    "brutal_cream pure-pigment backdrop must keep LWA bAlpha == 254 on Win11 Progman.");
+                Color centerPx = bd.SamplePaintDibPixel(200, 150);
+                Color cornerPx = bd.SamplePaintDibPixel(0, 377);
+                Check(centerPx.R >= 250 && centerPx.G >= 246 && centerPx.B >= 235 &&
+                      cornerPx.R == 0 && cornerPx.G == 0 && cornerPx.B == 0,
+                    string.Format("Pure-pigment animated backdrop must paint exact cream interior + RGB(0,0,0) rounded corner (center={0}, corner={1}).", centerPx, cornerPx));
+
+                // Final settled frame must still flush RDW_UPDATENOW cleanly
+                Rectangle finalCard = new Rectangle(40, 40, 640, 420);
+                Rectangle finalBody = new Rectangle(41, 78, 635, 378);
+                bd.SyncVisuals(finalCard, finalBody, brutalCream, 100, 7, 1.0f, false, null);
+                Check((bd.LastRedrawFlags & NativeMethods.RDW_UPDATENOW) != 0 && bd.PaintDibWidth == 635 && bd.PaintDibHeight == 378,
+                    "Settled final frame must flush synchronously at exact final dimensions.");
+            }
+
+            // 4. Verify adaptive 60Hz vs 120Hz frame pacing for Progman backdrop resize vs in-process drag
+            var mgr = (FenceManager)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(FenceManager));
+            typeof(FenceManager).GetProperty("Config").SetValue(mgr, new AppConfig(), null);
+            var iconCfg = new FenceConfig { Id = "pace_icon", Title = "工具", CardKind = CardKinds.Icons, OuterCol = 1, OuterRow = 1, OuterCols = 6, OuterRows = 5, ThemeId = "brutal_cream", GlassOpacityPercent = 100 };
+            var calCfg = new FenceConfig { Id = "pace_cal", Title = "日历", CardKind = CardKinds.Calendar, OuterCol = 8, OuterRow = 1, OuterCols = 10, OuterRows = 6, ThemeId = "brutal_cream", GlassOpacityPercent = 100 };
+            using (var iconChrome = new FenceChromeForm(mgr, iconCfg))
+            using (var calChrome = new FenceChromeForm(mgr, calCfg))
+            {
+                Check(iconChrome.GetMinAnimFrameIntervalMs() >= 14.0,
+                    "Icon fence moving Progman WS_CHILD backdrop must pace to ~60Hz (>=14ms) to avoid Explorer IPC flooding.");
+                typeof(FenceChromeForm).GetField("_oldSlotMaskActive", Instance).SetValue(iconChrome, true);
+                Check(iconChrome.GetMinAnimFrameIntervalMs() <= 8.0,
+                    "In-process icon fence drag (OldSlotMask active, zero Progman SWP) must stay at high-refresh 120Hz pacing.");
+                typeof(FenceChromeForm).GetField("_oldSlotMaskActive", Instance).SetValue(iconChrome, false);
+                typeof(FenceChromeForm).GetField("_backdropCoreScreenRect", Instance).SetValue(iconChrome, new Rectangle(10, 40, 200, 200));
+                Check(iconChrome.GetMinAnimFrameIntervalMs() <= 8.0,
+                    "Wing-on-Chrome adaptive animation (zero Progman SWP) must stay at high-refresh 120Hz pacing.");
+
+                Check(calChrome.GetMinAnimFrameIntervalMs() <= 8.0,
+                    "Widget card drag (cached body, zero Progman SWP) must stay at high-refresh 120Hz pacing.");
+                typeof(FenceChromeForm).GetField("_releasePending", Instance).SetValue(calChrome, true);
+                Check(calChrome.GetMinAnimFrameIntervalMs() >= 14.0,
+                    "Active widget card resize (full responsive re-layout) must pace to ~60Hz (>=14ms).");
+                typeof(FenceChromeForm).GetField("_releasePending", Instance).SetValue(calChrome, false);
+            }
+        }
+
         internal static void Run(string dir)
         {
             CheckPersistenceAndBackwardCompat(dir);
@@ -4791,6 +4882,7 @@ namespace DeskFences
             CheckWallpaperAutoSyncAndAtomicRefresh(dir);
             CheckSettingsWindowAndStreamlinedTray(dir);
             CheckLargeScreenScalingAndDisplaySwitchPerf();
+            CheckResizeSyncAndSmoothness();
         }
     }
 }

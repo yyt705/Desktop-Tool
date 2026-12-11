@@ -1471,6 +1471,7 @@ namespace DeskFences
         private bool _lastVisible;
         private bool _hidingIntentionally;
         private bool _hasOpticalCache;
+        private bool _isSolidPigmentCache;
         private Rectangle _optCardRect;
         private Rectangle _optBodyRect;
         private string _optThemeId;
@@ -1484,15 +1485,24 @@ namespace DeskFences
         private Rectangle _hwndScreenBodyRect;
         private Rectangle _visibleScreenBodyRect;
         private bool _hasInPlaceCrop;
+        private bool _pendingHasCommit;
+        private bool _pendingHide;
+        private byte _pendingAlphaByte;
+        private int _pendingDstX, _pendingDstY, _pendingW, _pendingH;
+        private Rectangle _pendingBodyScreenRect;
+        private bool _pendingRedrawNeeded;
 
         internal bool HasVisibleScreenBodyRect { get { return _lastVisible && !_visibleScreenBodyRect.IsEmpty; } }
         internal Rectangle VisibleScreenBodyRect { get { return _visibleScreenBodyRect; } }
         internal int LastCornerRadius { get { return _lastCornerR > 0 ? _lastCornerR : 4; } }
         internal int SyncSetWindowPosCount { get; private set; }
+        internal int SyncRedrawCount { get; private set; }
+        internal uint LastRedrawFlags { get; private set; }
         internal int AttachCount { get; private set; }
         internal bool HasPaintDib { get { return _paintDib != null && _paintDib.IsReady; } }
         internal int PaintDibWidth { get { return _paintSrcW; } }
         internal int PaintDibHeight { get { return _paintSrcH; } }
+        internal int PaintDibReallocCount { get { return _paintDib != null ? _paintDib.ReallocCount : 0; } }
         internal byte LastLayeredAlpha { get { return _lastAlpha; } }
 
         /// <summary>
@@ -1550,7 +1560,7 @@ namespace DeskFences
             NativeMethods.BitBlt(dstHdc, 0, 0, blitW, blitH, _paintDib.MemDc, 0, 0, NativeMethods.SRCCOPY);
         }
 
-        private void UploadOpticalToPaintDib(Bitmap opticalBmp, int dstW, int dstH, int cornerRadius)
+        private void UploadOpticalToPaintDib(Bitmap opticalBmp, int dstW, int dstH, int cornerRadius, bool exactSize = true)
         {
             if (opticalBmp == null || opticalBmp.Width <= 0 || opticalBmp.Height <= 0 || dstW <= 0 || dstH <= 0) return;
             if (_paintDib == null) _paintDib = new NativeMethods.ReusableLayeredDib();
@@ -1571,7 +1581,7 @@ namespace DeskFences
                         g.DrawImage(opticalBmp, new Rectangle(0, 0, dstW, dstH), 0, 0, opticalBmp.Width, opticalBmp.Height, GraphicsUnit.Pixel, ia);
                     }
                 }
-            }, true))
+            }, exactSize))
             {
                 // Stamp exact 1:1 bottom-left & bottom-right rounded corner cutouts to RGB(0,0,0) hardware colorkey
                 _paintDib.ApplyBottomRoundedColorKey(dstW, dstH, cornerRadius);
@@ -1580,7 +1590,27 @@ namespace DeskFences
             }
         }
 
-        private void RenderGradientToPaintDib(int w, int h, int cornerRadius)
+        private void RenderSolidPigmentToPaintDib(int w, int h, int cornerRadius, Color pigment, bool exactSize)
+        {
+            if (w <= 0 || h <= 0) return;
+            if (_paintDib == null) _paintDib = new NativeMethods.ReusableLayeredDib();
+            int r = pigment.R, gCh = pigment.G, b = pigment.B;
+            if (r == 0 && gCh == 0 && b == 0) { r = 1; gCh = 1; b = 1; }
+            Color safeCol = Color.FromArgb(255, r, gCh, b);
+            if (_paintDib.Draw(w, h, g =>
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                using (var sb = new SolidBrush(safeCol))
+                    g.FillRectangle(sb, 0, 0, w, h);
+            }, exactSize))
+            {
+                _paintDib.ApplyBottomRoundedColorKey(w, h, cornerRadius);
+                _paintSrcW = w;
+                _paintSrcH = h;
+            }
+        }
+
+        private void RenderGradientToPaintDib(int w, int h, int cornerRadius, bool exactSize = true)
         {
             if (w <= 0 || h <= 0) return;
             if (_paintDib == null) _paintDib = new NativeMethods.ReusableLayeredDib();
@@ -1601,7 +1631,7 @@ namespace DeskFences
                 }
                 if (_useGrain)
                     g.FillRectangle(FrostedGlassTexture.GetBrush(), r);
-            }, true))
+            }, exactSize))
             {
                 _paintDib.ApplyBottomRoundedColorKey(w, h, cornerRadius);
                 _paintSrcW = w;
@@ -1871,6 +1901,25 @@ namespace DeskFences
             bool isAnimating,
             LiquidGlassOpticalEngine.OpticalSurface opticalSurface)
         {
+            PrepareVisuals(cardScreenRect, bodyScreenRect, theme, opacityPercent, cornerRadius, dpiScale, isAnimating, opticalSurface);
+            CommitVisuals();
+        }
+
+        /// <summary>
+        /// Phase 1 (pure offscreen CPU work, ZERO HWND calls): updates _paintDib for the target bounds.
+        /// Pairs with CommitVisuals() so StepAnimation can finish ALL CPU rendering for BOTH Backdrop and Chrome
+        /// before committing their two HWNDs back-to-back within &lt;0.5ms in the same DWM frame.
+        /// </summary>
+        internal void PrepareVisuals(
+            Rectangle cardScreenRect,
+            Rectangle bodyScreenRect,
+            FenceTheme theme,
+            int opacityPercent,
+            int cornerRadius,
+            float dpiScale,
+            bool isAnimating,
+            LiquidGlassOpticalEngine.OpticalSurface opticalSurface)
+        {
             if (!IsHandleCreated)
             {
                 var ensure = Handle;
@@ -1878,7 +1927,8 @@ namespace DeskFences
 
             if (opacityPercent <= 0 || theme == null)
             {
-                HideBackdrop();
+                _pendingHasCommit = true;
+                _pendingHide = true;
                 return;
             }
 
@@ -1886,13 +1936,14 @@ namespace DeskFences
             int h = Math.Max(4, bodyScreenRect.Height);
             int cr = Math.Max(4, cornerRadius);
             bool hasOptical = opticalSurface != null && !opticalSurface.IsLiveWallpaper && opticalSurface.BlurBgr != null;
+            bool pureSolidPigment = LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(theme, opacityPercent);
             // Only Win11 Acrylic uses frosted noise micro-grain; Apple Liquid Glass is optically smooth molten crystal!
             _useGrain = theme.StyleKind == CardStyleKind.Win11Acrylic;
 
             // Static optical Liquid Glass renders at full refracted alpha (capped at 254 for Progman WS_CHILD
             // DWM sprite retention on Win11 24H2/26H2 Build 26100+/26300) to eliminate double-exposure ghosting
             // and prevent bAlpha==255 from turning opaque icon fence bodies invisible behind WorkerW!
-            byte rawAlpha = hasOptical
+            byte rawAlpha = (hasOptical || pureSolidPigment)
                 ? LiquidGlassOpticalEngine.ComputeOpticalSurfaceAlpha(theme.StyleKind, opacityPercent, false)
                 : LiquidGlassOpticalEngine.ComputeFallbackSurfaceAlpha(theme.StyleKind, opacityPercent, false);
             byte alphaByte = ClampInterlayerLayeredAlpha(rawAlpha);
@@ -1907,12 +1958,48 @@ namespace DeskFences
 
             bool opticalUpdated = false;
             bool cornerChanged = cr != _lastCornerR;
-            if (hasOptical)
+            bool exactDibSize = !isAnimating;
+            bool trimNeeded = exactDibSize && _paintDib != null && _paintDib.IsReady &&
+                (_paintDib.CapacityWidth > w + 64 || _paintDib.CapacityHeight > h + 64);
+
+            if (pureSolidPigment)
+            {
+                int targetDownscale = isAnimating ? 4 : 1;
+                bool solidCacheValid = _isSolidPigmentCache &&
+                    !colorChanged &&
+                    !cornerChanged &&
+                    !_hasInPlaceCrop &&
+                    !trimNeeded &&
+                    _paintSrcW == w &&
+                    _paintSrcH == h &&
+                    _paintDib != null &&
+                    _paintDib.IsReady &&
+                    _optThemeId == theme.Id &&
+                    _optOpacityPct == opacityPercent &&
+                    _optDownscale == targetDownscale;
+                if (!solidCacheValid)
+                {
+                    RenderSolidPigmentToPaintDib(w, h, cr, theme.BodyGlaze, exactDibSize);
+                    _hasOpticalCache = hasOptical;
+                    _isSolidPigmentCache = true;
+                    _optCardRect = cardScreenRect;
+                    _optBodyRect = bodyScreenRect;
+                    _optThemeId = theme.Id;
+                    _optOpacityPct = opacityPercent;
+                    _optSurfaceGen = hasOptical ? opticalSurface.Generation : -1;
+                    _optDownscale = targetDownscale;
+                    _lastCornerR = cr;
+                    opticalUpdated = true;
+                }
+            }
+            else if (hasOptical)
             {
                 int targetDownscale = isAnimating ? 4 : 1;
                 bool cacheValid = _hasOpticalCache &&
+                    !_isSolidPigmentCache &&
                     !cornerChanged &&
                     !_hasInPlaceCrop &&
+                    !trimNeeded &&
                     _paintSrcW == w &&
                     _paintSrcH == h &&
                     _paintDib != null &&
@@ -1936,8 +2023,9 @@ namespace DeskFences
                     {
                         if (nextBmp != null)
                         {
-                            UploadOpticalToPaintDib(nextBmp, w, h, cr);
+                            UploadOpticalToPaintDib(nextBmp, w, h, cr, exactDibSize);
                             _hasOpticalCache = true;
+                            _isSolidPigmentCache = false;
                             _optCardRect = cardScreenRect;
                             _optBodyRect = bodyScreenRect;
                             _optThemeId = theme.Id;
@@ -1952,15 +2040,16 @@ namespace DeskFences
             }
             else
             {
-                if (_hasOpticalCache)
+                if (_hasOpticalCache || _isSolidPigmentCache)
                 {
                     _hasOpticalCache = false;
+                    _isSolidPigmentCache = false;
                     _optDownscale = 0;
                     opticalUpdated = true;
                 }
-                if (colorChanged || cornerChanged || _hasInPlaceCrop || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
+                if (colorChanged || cornerChanged || _hasInPlaceCrop || trimNeeded || w != _paintSrcW || h != _paintSrcH || _paintDib == null || !_paintDib.IsReady)
                 {
-                    RenderGradientToPaintDib(w, h, cr);
+                    RenderGradientToPaintDib(w, h, cr, exactDibSize);
                     _lastCornerR = cr;
                     opticalUpdated = true;
                 }
@@ -1977,6 +2066,38 @@ namespace DeskFences
                 dstY = pt.Y;
             }
 
+            _pendingHasCommit = true;
+            _pendingHide = false;
+            _pendingAlphaByte = alphaByte;
+            _pendingDstX = dstX;
+            _pendingDstY = dstY;
+            _pendingW = w;
+            _pendingH = h;
+            _pendingBodyScreenRect = new Rectangle(bodyScreenRect.X, bodyScreenRect.Y, w, h);
+            _pendingRedrawNeeded = cornerChanged || colorChanged || opticalUpdated;
+        }
+
+        /// <summary>
+        /// Phase 2 (atomic Win32 HWND move/resize + synchronous in-process BitBlt repaint):
+        /// ALWAYS flushes RDW_UPDATENOW so WM_PAINT is never starved behind WM_MOUSEMOVE/WM_TIMER!
+        /// </summary>
+        internal void CommitVisuals()
+        {
+            if (!_pendingHasCommit) return;
+            _pendingHasCommit = false;
+
+            if (_pendingHide)
+            {
+                HideBackdrop();
+                return;
+            }
+
+            int dstX = _pendingDstX;
+            int dstY = _pendingDstY;
+            int w = _pendingW;
+            int h = _pendingH;
+            byte alphaByte = _pendingAlphaByte;
+
             bool needShow = !_lastVisible || !NativeMethods.IsWindowVisible(Handle);
             bool posChanged = dstX != _lastDstX || dstY != _lastDstY;
             bool sizeChanged = w != _lastW || h != _lastH;
@@ -1991,11 +2112,12 @@ namespace DeskFences
             {
                 // ZERO SetWindowRgn + LWA_COLORKEY(RGB(0,0,0)): both the rounded corner cutouts and any
                 // newly allocated edge pixels are hardware-transparent in DWM (mathematically zero black flash!).
+                // SWP_NOCOPYBITS avoids wasted GDI screen-bit copies since RDW_UPDATENOW blits 100% of _paintDib right after.
                 uint swpFlags = NativeMethods.SWP_NOACTIVATE | NativeMethods.SWP_NOOWNERZORDER;
                 if (needShow)
                     swpFlags |= NativeMethods.SWP_SHOWWINDOW;
                 else
-                    swpFlags |= NativeMethods.SWP_NOZORDER;
+                    swpFlags |= NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOCOPYBITS;
                 if (!sizeChanged && !needShow)
                     swpFlags |= NativeMethods.SWP_NOSIZE;
                 if (!posChanged && !needShow)
@@ -2010,17 +2132,17 @@ namespace DeskFences
                 _lastH = h;
                 _lastVisible = true;
             }
-            _hwndScreenBodyRect = new Rectangle(bodyScreenRect.X, bodyScreenRect.Y, w, h);
+            _hwndScreenBodyRect = _pendingBodyScreenRect;
             _visibleScreenBodyRect = _hwndScreenBodyRect;
 
-            if (needShow || posChanged || sizeChanged || cornerChanged || colorChanged || opticalUpdated)
+            if (needShow || posChanged || sizeChanged || _pendingRedrawNeeded)
             {
-                // During active resize/move animation frames, post async VSync repaint (RDW_INVALIDATE | RDW_NOERASE)
-                // instead of blocking synchronously with RDW_UPDATENOW inside Explorer's Progman (eliminates 40ms stalls!).
-                // Always flush synchronously with RDW_UPDATENOW on first show or settled final frame.
-                uint rdwFlags = NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_NOERASE;
-                if (!isAnimating || needShow)
-                    rdwFlags |= NativeMethods.RDW_UPDATENOW;
+                // Exact 1:1 in-process BitBlt directly from _paintDib (<0.1ms) with synchronous RDW_UPDATENOW:
+                // NEVER drop RDW_UPDATENOW during animation, or WM_MOUSEMOVE/WM_TIMER starve WM_PAINT and
+                // visibly split the inner backdrop from FenceChromeForm's outer border lines!
+                uint rdwFlags = NativeMethods.RDW_INVALIDATE | NativeMethods.RDW_UPDATENOW | NativeMethods.RDW_NOERASE;
+                LastRedrawFlags = rdwFlags;
+                SyncRedrawCount++;
                 NativeMethods.RedrawWindow(
                     Handle,
                     IntPtr.Zero,
@@ -2470,6 +2592,7 @@ namespace DeskFences
         private string _dragWidgetCacheThemeId;
         private float _dragWidgetCacheDpi;
         private float _titleFontScale;
+        private Rectangle _cachedMonitorWorkArea;
         private NativeMethods.ReusableLayeredDib _layeredDib;
         private long _lastLayeredDrawMs;
         private ContextMenuStrip _activeContextMenu;
@@ -2727,8 +2850,15 @@ namespace DeskFences
             if (_manager == null || !_manager.IsOutOfProcessDesktopHost()) return null;
             if (cardBounds.Width <= 0 || cardBounds.Height <= 0) return null;
             Point center = new Point(cardBounds.X + cardBounds.Width / 2, cardBounds.Y + cardBounds.Height / 2);
+            if (!_cachedMonitorWorkArea.IsEmpty && _cachedMonitorWorkArea.Contains(center))
+                return _cachedMonitorWorkArea;
             Rectangle work = Screen.FromPoint(center).WorkingArea;
-            return (work.Width > 0 && work.Height > 0) ? (Rectangle?)work : null;
+            if (work.Width > 0 && work.Height > 0)
+            {
+                _cachedMonitorWorkArea = work;
+                return work;
+            }
+            return null;
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -2754,6 +2884,7 @@ namespace DeskFences
 
         public void UpdateDpiScale()
         {
+            _cachedMonitorWorkArea = Rectangle.Empty;
             float newScale = NativeMethods.GetWindowDpiScale(Handle);
             if (Math.Abs(newScale - DpiScale) > 0.02f)
             {
@@ -2764,6 +2895,7 @@ namespace DeskFences
 
         private void UpdateDpiScaleForGrid(DesktopGridMetrics m)
         {
+            _cachedMonitorWorkArea = Rectangle.Empty;
             float newScale = (_manager != null && _manager.IsOutOfProcessDesktopHost() && m.CellWidth > 0 && m.CellHeight > 0)
                 ? MonitorGrid.GetDpiScaleForCell(Config.OuterCol, Config.OuterRow, m)
                 : NativeMethods.GetWindowDpiScale(Handle);
@@ -3285,6 +3417,19 @@ namespace DeskFences
                 RedrawLayeredSurface();
         }
 
+        internal double GetMinAnimFrameIntervalMs()
+        {
+            // Pure in-process drags (OldSlotMask active) and Wing-on-Chrome animations never call
+            // cross-process SetWindowPos into Explorer's Progman -> run smoothly at 120Hz (6-8ms).
+            // Icon-fence edge resizes move a WS_CHILD backdrop inside Progman and widget resizes
+            // re-layout complex dashboards -> pace to crisp 60Hz (15.5ms, aligned with StepResizeIconSprings)
+            // so Explorer's UI thread & DWM stay completely unsaturated with zero mouse/border lag!
+            bool movesProgmanBackdrop = !Config.IsWidgetCard && !_oldSlotMaskActive &&
+                _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0;
+            bool resizesWidget = Config.IsWidgetCard && (_resizeEdge != ResizeEdge.None || _releasePending);
+            return (movesProgmanBackdrop || resizesWidget) ? 15.5 : 6.0;
+        }
+
         private void OnAnimTimerTick(object sender, EventArgs e)
         {
             if (!_animTimer.Enabled) return;
@@ -3294,7 +3439,10 @@ namespace DeskFences
                 return;
             }
             double nowMs = _animWatch.Elapsed.TotalMilliseconds;
-            double dt = Math.Min(0.05, Math.Max(0.004, (nowMs - _animLastMs) / 1000.0));
+            double elapsedMs = nowMs - _animLastMs;
+            double minInterval = GetMinAnimFrameIntervalMs();
+            if (elapsedMs < minInterval - 0.5) return;
+            double dt = Math.Min(0.05, Math.Max(0.004, elapsedMs / 1000.0));
             _animLastMs = nowMs;
             StepAnimation(dt);
         }
@@ -3357,21 +3505,41 @@ namespace DeskFences
                     Config.IsWidgetCard ||
                     !_isDragSurfaceActive ||
                     (Config.EffectiveOpacityPercent > 0 && GetOpticalSurface(nextBounds) != null));
-                if (sizeChanged || iconOffsetChanged || needsOpticalMoveRedraw)
+                bool willRedrawChrome = sizeChanged || iconOffsetChanged || needsOpticalMoveRedraw;
+                bool willSyncBackdrop = !_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty &&
+                    !Config.IsWidgetCard && Config.EffectiveOpacityPercent > 0 &&
+                    _desktopVisible && Backdrop != null && !Backdrop.IsDisposed;
+
+                if (willRedrawChrome && willSyncBackdrop)
                 {
-                    // Atomic zero-copy UpdateLayeredWindow (move + resize + live optical refraction in ONE DWM transaction,
-                    // BEFORE syncing WinForms Bounds -> eliminates double DWM sync, black edge flash, and drag color pop!)
-                    RedrawLayeredSurfaceAt(nextBounds, fastAnim);
+                    // Two-Phase Offscreen Prepare + Atomic Back-to-Back Commit:
+                    // Finish ALL CPU rendering for BOTH Backdrop and Chrome BEFORE moving either HWND,
+                    // then commit Backdrop (SetWindowPos + synchronous RDW_UPDATENOW BitBlt) immediately
+                    // followed by Chrome (UpdateLayeredWindow <0.15ms) -> border lines & body background stay
+                    // pixel-locked in the exact same DWM VSync frame!
+                    PrepareBackdropForBounds(nextBounds, fastAnim);
+                    bool chromePrepared = PrepareLayeredSurfaceAt(nextBounds, fastAnim);
+                    Backdrop.CommitVisuals();
+                    CommitPreparedLayeredSurfaceAt(nextBounds, chromePrepared, fastAnim);
                 }
                 else
                 {
-                    Bounds = nextBounds;
-                }
+                    if (willRedrawChrome)
+                    {
+                        // Atomic zero-copy UpdateLayeredWindow (move + resize + live optical refraction in ONE DWM transaction,
+                        // BEFORE syncing WinForms Bounds -> eliminates double DWM sync, black edge flash, and drag color pop!)
+                        RedrawLayeredSurfaceAt(nextBounds, fastAnim);
+                    }
+                    else
+                    {
+                        Bounds = nextBounds;
+                    }
 
-                // In Wing-on-Chrome mode, FenceBackdropForm stays untouched over the stationary core
-                // (ZERO SetWindowPos into Progman!) while FenceChromeForm draws the moving margin wing!
-                if (!_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0)
-                    SyncBackdrop(fastAnim);
+                    // In Wing-on-Chrome mode, FenceBackdropForm stays untouched over the stationary core
+                    // (ZERO SetWindowPos into Progman!) while FenceChromeForm draws the moving margin wing!
+                    if (!_oldSlotMaskActive && _backdropCoreScreenRect.IsEmpty && Config.EffectiveOpacityPercent > 0)
+                        SyncBackdrop(fastAnim);
+                }
             }
 
             if (settled) FinishAnimation();
@@ -3581,7 +3749,7 @@ namespace DeskFences
             if (!_animTimer.Enabled) return;
             double nowMs = _animWatch.Elapsed.TotalMilliseconds;
             double elapsedMs = nowMs - _animLastMs;
-            if (!forceResizeLaunch && elapsedMs < 6.0) return;
+            if (!forceResizeLaunch && elapsedMs < GetMinAnimFrameIntervalMs()) return;
             _animLastMs = nowMs;
             double dt = forceResizeLaunch
                 ? Math.Min(0.04, Math.Max(0.014, elapsedMs / 1000.0))
@@ -3723,6 +3891,36 @@ namespace DeskFences
             return false;
         }
 
+        private void PrepareBackdropForBounds(Rectangle cardBounds, bool isAnimating)
+        {
+            if (Backdrop == null || Backdrop.IsDisposed) return;
+            int opacityPct = Config.EffectiveOpacityPercent;
+            FenceTheme theme = FenceTheme.Resolve(Config);
+            if (!_desktopVisible || Config.IsWidgetCard || opacityPct <= 0)
+            {
+                Backdrop.PrepareVisuals(cardBounds, Rectangle.Empty, theme, 0, 4, DpiScale, isAnimating, null);
+                return;
+            }
+            const int inset = 1;
+            int shadowExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
+            int hh = HeaderHeight;
+            int cr = theme.GetCornerRadius(DpiScale);
+            Rectangle bodyRect = new Rectangle(
+                cardBounds.X + inset,
+                cardBounds.Y + hh,
+                Math.Max(4, cardBounds.Width - inset * 2 - shadowExtra),
+                Math.Max(4, cardBounds.Height - hh - inset - shadowExtra));
+            Backdrop.PrepareVisuals(
+                cardBounds,
+                bodyRect,
+                theme,
+                opacityPct,
+                Math.Max(1, cr - inset),
+                DpiScale,
+                isAnimating,
+                GetOpticalSurface(cardBounds));
+        }
+
         public void SyncBackdrop(bool isAnimating = false)
         {
             if (Backdrop == null || Backdrop.IsDisposed) return;
@@ -3733,24 +3931,8 @@ namespace DeskFences
                 Backdrop.HideBackdrop();
                 return;
             }
-            int inset = 1;
-            int shadowExtra = theme.StyleKind == CardStyleKind.NeoBrutalism ? Math.Max(3, (int)Math.Round(3 * DpiScale)) : 0;
-            int hh = HeaderHeight;
-            int cr = theme.GetCornerRadius(DpiScale);
-            Rectangle bodyRect = new Rectangle(
-                Location.X + inset,
-                Location.Y + hh,
-                Math.Max(4, Width - inset * 2 - shadowExtra),
-                Math.Max(4, Height - hh - inset - shadowExtra));
-            Backdrop.SyncVisuals(
-                Bounds,
-                bodyRect,
-                theme,
-                opacityPct,
-                Math.Max(1, cr - inset),
-                DpiScale,
-                isAnimating,
-                GetOpticalSurface());
+            PrepareBackdropForBounds(Bounds, isAnimating);
+            Backdrop.CommitVisuals();
         }
 
         internal void ClearDragPreWarm()
@@ -4326,21 +4508,25 @@ namespace DeskFences
             RedrawLayeredSurfaceAt(Bounds, fastAnim);
         }
 
-        private void RedrawLayeredSurfaceAt(Rectangle targetBounds, bool fastAnim)
+        private bool PrepareLayeredSurfaceAt(Rectangle targetBounds, bool fastAnim)
         {
-            if (!IsHandleCreated || targetBounds.Width <= 4 || targetBounds.Height <= 4) return;
+            if (!IsHandleCreated || targetBounds.Width <= 4 || targetBounds.Height <= 4) return false;
             if (_manager != null && _manager.IsWinDDiagActive)
                 _manager.RecordWinDDiag("REDRAW title=" + (Config != null ? Config.Title : "?") + " fast=" + (fastAnim ? 1 : 0));
             _lastLayeredWasFastAnim = fastAnim;
             if (_manager != null) _lastLayeredDrawMs = _manager.SessionElapsedMs;
             if (_layeredDib == null) _layeredDib = new NativeMethods.ReusableLayeredDib();
-            bool ok = _layeredDib.DrawAndPresent(
-                Handle,
-                targetBounds.X,
-                targetBounds.Y,
+            return _layeredDib.Draw(
                 targetBounds.Width,
                 targetBounds.Height,
                 g => DrawLayeredSurface(g, targetBounds, fastAnim));
+        }
+
+        private void CommitPreparedLayeredSurfaceAt(Rectangle targetBounds, bool prepared, bool fastAnim)
+        {
+            if (!IsHandleCreated || targetBounds.Width <= 4 || targetBounds.Height <= 4) return;
+            bool ok = prepared && _layeredDib != null &&
+                _layeredDib.Present(Handle, targetBounds.X, targetBounds.Y, targetBounds.Width, targetBounds.Height);
             if (!ok)
             {
                 using (var bitmap = new Bitmap(targetBounds.Width, targetBounds.Height, PixelFormat.Format32bppPArgb))
@@ -4351,8 +4537,6 @@ namespace DeskFences
             }
             if (ok && Bounds != targetBounds)
             {
-                // UpdateLayeredWindow already moved & resized the Win32 HWND atomically without WM_WINDOWPOSCHANGED;
-                // sync WinForms' cached Bounds/ClientSize directly in O(1) with ZERO redundant SetWindowPos!
                 UpdateBounds(targetBounds.X, targetBounds.Y, targetBounds.Width, targetBounds.Height,
                     targetBounds.Width, targetBounds.Height);
             }
@@ -4360,6 +4544,13 @@ namespace DeskFences
             {
                 Bounds = targetBounds;
             }
+        }
+
+        private void RedrawLayeredSurfaceAt(Rectangle targetBounds, bool fastAnim)
+        {
+            if (!IsHandleCreated || targetBounds.Width <= 4 || targetBounds.Height <= 4) return;
+            bool prepared = PrepareLayeredSurfaceAt(targetBounds, fastAnim);
+            CommitPreparedLayeredSurfaceAt(targetBounds, prepared, fastAnim);
         }
 
         internal void DrawLayeredSurface(Graphics g, bool fastAnim = false)
@@ -4422,7 +4613,24 @@ namespace DeskFences
             using (GraphicsPath fullSurfPath = AppleCornerGeometry.CreateContinuousRoundRectPathF(fullSurfRectF, fullSurfCrF))
             {
             bool drewOpticalHeader = false;
-            if (opticalSurface != null && opacityPct > 0)
+            bool pureSolidPigment = LiquidGlassOpticalEngine.IsPureSolidOpaquePigment(theme, opacityPct);
+            if (pureSolidPigment)
+            {
+                if (_headerOpticalBmp != null)
+                {
+                    _headerOpticalBmp.Dispose();
+                    _headerOpticalBmp = null;
+                    _headerOptDownscale = 0;
+                }
+                GraphicsState saved = g.Save();
+                g.SetClip(fullSurfPath, CombineMode.Intersect);
+                g.SetClip(hdrBandRect, CombineMode.Intersect);
+                using (Brush hb = new SolidBrush(Color.FromArgb(255, theme.HeaderGlaze.R, theme.HeaderGlaze.G, theme.HeaderGlaze.B)))
+                    g.FillRectangle(hb, hdrBandRect);
+                g.Restore(saved);
+                drewOpticalHeader = true;
+            }
+            else if (opticalSurface != null && opacityPct > 0)
             {
                 int hdrDownscale = fastAnim ? 3 : 1;
                 bool hCacheValid = _headerOpticalBmp != null &&
@@ -4630,7 +4838,16 @@ namespace DeskFences
             {
                 Rectangle widgetBody = new Rectangle(hdrInset, hh, Math.Max(4, faceW - hdrInset * 2), Math.Max(4, faceH - hh - hdrInset));
                 Bitmap cachedWidgetSlice = null;
-                if (opticalSurface != null && opacityPct > 0)
+                if (pureSolidPigment)
+                {
+                    if (_widgetOpticalBmp != null)
+                    {
+                        _widgetOpticalBmp.Dispose();
+                        _widgetOpticalBmp = null;
+                        _widgetOptDownscale = 0;
+                    }
+                }
+                else if (opticalSurface != null && opacityPct > 0)
                 {
                     int targetDownscale = fastAnim ? 4 : 1;
                     bool wCacheValid = _widgetOpticalBmp != null &&
